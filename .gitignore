@@ -1,0 +1,17 @@
+# SwiftPM / Xcode
+.build/
+.swiftpm/
+xcuserdata/
+DerivedData/
+
+# Built, signed app bundle (made by build.sh)
+Skynoob.app/
+
+# macOS
+.DS_Store
+
+# Local tool state: screenshots, pasted images, backups, benchmark runs
+.gg/backups/
+.gg/device/
+.gg/uploads/
+.bench/
