@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      # swift build and swift test need the macOS 27 SDK (AppKit, ScreenCaptureKit),
+      # which Linux runners lack, so only the shell lint runs here.
+      - name: Lint shell scripts
+        run: git ls-files -z -- '*.sh' '*.bash' | xargs -0 -r shellcheck
