@@ -87,7 +87,7 @@ enum MicPage: String {
             toggle.setFrameOrigin(CGPoint(x: frame.width - 12 - toggle.frame.width, y: (frame.height - toggle.frame.height) / 2))
             addSubview(toggle)
         case .check(let checked):
-            if checked { symbol("checkmark", right-18, .controlAccentColor); setAccessibilityValue("Selected") }
+            if checked { symbol("checkmark", right-18, HaloInk.accent); setAccessibilityValue("Selected") }
             right -= 24
             guard item.detail != nil else { break }
             y = 8
@@ -119,7 +119,7 @@ enum MicPage: String {
         }
         // Native :focus-visible equivalent for the menu’s keyboard selection.
         if selected && keyboardFocus {
-            NSColor.keyboardFocusIndicatorColor.setStroke()
+            HaloInk.accent.setStroke()
             let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 12, yRadius: 12)
             outline.lineWidth = 2; outline.stroke()
         }
@@ -312,39 +312,126 @@ enum MicPage: String {
     }
 }
 
+/// The one thing a notice offers to do about what it says.
+@MainActor struct NoticeAction {
+    let title: String
+    /// It opens something outside Skynoob, so its button carries an arrow.
+    let leaves: Bool
+    let run: (MicPanel) -> Void
+    private init(_ title: String, leaves: Bool, run: @escaping (MicPanel) -> Void) { self.title = title; self.leaves = leaves; self.run = run }
+    init(_ page: MicPage) { self.init(page.rawValue, leaves: false) { $0.showMenu(page) } }
+    init?(_ fix: Fix?) {
+        switch fix {
+        case .models?: self.init(.models)
+        case .settings?: self.init(.settings)
+        case .open(let words, let address)?:
+            guard let url = URL(string: address) else { return nil }
+            self.init(words, leaves: true) { _ in NSWorkspace.shared.open(url) }
+        case .app(let words, let bundle)?:
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return nil }
+            self.init(words, leaves: true) { _ in NSWorkspace.shared.openApplication(at: url, configuration: .init()) }
+        case nil: return nil
+        }
+    }
+}
+
+@MainActor private final class NoticeButton: NSButton {
+    /// A card's button sits on a quiet wash so it reads as the thing to press; a pill's stays plain words.
+    var filled = false { didSet { needsDisplay = true } }
+    private var inside = false
+    private var hover: NSTrackingArea?
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hover { removeTrackingArea(hover) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area); hover = area
+    }
+    override func mouseEntered(with event: NSEvent) { inside = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { inside = false; needsDisplay = true }
+    override func draw(_ dirtyRect: NSRect) {
+        if filled {
+            (inside || isHighlighted ? HaloInk.pressed : HaloInk.hover).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        }
+        super.draw(dirtyRect)
+    }
+}
+
+/// A short line above the control, or a card when there is something to do about it: what happened, what to do, and one button that goes there.
 @MainActor final class HaloNotice: HaloSurface {
+    private static let heading = NSFont.systemFont(ofSize: 13, weight: .semibold), note = NSFont.systemFont(ofSize: 13)
     private weak var panel: MicPanel?
-    private let fix: MicPage?
+    private let offer: NoticeAction?
     private let text: NSTextField
+    private let more: NSTextField
     private let icon = NSImageView()
     private let dismiss = NSButton()
-    private let action = NSButton()
+    private let action = NoticeButton()
     let warning: Bool
     private var expiry: Task<Void, Never>?
     override var canBecomeKey: Bool { false }
+    /// Its first line, which is what makes two notices the same one.
+    var says: String { text.stringValue }
+    private var card: Bool { !more.stringValue.isEmpty }
 
-    init(_ title: String, warning: Bool, fix: MicPage?, panel: MicPanel) {
-        self.panel = panel; self.warning = warning; self.fix = fix
+    init(_ title: String, detail: String = "", warning: Bool, action offer: NoticeAction?, panel: MicPanel) {
+        self.panel = panel; self.warning = warning; self.offer = offer
         text = NSTextField(wrappingLabelWithString: title)
+        more = NSTextField(wrappingLabelWithString: detail)
         super.init(radius: 22)
-        text.font = HaloInk.status; text.textColor = .labelColor
-        text.maximumNumberOfLines = 2; text.lineBreakMode = .byTruncatingTail; text.toolTip = title
+        text.font = detail.isEmpty ? HaloInk.status : Self.heading; text.textColor = .labelColor
+        more.font = Self.note; more.textColor = HaloInk.secondary; more.isHidden = detail.isEmpty
+        for (label, lines) in [(text, 2), (more, 2)] {
+            label.maximumNumberOfLines = lines; label.lineBreakMode = .byWordWrapping
+            label.cell?.truncatesLastVisibleLine = true; label.toolTip = label.stringValue
+        }
         icon.image = NSImage(systemSymbolName: warning ? "exclamationmark.triangle" : "checkmark", accessibilityDescription: nil)
-        icon.contentTintColor = warning ? .labelColor : .controlAccentColor
+        icon.contentTintColor = warning ? .labelColor : HaloInk.accent
         icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         dismiss.title = ""; dismiss.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")
         dismiss.contentTintColor = HaloInk.secondary; dismiss.isBordered = false
         dismiss.target = self; dismiss.action = #selector(closePill)
-        for view in [text, icon, dismiss] { root.addSubview(view) }
-        if let fix {
-            action.title = fix.rawValue; action.isBordered = false; action.font = .systemFont(ofSize: 12, weight: .semibold)
-            action.contentTintColor = .controlAccentColor; action.target = self; action.action = #selector(openFix)
+        for view in [text, more, icon, dismiss] { root.addSubview(view) }
+        if let offer {
+            action.title = offer.title; action.isBordered = false; action.font = .systemFont(ofSize: 12, weight: .semibold)
+            action.contentTintColor = HaloInk.accent; action.target = self; action.action = #selector(openFix)
+            action.filled = !detail.isEmpty
+            if offer.leaves {
+                action.image = NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil)?
+                    .withSymbolConfiguration(.init(pointSize: 9, weight: .bold))
+                action.imagePosition = .imageTrailing; action.imageHugsTitle = true
+                action.setAccessibilityLabel(offer.title + ", opens outside Skynoob")
+            }
             root.addSubview(action)
         }
+        // The countdown waits while the pointer rests on the notice, so it cannot vanish under a click.
+        root.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
 
     func measure(maxWidth: CGFloat) -> CGSize {
-        let extra = fix == nil ? 0 : action.intrinsicContentSize.width + 12
+        guard card else { return pill(maxWidth) }
+        let left: CGFloat = 36, pad: CGFloat = 13, most = min(maxWidth, 392) - left - 38
+        func fit(_ label: NSTextField, in width: CGFloat) -> CGSize {
+            let line = ceil((label.font ?? Self.note).boundingRectForFont.height)
+            let need = label.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: width, height: 600)) ?? CGSize(width: width, height: line)
+            return CGSize(width: ceil(need.width) + 2, height: min(ceil(need.height), line * CGFloat(label.maximumNumberOfLines)))
+        }
+        // As wide as what it says, so a short error is a small card.
+        let button: CGFloat = offer == nil ? 0 : 28, press = offer == nil ? 0 : action.intrinsicContentSize.width + 22
+        let space = min(most, max(fit(text, in: most).width, fit(more, in: most).width, press, 170))
+        let width = space + left + 38, top = fit(text, in: space).height, body = fit(more, in: space).height
+        let size = CGSize(width: width, height: pad + top + 3 + body + (offer == nil ? 0 : 9 + button) + pad)
+        text.frame = CGRect(x: left, y: size.height - pad - top, width: space, height: top)
+        icon.frame = CGRect(x: 11, y: size.height - pad - 17, width: 18, height: 18)
+        more.frame = CGRect(x: left, y: text.frame.minY - 3 - body, width: space, height: body)
+        action.frame = CGRect(x: left, y: pad, width: min(space, press), height: button)
+        dismiss.frame = CGRect(x: width - 36, y: size.height - 36, width: 32, height: 32)
+        glass.cornerRadius = 20; root.layer?.cornerRadius = 20
+        return size
+    }
+    private func pill(_ maxWidth: CGFloat) -> CGSize {
+        let extra = offer == nil ? 0 : action.intrinsicContentSize.width + 12
         let space = max(32, maxWidth - 68 - extra)
         let content = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: space, height: 100)) ?? text.intrinsicContentSize
         let w = min(space, ceil(content.width) + 2), h = min(36, ceil(content.height))
@@ -364,17 +451,34 @@ enum MicPage: String {
             }
         } else { setFrame(frame, display: true) }
     }
-    func appear() {
-        orderFrontRegardless(); glass.reveal(-10)
-        NSAccessibility.post(element: self, notification: .announcementRequested,
-                             userInfo: [.announcement: text.stringValue, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
-        expiry = Task { [weak self, warning] in
-            do { try await Task.sleep(for: .seconds(warning ? 7 : 3)) } catch { return }
+    /// Long enough to read: a line as before, a card by how much it says.
+    private var life: Double {
+        guard warning else { return 3 }
+        guard card else { return 7 }
+        let words = (text.stringValue + " " + more.stringValue).split(separator: " ").count
+        return min(20, max(8, 3 + Double(words) * 0.4))
+    }
+    private func countdown(_ seconds: Double) {
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             self?.closePill()
         }
     }
+    override func mouseEntered(with event: NSEvent) { expiry?.cancel() }
+    override func mouseExited(with event: NSEvent) { if isVisible, !ignoresMouseEvents { countdown(3) } }
+    func appear() {
+        orderFrontRegardless(); glass.reveal(-10)
+        let spoken = card ? text.stringValue + ". " + more.stringValue : text.stringValue
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+                             userInfo: [.announcement: spoken, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        countdown(life)
+    }
     @objc private func closePill() { panel?.dismiss(self) }
-    @objc private func openFix() { closePill(); if let fix { panel?.showMenu(fix) } }
+    @objc private func openFix() {
+        closePill()
+        if let offer, let panel { offer.run(panel) }
+    }
     func hide() {
         expiry?.cancel(); ignoresMouseEvents = true
         guard HaloInk.animate else { orderOut(nil); return }

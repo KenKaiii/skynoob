@@ -62,3 +62,17 @@ import Testing
         await #expect(throws: Agent.Issue.self) { try await Eyes(live: false).watch(call, source: source) }
     }
 }
+
+extension VisionToolTests {
+    @Test func unreadableHourLongWatchWaitsLocallyAndDoesNotMatch() async throws {
+        var source = Shot(jpeg: Data(), width: 100, height: 100, bounds: CGRect(x: -999999, y: 0, width: 100, height: 100))
+        source.layout = .current()
+        let call = ToolCall.parse(#"watch {"region":[[0,0],[99,99]],"until":"settle","ms":3600000,"intervalMs":60000}"#, shot: source)
+        let time = ManualTime(), frame = source
+        let watch = Task { try await Eyes(live: false).watch(call, source: frame, clock: time.clock) }
+        for _ in 0..<200 where !time.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(time.sleeping)
+        time.advance(3600)
+        await #expect(throws: Agent.Issue.self) { try await watch.value }
+    }
+}

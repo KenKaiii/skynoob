@@ -17,6 +17,7 @@ struct MemoryContext: Sendable {
 
     func apply(to turn: inout Turn, task: MemoryTask, recent: [MemoryTask], shared: [String], temporary: Bool) {
         var header = "Current task #\(task.id)" + (temporary ? " (temporary session)" : "")
+        if let pending = task.pending { header += "\nNo receipt; may already have run: " + pending.clipped(min(120, bytes / 10)) }
         if !shared.isEmpty {
             let facts = shared.joined(separator: "\n")
             header += "\nShared preferences:\n" + facts.clipped(min(1_600, bytes / 5))
@@ -44,7 +45,14 @@ struct MemoryContext: Sendable {
             kept[index] = line
             room -= line.utf8.count + 1
         }
-        keep(last, upTo: max(pageSize + 30, limit * 2 / 3))
+        keep(last, upTo: max(80, limit / 2))
+        if let note = notes.last { keep(note, upTo: max(80, limit / 6)) }
+        if let action = steps.indices.last(where: { steps[$0].contains(" → ATTEMPTED:") || steps[$0].contains("do not replay") }) {
+            keep(action, upTo: max(80, limit / 5))
+        }
+        if let finding = steps.indices.last(where: { !steps[$0].contains(". wait ") && !steps[$0].contains("idle checks") }) {
+            keep(finding, upTo: max(80, limit / 4))
+        }
         for index in notes.reversed() { keep(index, upTo: max(100, limit / 6)) }
         for index in steps.indices.reversed() where steps[index].contains("FAILED:") { keep(index, upTo: 220) }
         keep(0, upTo: 180)

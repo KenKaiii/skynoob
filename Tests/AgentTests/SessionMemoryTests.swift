@@ -293,3 +293,121 @@ extension SessionMemoryTests {
         #expect(throws: Issue.self) { try files.apply(["op": "patch", "name": "fruit", "revision": 1, "old": "🍐", "text": ""], bytes: 100) }
     }
 }
+
+extension SessionMemoryTests {
+    @Test func priorityUsesIdleTimeAndDueCheckTakesNextPlanWithoutMixingReceipts() async throws {
+        let memory = SessionMemory(), time = ManualTime()
+        let brain = MemoryBrain { n in
+            switch n {
+            case 1: return [Step(.note("baseline")), Step(.wait(60)), Step(.key("stale"))]
+            case 2: time.advance(70); return [Step(.key("tab"))]
+            default: return [Step(.done("finished"))]
+            }
+        }
+        let run = agent(brain, memory)
+        run.work.clock = time.clock
+        run.submit("monitor")
+        for _ in 0..<100 where !time.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(time.sleeping && looks == 1)
+        run.enqueue("ordinary")
+        run.enqueue("first")
+        run.prioritize(try #require(memory.workItems.last?.id))
+        try await finish(run)
+        let turns = await brain.turns
+        #expect(turns.map(\.request) == ["monitor", "first", "monitor", "first", "ordinary"])
+        #expect(turns.last(where: { $0.request == "monitor" })?.done.joined().contains("baseline") == true)
+        #expect(turns.last(where: { $0.request == "first" })?.done == ["1. key tab → ATTEMPTED: sent"])
+        #expect(memory.workItems.isEmpty && hands.moves == [.key("tab")])
+    }
+
+    @Test func reopensBeyondRecentPagePausedAndResumesOnlyTheSelectedGroup() async throws {
+        let archive = Archive(), time = ManualTime()
+        defer { try? FileManager.default.removeItem(at: archive.folder) }
+        let original = try SessionMemory(store: archive.open()), session = original.selected
+        let initial = agent(MemoryBrain { _ in [Step(.wait(3600))] }, original)
+        initial.work.clock = time.clock
+        initial.submit("watch")
+        for _ in 0..<100 where !time.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+        let monitor = try #require(initial.currentID)
+        for n in 1...36 { initial.enqueue("job \(n)") }
+        let promoted = try #require(original.workItems.last?.id)
+        initial.prioritize(promoted)
+        let restored = try SessionMemory(store: archive.open())
+        initial.cancel(interrupted: true)
+        #expect(restored.recent.count == 32 && restored.workItems.count == 37 && restored.workItems.first?.id == promoted)
+        #expect(restored.workItems.allSatisfy { $0.state == .paused })
+        #expect(restored.unfinished[monitor]?.nextCheck == time.clock.now().addingTimeInterval(3600))
+        let old = agent(MemoryBrain { _ in [Step(.key("stale"))] }, restored)
+        old.resume(promoted)
+        #expect(!old.busy && hands.moves.isEmpty)
+        try restored.select()
+        #expect(restored.workItems.isEmpty)
+        try restored.select(session)
+        let brain = MemoryBrain { _ in [Step(.done("ok"))] }, run = agent(brain, restored)
+        run.work.clock = time.clock
+        #expect(!run.busy && looks == 1)
+        run.resume(monitor, group: true)
+        for _ in 0..<400 where restored.workItems.count > 1 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await brain.turns.map(\.request) == ["job 36"] + (1..<36).map { "job \($0)" })
+        time.advance(7200)
+        try await finish(run)
+        #expect(await brain.turns.last?.request == "watch" && restored.workItems.isEmpty)
+        let reopened = try SessionMemory(store: archive.open())
+        #expect(reopened.workItems.isEmpty)
+    }
+
+    @Test func pauseAndReplacementCannotReviveAnOldQueue() async throws {
+        let time = ManualTime(), memory = SessionMemory()
+        let brain = MemoryBrain { n in n == 1 ? [Step(.wait(60))] : [Step(.done("ok"))] }
+        let run = agent(brain, memory)
+        run.work.clock = time.clock
+        run.submit("watch")
+        for _ in 0..<100 where !time.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+        run.enqueue("queued")
+        run.pauseQueue()
+        #expect(!run.busy && memory.workItems.allSatisfy { $0.state == .paused })
+        run.submit("replacement")
+        time.advance(3600)
+        try await finish(run)
+        #expect(await brain.turns.map(\.request) == ["watch", "replacement"])
+        run.resume(try #require(memory.workItems.last?.id))
+        try await finish(run)
+        #expect(await brain.turns.last?.request == "queued" && memory.workItems.count == 1)
+        try memory.select()
+        #expect(memory.workItems.isEmpty && memory.temporary)
+    }
+}
+
+extension SessionMemoryTests {
+    @Test func correctedTaskAndQueueReopenPausedWithoutTheOldDraftOrApproval() async throws {
+        let archive = Archive(), time = ManualTime(), fresh = Mutex(0)
+        defer { try? FileManager.default.removeItem(at: archive.folder) }
+        let memory = try SessionMemory(store: archive.open())
+        let brain = MemoryBrain { n in n == 1 ? [Step(.note("kept")), Step(.wait(90))] : [Step(.confirm("Proceed?"))] }
+        let run = agent(brain, memory)
+        run.work.clock = time.clock
+        run.submit("original")
+        let id = try #require(run.currentID)
+        for _ in 0..<100 where !time.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+        let update = run.draft()
+        #expect(run.submit("correction", for: update))
+        run.enqueue("queued")
+        for _ in 0..<100 where !run.questioning { try await Task.sleep(for: .milliseconds(5)) }
+        let approval = run.draft()
+        #expect(run.questioning && run.currentID == id)
+        run.cancel(interrupted: true)
+        let restored = try SessionMemory(store: archive.open()), after = MemoryBrain { _ in [Step(.done("checked"))] }
+        let next = agent(after, restored)
+        next.recoveryEyes = { fresh.withLock { $0 += 1 }; return Shot(jpeg: Data(), width: 100, height: 100, bounds: .zero) }
+        time.advance(1000)
+        #expect(!next.busy && restored.workItems.count == 2 && restored.workItems.allSatisfy { $0.state == .paused })
+        #expect(await after.turns.isEmpty && fresh.withLock { $0 } == 0)
+        next.resume(id)
+        #expect(!next.submit("yes", for: approval) && !next.submit("old draft", for: update))
+        try await finish(next)
+        let turn = try #require(await after.turns.first)
+        #expect(turn.request == "original\nUser update: correction" && turn.answer == nil && fresh.withLock { $0 } == 1)
+        #expect(turn.done.first?.contains("kept") == true && turn.done.last?.contains("expired") == true)
+        #expect(restored.workItems.map(\.title) == ["queued"] && hands.moves.isEmpty)
+    }
+}

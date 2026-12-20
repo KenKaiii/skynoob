@@ -218,6 +218,28 @@ struct Aim: Equatable {
     }
 }
 
+package enum OwnerInput: Equatable {
+    case stop, takeover(pid_t), movement(pid_t)
+
+    @MainActor package static func read(_ event: NSEvent, local: Bool = false, owner: @MainActor (CGPoint) -> pid_t? = Reach.owner(at:)) -> Self? {
+        let raw = event.cgEvent
+        guard raw?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag else { return nil }
+        if event.type == .keyDown, event.keyCode == 53 { return .stop }
+        guard !local else { return nil }
+        let destination = raw.flatMap { pid_t(exactly: $0.getIntegerValueField(.eventTargetUnixProcessID)) }.flatMap { $0 > 0 ? $0 : nil }
+        switch event.type {
+        case .keyDown:
+            // A key held across an app switch isn't a new press in that app.
+            guard !event.isARepeat, let pid = destination ?? NSWorkspace.shared.frontmostApplication?.processIdentifier else { return nil }
+            return .takeover(pid)
+        case .leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved:
+            guard let point = raw?.location, let pid = owner(point) ?? destination ?? Reach.aim(at: point, element: nil)?.pid else { return nil }
+            return event.type == .mouseMoved ? .movement(pid) : .takeover(pid)
+        default: return nil
+        }
+    }
+}
+
 /// Carries out one move with the agent's own cursor: input goes straight to the app under the point, the hardware cursor is never touched.
 /// It never decides whether a move is allowed. When a move cannot be delivered this way it fails; it does not fall back to the real cursor.
 @MainActor package final class Hands: Acting {
@@ -227,9 +249,16 @@ struct Aim: Equatable {
     package var heldState: String { input.status }
     package func releaseInputs() { input.releaseAll() }
     /// The app the agent last worked in; typing and keys go there.
-    package private(set) var target: pid_t?
-    /// When this last brought an app or page to the front. Keys the owner was already typing land there for a moment; that is not them taking over.
-    package private(set) var opened = 0.0
+    private var destinationPID: pid_t?
+    private var opening: ((NSRunningApplication) -> Bool)?
+    package private(set) var target: pid_t? {
+        get { destinationPID ?? opening.flatMap { NSWorkspace.shared.runningApplications.first(where: $0)?.processIdentifier } }
+        set { destinationPID = newValue; opening = nil }
+    }
+    func changeTask(to pid: pid_t?) {
+        rest()
+        target = pid; lastAim = nil
+    }
     /// Experiment, off unless asked for: see `Snap`.
     private let snap: Bool
     private let cursor: Bool
@@ -237,7 +266,10 @@ struct Aim: Equatable {
     package init(snap: Bool = false, cursor: Bool = true) { self.snap = snap; self.cursor = cursor }
     /// Keeps a hover alive: pages hide what the cursor revealed when it stops moving.
     private var resting: Task<Void, Never>?
-    package func rest() { releaseInputs(); resting?.cancel(); resting = nil; previewing = false; pointer.hide() }
+    package func rest() {
+        opening = nil
+        releaseInputs(); resting?.cancel(); resting = nil; previewing = false; pointer.hide()
+    }
 
     package func preview(_ point: CGPoint?) {
         guard cursor, !input.dragging else { return }
@@ -268,6 +300,7 @@ struct Aim: Equatable {
         let aim = Reach.aim(at: point, element: hosted?.window ?? element)
         guard aim != nil || element != nil else { throw Issue("nothing is there to act on") }
         if let aim { lastAim = aim }
+        target = hosted?.pid ?? aim?.pid ?? element.map(Reach.owner)
         if !previewing || pointer.position != point { pointer.show(at: point) }
         previewing = false
         return (aim, element, hosted)
@@ -319,6 +352,7 @@ struct Aim: Equatable {
     private func deliver(_ move: Move) async throws -> String {
         if case .wait = move {} else { resting?.cancel(); resting = nil }
         if let aim = input.aim {
+            target = aim.pid
             try input.begin(aim)
             switch move {
             case .hover(let point) where input.dragging: try await input.path([point]); return "dragged"
@@ -329,6 +363,7 @@ struct Aim: Equatable {
             default: break
             }
         }
+        let token = input.epoch
         switch move {
         case .hover(let raw):
             let point = raw.whole
@@ -341,8 +376,8 @@ struct Aim: Equatable {
                     throw Issue("its own cursor is unavailable on this macOS")
                 }
                 try await Task.sleep(for: .milliseconds(12))
+                try input.check(token)
             }
-            target = aim.pid
             if input.aim != nil { return "hovering" }
             resting = Task { [weak self] in
                 var nudge: CGFloat = 1
@@ -408,8 +443,8 @@ struct Aim: Equatable {
             for _ in 0..<ticks {
                 guard Reach.wheel(point, to: aim, dx: x, dy: y) else { throw Issue("its own cursor is unavailable on this macOS") }
                 try await Task.sleep(for: .milliseconds(8))
+                try input.check(token)
             }
-            target = aim.pid
             return "scrolled in \(name(aim.pid))"
         case .glide(let raw, let dx, let dy):
             let point = raw.whole
@@ -426,31 +461,38 @@ struct Aim: Equatable {
                 let x = dx * index / moves - dx * (index - 1) / moves, y = dy * index / moves - dy * (index - 1) / moves
                 guard Reach.wheel(point, to: aim, dx: Int32(-x), dy: Int32(-y), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
                 try await Task.sleep(for: .milliseconds(6))
+                try input.check(token)
             }
-            target = aim.pid
             return "scrolled in \(name(aim.pid))"
         case .openURL(let url):
+            target = nil
+            if let app = NSWorkspace.shared.urlForApplication(toOpen: url) { opening = { $0.bundleURL == app } }
+            defer { if token == input.epoch { opening = nil } }
             guard let taker = try? await Self.open(address: url) else { throw Issue("could not open \(url.absoluteString.prefix(80))") }
-            // What is typed next belongs to the app that took the address, even before it has come to the front.
+            try input.check(token)
             target = taker
-            opened = ProcessInfo.processInfo.systemUptime
             return "opened"
         case .openApp(let name):
             let apps = InstalledApp.catalog
             target = nil
-            opened = ProcessInfo.processInfo.systemUptime
-            defer { opened = ProcessInfo.processInfo.systemUptime }
-            if let exact = apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                target = try await Self.open(exact.url)
-                return "opened \(exact.name)"
+            func launch(_ app: InstalledApp) async throws -> String {
+                opening = { $0.bundleURL == app.url }
+                let pid = try await Self.open(app.url)
+                try input.check(token)
+                target = pid
+                return "opened \(app.name)"
             }
-            if await Self.launch(name) { return "opened" }
+            defer { if token == input.epoch { opening = nil } }
+            if let exact = apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return try await launch(exact) }
+            opening = { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
+            let launched = await Self.launch(name)
+            try input.check(token)
+            if launched { destinationPID = target; return "opened" }
             // A short spoken name such as “Chrome” for “Google Chrome”.
             guard let close = apps.filter({ $0.name.localizedCaseInsensitiveContains(name) }).min(by: { $0.name.count < $1.name.count }) else {
                 throw Issue("no app named “\(name)”. Installed: " + apps.map(\.name).prefix(150).joined(separator: ", "))
             }
-            target = try await Self.open(close.url)
-            return "opened \(close.name)"
+            return try await launch(close)
         case .wait(let seconds):
             try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
             return "waited"

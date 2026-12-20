@@ -7,11 +7,19 @@ DerivedData/
 # Built, signed app bundle (made by build.sh)
 Skynoob.app/
 
+# Disk image for handing the app out (made by dmg.sh)
+Skynoob.dmg
+
+# Release build: the notarized app, archive and disk image (made by release.sh)
+dist/
+
 # macOS
 .DS_Store
 
 # Local tool state: screenshots, pasted images, backups, benchmark runs
 .gg/backups/
+.gg/design-lab/
+.gg/plans/
 .gg/browser/
 .gg/device/
 .gg/uploads/

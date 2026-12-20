@@ -13,6 +13,11 @@ import QuartzCore
     static let rule = NSColor.separatorColor
     static let hover = tint(.labelColor, 0.09)
     static let pressed = tint(.labelColor, 0.16)
+    // Ember on either appearance: the bright gold on dark glass, the deep amber where the glass is light.
+    static let accent: NSColor = {
+        let bright = Nimbus.accent, deep = Nimbus.color(0x984a1a)
+        return NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? bright : deep }
+    }()
     static let body = NSFont.systemFont(ofSize: 14)
     static let status = NSFont.systemFont(ofSize: 13, weight: .medium)
     static let request = NSFont.systemFont(ofSize: 15)
@@ -49,7 +54,7 @@ import QuartzCore
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let solid = HaloInk.solid
             root.layer?.backgroundColor = (solid ? NSColor.windowBackgroundColor : HaloInk.wash).cgColor
-            root.layer?.borderColor = (focused ? NSColor.keyboardFocusIndicatorColor : solid ? HaloInk.rule : HaloInk.rim).cgColor
+            root.layer?.borderColor = (focused ? HaloInk.accent : solid ? HaloInk.rule : HaloInk.rim).cgColor
             root.layer?.borderWidth = focused ? 3 : solid ? 1 : 0.5
         }
     }
@@ -176,10 +181,16 @@ import QuartzCore
     func configure(_ state: MicMode, size: CGSize) {
         mode = state
         root.frame = CGRect(origin: .zero, size: size)
-        let hint = mode == .reply ? "Reply to Skynoob" : "Skynoob"
+        updateLabel()
+        updateButtons()
+    }
+    func updateLabel() {
+        let hint = panel?.fieldLabel ?? "Type a request"
+        let action = hint == "Type a request" ? "Send request" : hint
+        send.setAccessibilityLabel(action); send.toolTip = action
+        field.setAccessibilityLabel(hint)
         let hintColor = NSColor.labelColor.withAlphaComponent(0.9)
         field.placeholderAttributedString = NSAttributedString(string: hint, attributes: [.font: HaloInk.placeholder, .foregroundColor: hintColor])
-        updateButtons()
     }
     private func updateButtons() {
         var right = root.bounds.maxX - 5
@@ -201,8 +212,11 @@ import QuartzCore
     @objc private func switchToVoice() { panel?.switchToVoice() }
     @objc private func submit() { if !request.isEmpty { panel?.submit(request) } }
     func clear() { field.stringValue = ""; updateButtons() }
-    func controlTextDidChange(_ obj: Notification) { updateButtons() }
-    func controlTextDidBeginEditing(_ obj: Notification) { (field.currentEditor() as? NSTextView)?.insertionPointColor = .controlAccentColor }
+    func controlTextDidChange(_ obj: Notification) {
+        if field.stringValue.isEmpty { panel?.emptiedDraft() }
+        updateButtons()
+    }
+    func controlTextDidBeginEditing(_ obj: Notification) { (field.currentEditor() as? NSTextView)?.insertionPointColor = HaloInk.accent }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         switch command {
         case #selector(NSResponder.insertNewline(_:)): submit(); return true

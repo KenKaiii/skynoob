@@ -213,3 +213,18 @@ extension ModelContextTests {
         }
     }
 }
+
+extension ModelContextTests {
+    @Test func smallWindowRetainsGoalNotesPendingEffectsAndLatestFinding() {
+        var task = MemoryTask("monitor until noon", source: "typed")
+        task.steps = ["1. noted: start at 08:00", "2. click → ATTEMPTED: sent"]
+        task.notes = [0]
+        task.pending = "key return"
+        for i in 3...120 { task.steps.append("\(i). read sample \(i) " + String(repeating: "x", count: 300)) }
+        task.steps.append("121. wait 60000ms → CONFIRMED: elapsed (12 idle checks)")
+        var turn = Turn(request: task.request, earlier: [], done: task.steps, app: "")
+        MemoryContext(bytes: 768).apply(to: &turn, task: task, recent: [task], shared: [], temporary: false)
+        for part in [task.request, "start at 08:00", "click", "key return", "sample 120", "12 idle checks"] { #expect(turn.text.contains(part)) }
+        #expect(turn.text.utf8.count <= 768 && task.steps.count == 121)
+    }
+}

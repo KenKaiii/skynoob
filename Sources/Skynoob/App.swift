@@ -4,6 +4,8 @@ import AVFoundation
 
 @main @MainActor final class App: NSObject, NSApplicationDelegate {
     private var target: Target?
+    private var practiceApp: PracticeApp?
+    private var setup: Setup?
     private var mic: MicPanel?
     private lazy var ink = ScreenInk(avoiding: mic)
     private var agent: DirectAgent?
@@ -46,7 +48,6 @@ import AVFoundation
     private var preparing: Task<Void, Never>?
     private var warming: Task<Void, Never>?
     private let tuning = Tuning(CommandLine.value("--tune") ?? "")
-    private var takeover: Any?
     private var talkKeys = [Any]()
     private var hearing: Hearing?
     private var talkKey: Bool { tuning.talk || defaults.bool(forKey: "talkKey") }
@@ -62,7 +63,10 @@ import AVFoundation
     private var screenAccess = ScreenAccess()
     private var visionEnabled: Bool { screenAccess.enabled() }
     private var openRouterKey: String?
+    private var login: Task<Void, Never>?
     private let defaults = UserDefaults.standard
+    private lazy var updater = Updater(store: defaults, busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil },
+                                       notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false) })
     private var diagnostics: Bool { CommandLine.arguments.contains("--diagnostics") }
     // `gpt`, a Decisions picker, or `model:` and the name of a model the owner added.
     private var pick: String { CommandLine.value("--brain") ?? defaults.string(forKey: "brain") ?? "gpt" }
@@ -78,7 +82,19 @@ import AVFoundation
         withExtendedLifetime(delegate) { app.run() }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if CommandLine.arguments.contains("--target") {
+        if let folder = CommandLine.value("--art") {
+            // Draws the icon and the disk image's background for build.sh and dmg.sh, then quits.
+            do { try Pictures.write(to: URL(fileURLWithPath: folder)) }
+            catch { print("skynoob: \(error.localizedDescription)"); fflush(stdout); exit(1) }
+            exit(0)
+        } else if let mode = CommandLine.value("--update") {
+            // `--update check|stage|install|report` walks the update path and prints it. It reads no key and shows no window.
+            Updater.probe(mode)
+        } else if CommandLine.arguments.contains("--practice") {
+            // The setup's practice calendar, opened by the setup as a separate process.
+            practiceApp = PracticeApp()
+            practiceApp?.show()
+        } else if CommandLine.arguments.contains("--target") {
             target = Target()
             target?.show()
         } else if CommandLine.arguments.contains("--benchmark") {
@@ -98,7 +114,29 @@ import AVFoundation
             mic = MicPanel(owner: self)
             mic?.orderFrontRegardless()
             if diagnostics {
-                if CommandLine.arguments.contains("--tools-menu") {
+                if let replay = CommandLine.value("--do") {
+                    let run = DirectAgent(brain: ReplayBrain(replay), hands: NoHands(), eyes: { Shot(jpeg: Data(), width: 1, height: 1, bounds: .zero) },
+                                          status: { [weak self] in self?.receive($0) })
+                    run.memory = memory; agent = run
+                    run.replace(CommandLine.value("--say") ?? "replay")
+                    for request in followUps { run.enqueue(request) }
+                }
+                // `--notice NAME` (repeatable) shows what a failure looks like without causing it; the name alone lists them.
+                let samples = CommandLine.values("--notice")
+                if !samples.isEmpty {
+                    if CommandLine.arguments.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
+                    let known = Issue.samples
+                    for name in samples {
+                        if let issue = known.first(where: { $0.name == name })?.issue { mic?.notice(issue) }
+                        else { print("--notice: " + known.map(\.name).joined(separator: ", ")) }
+                    }
+                    // Once when they have settled, and again after the longest one should have gone.
+                    Task {
+                        for wait in [0.6, 21] { try? await Task.sleep(for: .seconds(wait)); print(mic?.noticeFrames ?? ""); fflush(stdout) }
+                    }
+                } else if CommandLine.arguments.contains("--sessions-menu") {
+                    Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.sessions) }
+                } else if CommandLine.arguments.contains("--tools-menu") {
                     Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.tools) }
                 }
                 print("Input posting: \(Permissions.canPost()), mic: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue), screen: \(CGPreflightScreenCaptureAccess()), key: \(mic?.isKeyWindow == true)")
@@ -189,13 +227,16 @@ import AVFoundation
                 Task { print(await Probe.add(spec)); fflush(stdout); NSApp.terminate(nil) }
                 return
             }
+            // First launch, or `--setup [step]` to see it again. Nothing is read from the Keychain until the setup reaches its model step.
+            let scripts = ["--say", "--do", "--speak", "--listen"].contains { CommandLine.arguments.contains($0) }
+            if !scripts, CommandLine.arguments.contains("--setup") || !defaults.bool(forKey: "onboarded") { beginSetup(); return }
             openRouterKey = OpenRouterKey.load()
             // `--say "open Notes"` runs one typed request and quits; used to check the whole path without a microphone.
             let typed = CommandLine.arguments.firstIndex(of: "--say").map { $0 + 1 }.flatMap { CommandLine.arguments.indices.contains($0) ? CommandLine.arguments[$0] : nil }
             if let request = typed ?? (CommandLine.arguments.contains("--do") ? "replay" : nil) {
                 scripted = true; logging = true
                 guard start(listening: false) else { print("skynoob: not ready"); fflush(stdout); NSApp.terminate(nil); return }
-                Task { [weak self] in await self?.prepare(); self?.agent?.submit(request) }
+                Task { [weak self] in await self?.prepare(); self?.agent?.replace(request) }
             } else if let flag = CommandLine.arguments.firstIndex(of: "--speak"), CommandLine.arguments.indices.contains(flag + 1) {
                 // Simulated speech with the rhythm measured from the real recognisers: words are spoken at talking speed, but the transcript
                 // updates every 0.3 s (first after 0.85 s, final 1.5 s after the last) on the dictation engine, and about once a second on the other.
@@ -236,8 +277,68 @@ import AVFoundation
                 // Start listening at launch and log each status with a wall-clock millisecond stamp.
                 logging = true
                 start(listening: true)
-            }
+            } else { updater.start() }
         }
+    }
+
+    // MARK: First-run setup
+
+    private func beginSetup() {
+        mic?.orderOut(nil)
+        NSApp.setActivationPolicy(.regular)
+        NSApp.mainMenu = Setup.menu()
+        let asked = CommandLine.value("--setup").flatMap(SetupStep.init)
+        let setup = Setup(owner: self, start: asked ?? SetupStep.resuming(defaults.string(forKey: "setupStep")))
+        self.setup = setup
+        setup.show()
+    }
+    var loggingIn: Bool { login != nil }
+    /// Sends the owner to ChatGPT's own login in the browser. `done` hears what went wrong, or nil. Asking again starts it over.
+    func logIn(then done: @escaping @MainActor (String?) -> Void) {
+        login?.cancel()
+        login = Task { [weak self] in
+            var trouble: String?
+            do { try await ChatGPTLogin.logIn { address in Task { @MainActor in NSWorkspace.shared.open(address) } } }
+            catch is CancellationError { return }
+            catch { trouble = error.localizedDescription }
+            guard let self, !Task.isCancelled else { return }
+            login = nil
+            if trouble == nil { restart() }
+            done(trouble)
+        }
+    }
+    func cancelLogin() { login?.cancel(); login = nil }
+    func modelChanged() {
+        openRouterKey = OpenRouterKey.load()
+        restart()
+    }
+    var working: Bool { agent?.busy == true }
+    /// The setup's practice step: one button sends its one request to the real agent. The control stays out of sight, so nothing is typed or said.
+    func runPractice() -> Bool {
+        openRouterKey = OpenRouterKey.load()
+        ink.quiet = true
+        return submit(PracticePhrase.order)
+    }
+    func endPractice() {
+        if agent != nil || speech != nil { stop(interrupted: true) }
+        ink.quiet = false
+    }
+    /// Puts the control back under the menu bar while it is still out of sight, and says where its mark is.
+    func controlHome() -> CGRect? {
+        mic?.rest(at: nil)
+        return mic?.markFrame
+    }
+    func finishSetup(after mark: OrbitMark? = nil) {
+        defaults.set(true, forKey: "onboarded")
+        defaults.removeObject(forKey: "setupStep")
+        openRouterKey = OpenRouterKey.load()
+        mic?.rest(at: nil)
+        mic?.arrive(after: mark)
+        if !CommandLine.arguments.contains("--setup") { updater.start() }
+    }
+    func setupClosed() {
+        setup = nil
+        NSApp.setActivationPolicy(.accessory)
     }
 
     private func speechSource(_ hearing: Hearing?) -> SpeechInput {
@@ -271,8 +372,10 @@ import AVFoundation
         func hedged(_ brain: any Brain) -> any Brain { tuning.hedge ? HedgedBrain(brain) : brain }
         if let choice = chosen, let brain = ChatBrain(choice, key: ModelStore.key(for: choice), tuning: tuning) { return (hedged(brain), choice.name, choice.side ?? tuning.side) }
         let gpt: GPTBrain? = GGLogin.signedIn ? GPTBrain(tuning) : nil
-        if let key = openRouterKey, let model = decisionModel(signedIn: gpt != nil), let brain = DecisionBrain(model, key: key, fallback: gpt, tuning: tuning) {
-            return (brain, model.label, tuning.side)
+        if let key = openRouterKey, let model = decisionModel(signedIn: gpt != nil) {
+            // With a key and no ChatGPT login the same writer is reached through OpenRouter, so a key alone can do everything.
+            let writer: (any Brain)? = gpt ?? ChatBrain(DecisionModel.writer, key: key, tuning: tuning)
+            if let brain = DecisionBrain(model, key: key, fallback: writer, tuning: tuning) { return (brain, model.label, tuning.side) }
         }
         return gpt.map { (hedged($0), "GPT", tuning.side) }
     }
@@ -288,7 +391,7 @@ import AVFoundation
             return false
         }
         guard let (brain, label, side) = makeBrain() else {
-            mic?.notice("Sign in to ChatGPT in GG Coder or add a model.", fix: .models)
+            mic?.notice("Log in with ChatGPT or add an OpenRouter key.", fix: .models)
             return false
         }
         // A run made with switches off is recorded apart from normal runs.
@@ -344,11 +447,11 @@ import AVFoundation
             if tuning.warm { await brain.warm() }
             await screen
         }
-        warming = Task { [tuning, preparing] in
+        warming = Task { [weak agent, tuning, preparing] in
             await preparing?.value
             while tuning.warm, !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(40))
-                if !Task.isCancelled { await brain.warm() }
+                if !Task.isCancelled, agent?.sleeping == false { await brain.warm() }
             }
         }
         guard installMonitors() else { stop(message: "Escape monitor unavailable."); return false }
@@ -371,7 +474,8 @@ import AVFoundation
                     guard let self, self.speech === source else { return }
                     self.receive(.listening)
                 }, receive: { [weak self] revision in
-                    if self?.speech === source { agent.ingest(revision) }
+                    guard let self, self.speech === source else { return }
+                    agent.ingest(revision)
                 })
                 if self.speech === source { stop(message: "Microphone stopped.") }
             } catch {
@@ -382,25 +486,25 @@ import AVFoundation
 
     private func installMonitors() -> Bool {
         // Escape stops everything. Using the Mac elsewhere never cancels a request; reaching into the app the agent is working in takes over.
-        takeover = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
-            guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag, !(event.type == .keyDown && event.keyCode == 53) else { return }
-            let key = event.type == .keyDown
+        monitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .mouseMoved]) { [weak self] event in
             MainActor.assumeIsolated {
-                guard let self, let agent = self.agent, agent.busy, let hands = self.hands, let target = hands.target,
-                      !hands.heldState.isEmpty || ProcessInfo.processInfo.systemUptime - hands.opened > 1 else { return }
-                let cursor = CGEvent(source: nil)?.location ?? .zero
-                let touched = key ? NSWorkspace.shared.frontmostApplication?.processIdentifier : Reach.owner(at: cursor)
-                if touched == target { agent.yield() }
+                guard let self, event.type == .keyDown || self.agent?.busy == true else { return }
+                if event.type == .mouseMoved, self.agent?.movementTarget == nil { return }
+                switch OwnerInput.read(event) {
+                case .stop: self.stop()
+                case .takeover(let pid): self.agent?.takeOver(in: pid)
+                case .movement(let pid): self.agent?.moved(in: pid)
+                case nil: break
+                }
             }
         }
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag else { return }
-            MainActor.assumeIsolated { self?.stop() }
-        }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            guard event.keyCode == 53 else { return event }
-            MainActor.assumeIsolated { self?.mic?.dismissMenu(); self?.stop() }
-            return nil
+            let stopped = MainActor.assumeIsolated {
+                guard OwnerInput.read(event, local: true) == .stop else { return false }
+                self?.stop()
+                return true
+            }
+            return stopped ? nil : event
         }
         // Optional talk key: hold the right Option key while speaking; letting go ends the request at once.
         if talkKey {
@@ -423,17 +527,23 @@ import AVFoundation
         var mode: MicMode = speech == nil ? .idle : .listening
         var ended = false
         let message: String
+        let typed = speech == nil
         switch state {
         case .listening: message = speech == nil ? "Ready" : "Listening"
-        case .heard(let text): message = "“" + text.suffix(60) + "”"
-        case .working(let note): message = note; mode = speech == nil ? .typedWork : .working
+        case .heard(let text):
+            message = "“" + text.suffix(60) + "”"
+            if agent?.busy == true { mode = typed ? .typedWork : .working }
+        case .working(let note): message = note; mode = typed ? .typedWork : .working
         case .asking(let question): message = question; if speech == nil { mode = .reply }
-        case .yielded: message = "You took over · listening"; hands?.rest(); ended = scripted
-        case .finished(let say): message = say.isEmpty ? "Done" : say; ended = true
-        case .failed(let reason): message = reason; mic?.notice(reason); ended = true
+        case .yielded: message = "You took over · queue paused"; ended = scripted
+        case .finished(let say):
+            message = say.isEmpty ? "Done" : say; ended = agent?.busy != true
+            if !ended { mode = typed ? .typedWork : .working }
+        case .failed(let issue): message = issue.errorDescription ?? issue.title; mic?.notice(issue); ended = true
         case .stopped: stop(); return
         }
         mic?.render(mode, hearing: hearing)
+        setup?.agent(state)
         guard logging else { return }
         print("skynoob [\(Int(Date().timeIntervalSince1970 * 1000))]:", message)
         if ended, let timings = agent?.timings { print(timings) }
@@ -442,7 +552,7 @@ import AVFoundation
         // `--then "…"` after `--say`: the next request in the same session, so a follow-up can be checked with what came before still remembered.
         if !followUps.isEmpty {
             let next = followUps.removeFirst()
-            Task { [weak self] in try? await Task.sleep(for: .milliseconds(1500)); print("skynoob: next request: \(next)"); fflush(stdout); self?.agent?.submit(next) }
+            Task { [weak self] in try? await Task.sleep(for: .milliseconds(1500)); print("skynoob: next request: \(next)"); fflush(stdout); self?.agent?.replace(next) }
         } else { Task { try? await Task.sleep(for: .seconds(1)); NSApp.terminate(nil) } }
     }
 
@@ -455,15 +565,14 @@ import AVFoundation
 
     func stop(message: String? = nil, interrupted: Bool = false) {
         pauseVoice(sound: !interrupted)
-        mic?.endTyping()
+        mic?.dismissMenu(); mic?.endTyping()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
-        if let takeover { NSEvent.removeMonitor(takeover); self.takeover = nil }
         for key in talkKeys { NSEvent.removeMonitor(key) }
         talkKeys.removeAll()
         testingServer?.cancel(); testingServer = nil
         library?.close()
-        hands?.rest(); hands = nil
+        hands = nil
         preparing?.cancel(); preparing = nil
         warming?.cancel(); warming = nil
         eyes?.close(); eyes = nil
@@ -472,8 +581,12 @@ import AVFoundation
         agent = nil
         mic?.render(.idle)
         if let message { mic?.notice(message) }
+        if !interrupted { setup?.stopped() }
     }
-    func applicationWillTerminate(_ notification: Notification) { stop(interrupted: true) }
+    func applicationWillTerminate(_ notification: Notification) {
+        setup?.close()
+        stop(interrupted: true)
+    }
 
     // Settings apply at once: an active session restarts with the new choice.
     private func restart() {
@@ -516,17 +629,25 @@ import AVFoundation
         }
         if running { start(listening: listening) }
     }
-    private func resumeTask() {
+    private func resumeTask(_ id: String, group: Bool = false) {
         guard agent != nil || start(listening: false) else { return }
-        agent?.resumeLast()
+        agent?.resume(id, group: group)
     }
-    func typeRequest() {
+    var questioning: Bool { agent?.questioning == true }
+    var typeLabel: String { agent?.draft().label ?? "Type a request" }
+    func draft(_ action: DirectAgent.Draft.Action) -> DirectAgent.Draft {
+        agent?.draft(action) ?? .init(action, session: memory.selected)
+    }
+    func typeRequest(_ action: DirectAgent.Draft.Action = .current) {
         if speech != nil { pauseVoice(sound: true) }
-        mic?.beginTyping(busy: agent?.busy == true)
+        mic?.beginTyping(busy: agent?.busy == true, draft: draft(action))
     }
-    @discardableResult func submit(_ text: String) -> Bool {
-        guard agent != nil || start(listening: false) else { return false }
-        agent?.submit(text)
+    @discardableResult func submit(_ text: String, for original: DirectAgent.Draft? = nil) -> Bool {
+        guard agent != nil || start(listening: false), let agent else { return false }
+        guard agent.submit(text, for: original ?? agent.draft()) else {
+            mic?.notice("Task or question changed. Draft kept. Clear it to start again.")
+            return false
+        }
         return true
     }
     @objc private func setKey() {
@@ -550,6 +671,20 @@ import AVFoundation
     // The Mac's own sound is cancelled automatically; other voices in the room need the system's Voice Isolation, which only the user can switch on.
     @objc private func micMode() { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
     @objc private func useGPT() { defaults.set("gpt", forKey: "brain"); restart() }
+    private func logInToUse() {
+        mic?.notice("Finish logging in to ChatGPT in your browser.")
+        logIn { [weak self] trouble in
+            if let trouble { self?.mic?.notice(trouble, fix: .models); return }
+            self?.mic?.notice("Logged in to ChatGPT.")
+            self?.useGPT()
+        }
+    }
+    private func logOut() {
+        Task { [weak self] in
+            await ChatGPTLogin.logOut()
+            self?.restart()
+        }
+    }
     private func usePicker(_ model: DecisionModel) { defaults.set(model.rawValue, forKey: "brain"); restart() }
     private func useModel(_ name: String) {
         defaults.set("model:" + name, forKey: "brain"); restart()
@@ -597,7 +732,7 @@ import AVFoundation
                 defaults.set("model:" + choice.name, forKey: "brain")
                 if agent != nil { restart() }
                 mic?.notice("\(choice.name) added · first command \(result.test.firstCommandMs ?? 0) ms", warning: false)
-            } catch { self?.mic?.notice("\(choice.name) not added · \(error.localizedDescription)", fix: .models) }
+            } catch { self?.mic?.notice("\(choice.name) wasn’t added", detail: error.localizedDescription, fix: .models) }
         }
     }
     @objc private func openControlSettings() {
@@ -655,7 +790,10 @@ import AVFoundation
         case .main:
             let action = speech != nil ? "Stop listening" : agent?.busy == true ? "Stop" : "Start listening"
             items.append(MicItem(action) { $0.toggleListening() })
-            items.append(MicItem("Type a request") { $0.typeRequest() })
+            items.append(MicItem(typeLabel) { $0.typeRequest() })
+            if agent?.busy == true {
+                items.append(MicItem("Replace task", icon: "arrow.triangle.2.circlepath") { $0.typeRequest(.replace) })
+            }
             if ink.hasReply {
                 items.append(.divider)
                 if ink.previous { items.append(MicItem("Previous page of reply") { $0.ink.page(-1) }) }
@@ -674,6 +812,11 @@ import AVFoundation
             items.append(MicItem("Settings", .link(.settings)))
             if (agent?.timings ?? lastTiming) != nil { items.append(MicItem("Last request", .link(.timings))) }
             items.append(.divider)
+            if let version = updater.ready {
+                items.append(MicItem("Restart to update", .check(false), detail: "Skynoob \(version) is ready") { $0.updater.install() })
+            } else {
+                items.append(MicItem("Check for Updates…", .check(false), detail: updater.summary, enabled: updater.standing == .ready) { $0.updater.check(manual: true) })
+            }
             items.append(MicItem("Quit Skynoob") { _ in NSApp.terminate(nil) })
         case .tools:
             items.append(MicItem("Session files", .link(.files), icon: "doc.text", detail: memory.temporary ? "Temporary" : nil))
@@ -721,13 +864,13 @@ import AVFoundation
             let custom = chosen, signedIn = GGLogin.signedIn
             let picker = decisionModel(signedIn: signedIn)
             items.append(MicItem("GPT-6.1 Terra", .check(custom == nil && picker == nil && signedIn),
-                                 detail: signedIn ? "ChatGPT sign-in" : "Sign in through GG Coder",
-                                 enabled: signedIn) { $0.useGPT() })
+                                 detail: signedIn ? "ChatGPT login" : loggingIn ? "Finish in your browser" : "Log in with ChatGPT") { owner in
+                if signedIn { owner.useGPT() } else { owner.logInToUse() }
+            })
             for model in DecisionModel.allCases {
                 let detail = model == .jev ? "Races GPT · faster, less exact" : "Races GPT · Mac controls"
-                let available = signedIn ? detail : "OpenRouter only · no GPT"
                 items.append(MicItem(model.title, .check(custom == nil && model == picker),
-                                     detail: openRouterKey == nil ? "Requires an OpenRouter key" : available,
+                                     detail: openRouterKey == nil ? "Requires an OpenRouter key" : detail,
                                      enabled: openRouterKey != nil) { $0.usePicker(model) })
             }
             for choice in ModelStore.load() {
@@ -737,11 +880,26 @@ import AVFoundation
             items.append(MicItem("Add a model…", icon: "plus") { $0.addModel() })
             if let custom { items.append(MicItem("Remove " + custom.name) { $0.removeModel() }) }
             items.append(MicItem(openRouterKey == nil ? "Set OpenRouter key…" : "Change OpenRouter key…") { $0.setKey() })
+            if ChatGPTLogin.loggedIn { items.append(MicItem("Log out of ChatGPT") { $0.logOut() }) }
         case .sessions:
             let session = memory
             items.append(MicItem("New session", icon: "plus") { $0.chooseSession() })
-            if let paused = session.lastPaused, agent?.busy != true {
-                items.append(MicItem("Resume last task", .check(false), icon: "play", detail: paused) { $0.resumeTask() })
+            items.append(MicItem("Queue a request", icon: "text.badge.plus") { $0.typeRequest(.queue) })
+            let tasks = session.workItems
+            if agent?.busy == true { items.append(MicItem("Pause queue", icon: "pause") { $0.agent?.pauseQueue() }) }
+            var groups = Set<String>()
+            for task in tasks {
+                let time = task.nextCheck.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+                if task.state == .paused {
+                    if groups.insert(task.group).inserted, tasks.count(where: { $0.group == task.group && $0.state == .paused }) > 1 {
+                        items.append(MicItem("Resume queue", .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id, group: true) })
+                    }
+                    items.append(MicItem("Resume task" + time, .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id) })
+                } else if task.id != agent?.currentID && task.state == .queued {
+                    items.append(MicItem("Prioritize", .check(false), icon: "arrow.up", detail: task.title) { $0.agent?.prioritize(task.id) })
+                } else {
+                    items.append(MicItem(task.state.rawValue.capitalized + time, .check(false), detail: task.title, enabled: false))
+                }
             }
             items.append(MicItem("Temporary session", .toggle(session.temporary), enabled: !isolated) { $0.chooseSession(temporaryMode: !session.temporary) })
             let detail = session.temporary ? "Not saved on this Mac" : "Shared with your selected model"
@@ -767,6 +925,8 @@ import AVFoundation
             items.append(MicItem("Hold right Option to talk", .toggle(talkKey)) { $0.toggleTalkKey() })
             items.append(MicItem("Dictation…") { $0.editDictation() })
             items.append(MicItem("Microphone mode…") { $0.micMode() })
+            let updates = updater.standing == .ready
+            items.append(MicItem("Automatic updates", .toggle(updates && updater.automatic), enabled: updates) { $0.updater.automatic.toggle() })
             if agent == nil {
                 items.append(.divider)
                 if showControlSettings && !diagnostics { items.append(MicItem("Device Control Settings…") { $0.openControlSettings() }) }

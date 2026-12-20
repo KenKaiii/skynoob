@@ -14,6 +14,13 @@ import QuartzCore
     private var shown: MicMode?
     private var target: HaloLayout.Control?
     private var typing = false
+    private var draft: DirectAgent.Draft?
+    var fieldLabel: String { draft?.label ?? owner?.typeLabel ?? "Type a request" }
+    var typeLabel: String { owner?.typeLabel ?? "Type a request" }
+    func emptiedDraft() {
+        draft = owner?.draft(draft?.action ?? .current)
+        bar.updateLabel()
+    }
     private var hovering = false
     private var hoverTask: Task<Void, Never>?
     private func cancelHover() { hoverTask?.cancel(); hoverTask = nil }
@@ -59,7 +66,7 @@ import QuartzCore
             guard let self else { return }
             self.hoverTask = nil
             guard self.shown == .idle, NSEvent.pressedMouseButtons == 0 else { return }
-            // Don't open and immediately close when the pointer is on a petal beyond the field's height.
+            // Don't open and immediately close when the pointer is on the ring beyond the field's height.
             let point = NSEvent.mouseLocation
             let editor = HaloLayout.control(.typing, at: CGPoint(x: self.frame.midX, y: self.frame.midY), in: self.area)
             guard self.frame.contains(point), editor.frame.contains(point) else { return }
@@ -120,6 +127,28 @@ import QuartzCore
 
     func dismissMenu() { menuPanel.hide() }
 
+    /// Rests the control somewhere other than under the menu bar; nil puts it back. The setup uses this for its practice step.
+    func rest(at center: CGPoint?) {
+        dragged = center
+        refresh()
+    }
+    /// The mark's square on screen while the control is resting as the mark alone.
+    var markFrame: CGRect? {
+        guard !button.isHidden, button.bounds.width > 0 else { return nil }
+        return convertToScreen(button.convert(button.bounds, to: nil))
+    }
+    /// Comes into view where it already is, its mark in step with the one it takes over from, so nothing is seen to change.
+    func arrive(after mark: OrbitMark?) {
+        if let mark { button.follow(mark) }
+        alphaValue = HaloInk.animate ? 0 : 1
+        orderFrontRegardless()
+        guard HaloInk.animate else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.2
+            animator().alphaValue = 1
+        }
+    }
+
     func render(_ mode: MicMode, hearing: Hearing? = nil) {
         activity = mode
         button.hearing = hearing
@@ -135,7 +164,10 @@ import QuartzCore
     private func display(_ mode: MicMode) {
         let visible = area
         let layout = HaloLayout.control(mode, at: dragged ?? HaloLayout.home(in: visible), in: visible)
-        guard shown != mode || target != layout else { positionNotices(animated: true); return }
+        guard shown != mode || target != layout else {
+            if mode.composer { bar.updateLabel() } else { button.updateLabel() }
+            positionNotices(animated: true); return
+        }
         let previous = shown, old = target
         finishTransition()
         shown = mode; target = layout
@@ -159,6 +191,8 @@ import QuartzCore
             button.show(mode, in: layout.orb); button.alphaValue = 1
         }
         status.show(mode, in: layout.pill, animated: reveal)
+        // The mark stands on its own: a window shadow shows through its glow as a dark disc with a bright edge.
+        hasShadow = mode.composer
         invalidateShadow()
     }
 
@@ -202,11 +236,12 @@ import QuartzCore
     }
 
     @objc private func typeRequest() { owner?.typeRequest() }
-    func beginTyping(busy: Bool) {
-        guard !typing else { return }
+    func beginTyping(busy: Bool, draft: DirectAgent.Draft) {
+        if bar.field.stringValue.isEmpty || draft.action != .current { self.draft = draft }
+        guard !typing else { refresh(); return }
         cancelHover(); hovering = false
         typing = true
-        if activity != .reply { activity = busy ? .typedWork : .idle }
+        activity = owner?.questioning == true ? .reply : busy ? .typedWork : .idle
         refresh()
         makeKeyAndOrderFront(nil)
         makeFirstResponder(bar.field)
@@ -220,7 +255,7 @@ import QuartzCore
     }
     func endTyping() {
         cancelHover(); hovering = false
-        blur(); bar.clear(); refresh()
+        blur(); draft = nil; bar.clear(); refresh()
     }
     override func resignKey() {
         super.resignKey()
@@ -246,14 +281,30 @@ import QuartzCore
         refresh()
     }
     func submit(_ text: String) {
-        guard let owner, owner.submit(text) else { return }
-        blur(); bar.clear()
-        render(.typedWork)
+        guard let owner, let draft, owner.submit(text, for: draft) else { return }
+        blur(); self.draft = nil; bar.clear()
+        render(owner.questioning ? .reply : .typedWork)
     }
 
-    func notice(_ text: String, warning: Bool = true, fix: MicPage? = nil) {
+    func notice(_ text: String, detail: String = "", warning: Bool = true, fix: MicPage? = nil) {
+        show(text, detail: detail, warning: warning, action: fix.map { NoticeAction($0) })
+    }
+    /// A failure: what happened, what to do about it, and the one place to do it.
+    func notice(_ issue: Issue) { show(issue.title, detail: issue.detail, warning: true, action: NoticeAction(issue.fix)) }
+    /// Where the control and its notices sit, for checking that none covers another or leaves the screen.
+    var noticeFrames: String {
+        let all = [target?.frame ?? frame] + alerts.map(\.frame)
+        let clash = all.indices.contains { i in all.indices.contains { j in j > i && all[i].intersects(all[j]) } }
+        let places = all.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" }.joined(separator: " | ")
+        let display = (screen ?? NSScreen.main)?.frame ?? .zero
+        return "notices \(alerts.count): \(places) · overlap \(clash) · on screen \(alerts.allSatisfy { area.contains($0.frame) }) · display \(Int(display.width))x\(Int(display.height))"
+    }
+    private func show(_ text: String, detail: String, warning: Bool, action: NoticeAction?) {
+        // The same notice again takes the place of the one showing instead of stacking under it.
+        for old in alerts where old.says == text { old.hide() }
+        alerts.removeAll { $0.says == text }
         if alerts.count == 2 { alerts.removeFirst().hide() }
-        let pill = HaloNotice(text, warning: warning, fix: fix, panel: self)
+        let pill = HaloNotice(text, detail: detail, warning: warning, action: action, panel: self)
         alerts.append(pill)
         refresh()
         pill.appear()

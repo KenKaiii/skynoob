@@ -8,6 +8,8 @@ package enum Permissions {
     }
 
     package static func canPost() -> Bool { CGPreflightPostEventAccess() }
+    /// The Mac's own request to let this app control it, shown once by the setup; after that the owner changes it in Settings.
+    package static func askControl() { _ = AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt": true] as CFDictionary) }
 
     package static func screen(request: Bool = false, check: () -> Bool = CGPreflightScreenCaptureAccess,
                                prompt: () -> Bool = CGRequestScreenCaptureAccess) -> Bool {

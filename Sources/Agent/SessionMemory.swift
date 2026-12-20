@@ -1,15 +1,24 @@
 import Foundation
 
+package enum WorkState: String, Codable, Sendable { case queued, running, waiting, asking, reconnecting, paused, finished }
+
 struct MemoryTask: Codable, Sendable {
     let id: String
     var revision = 0
     var updated = Date.now
+    var started: Date?
+    var queue: String?
+    var order: Int?
+    var state: WorkState?
+    var nextCheck: Date?
+    var watching: Bool?
     var source: String
     var request: String
     var steps = [String]()
     var places = [String]()
     var notes = [Int]()
     var pending: String?
+    var idleCount: Int?
     var outcome = "paused after interruption"
     var reply = ""
 
@@ -45,6 +54,40 @@ struct Preferences: Codable {
             updated = last.updated
         }
     }
+    package struct WorkItem {
+        package let id: String
+        package let title: String
+        package let state: WorkState
+        package let nextCheck: Date?
+        package let group: String
+    }
+    private(set) var unfinished = [String: MemoryTask]()
+    package var workItems: [WorkItem] {
+        unfinished.values.sorted {
+            if $0.order != $1.order { return ($0.order ?? .max) < ($1.order ?? .max) }
+            return $0.updated > $1.updated
+        }.map { WorkItem(id: $0.id, title: String($0.request.prefix(100)), state: $0.state ?? .paused, nextCheck: $0.nextCheck, group: $0.queue ?? $0.id) }
+    }
+    func order(first: Bool = false) -> Int {
+        let ranks = unfinished.values.compactMap(\.order)
+        return first ? (ranks.min() ?? 0) - 1 : (ranks.max() ?? 0) + 1
+    }
+    // A saved schedule is information, not permission to run after opening an archive.
+    private static func load(_ store: MemoryStore?, session: String) throws -> (recent: [MemoryTask], unfinished: [String: MemoryTask]) {
+        guard let store else { return ([], [:]) }
+        var recent = [MemoryTask](), unfinished = [String: MemoryTask](), cursor = Int64.max
+        while true {
+            let page = try store.page(session, before: cursor)
+            for row in page {
+                var task = row.task
+                if task.resumable { task.state = .paused; unfinished[task.id] = task }
+                if cursor == .max { recent.append(task) }
+            }
+            guard page.count == 32, let last = page.last else { break }
+            cursor = last.sequence
+        }
+        return (recent, unfinished)
+    }
     private let store: MemoryStore?
     private var preferences = Preferences()
     private var workspace = Workspace()
@@ -68,6 +111,7 @@ struct Preferences: Codable {
         workspace = next
         task = saved
         unsaved.remove(saved.id)
+        unfinished[saved.id] = saved
         recent.removeAll { $0.id == saved.id }
         recent.insert(saved, at: 0)
         return result
@@ -78,7 +122,8 @@ struct Preferences: Codable {
     package var warning: ((String) -> Void)?
     package var shared: [String] { preferences.lines }
     package var lastCompletedID: String? { recent.first(where: { $0.outcome == "finished" })?.id }
-    package var lastPaused: String? { recent.first?.resumable == true ? recent.first?.request : nil }
+    var pausedTask: MemoryTask? { unfinished.values.filter { $0.state == .paused || $0.state == nil }.max { $0.updated < $1.updated } }
+    package var lastPaused: String? { pausedTask?.request }
     package var temporary: Bool { store == nil }
     package init() { store = nil }
     init(store: MemoryStore) throws {
@@ -86,7 +131,7 @@ struct Preferences: Codable {
         preferences = try store.preferences()
         if let id = try store.selected() {
             selected = id
-            recent = try store.page(id).map(\.task)
+            (recent, unfinished) = try Self.load(store, session: id)
             workspace = try store.workspace(id)
         } else { try store.select(selected) }
     }
@@ -96,29 +141,39 @@ struct Preferences: Codable {
     package func select(_ id: String? = nil) throws {
         guard unsaved.isEmpty else { throw Issue("Some work is still only in memory.") }
         let next = id ?? UUID().uuidString
-        let previous = try store?.page(next).map(\.task) ?? []
+        let previous = try Self.load(store, session: next)
         let files = try store?.workspace(next) ?? Workspace()
         try store?.select(next)
         workspace = files
         selected = next
-        recent = previous
+        (recent, unfinished) = previous
         if temporary { preferences = Preferences() }
     }
-    func checkpoint(_ task: inout MemoryTask) {
+    @discardableResult func checkpoint(_ task: inout MemoryTask) -> Bool {
+        if let known = unfinished[task.id] ?? recent.first(where: { $0.id == task.id }), known.revision > task.revision {
+            warning?("Task changed. Reopen this session before resuming it.")
+            return false
+        }
         task.revision += 1
         task.updated = .now
-        if let index = recent.firstIndex(where: { $0.id == task.id }) { recent.remove(at: index) }
-        recent.insert(task, at: 0)
-        guard let store else { return }
+        var saved = true
         do {
-            try store.save(task, in: selected)
+            try store?.save(task, in: selected)
             unsaved.remove(task.id)
-            if recent.count > 32 { recent = Array(recent.prefix(32)) + recent.dropFirst(32).filter { unsaved.contains($0.id) } }
         } catch {
             task.revision -= 1
-            recent[0] = task
+            if let newer = try? store?.page(selected, id: task.id).first?.task, newer.revision > task.revision {
+                warning?("Task changed elsewhere. Reopen this session before resuming it.")
+                return false
+            }
+            saved = false
             if unsaved.insert(task.id).inserted { warning?("Couldn’t save this task. Its latest steps are only in memory.") }
         }
+        unfinished[task.id] = task.resumable ? task : nil
+        if let index = recent.firstIndex(where: { $0.id == task.id }) { recent.remove(at: index) }
+        recent.insert(task, at: 0)
+        if store != nil, recent.count > 32 { recent = Array(recent.prefix(32)) + recent.dropFirst(32).filter { unsaved.contains($0.id) } }
+        return saved
     }
     func snapshot() {
         do { try store?.snapshotIfDue() }

@@ -42,6 +42,20 @@ package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
         guard let code = (error as? URLError)?.code else { return false }
         return [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet].contains(code)
     }
+    static func temporary(_ status: Int) -> Bool {
+        [408, 425, 500, 502, 503, 504, 520, 521, 522, 523, 524].contains(status)
+    }
+    static func temporary(_ event: [String: Any]) -> Bool {
+        if let status = event["code"] as? Int { return temporary(status) }
+        let code = (event["code"] ?? event["type"]) as? String ?? ""
+        return ["server_error", "internal_error", "service_unavailable", "overloaded_error", "timeout", "request_timeout"].contains(code)
+    }
+    static func transient(_ error: any Error) -> Bool {
+        if let issue = error as? Issue { return issue.transient }
+        guard let code = (error as? URLError)?.code else { return false }
+        return code == .timedOut || (dropped(error) && code != .secureConnectionFailed)
+    }
+    static func backoff(_ failures: Int) -> Double { min(60, pow(2, Double(min(6, max(0, failures - 1))))) }
     /// Runs `send`; when the connection died before the service answered, and `redial` is on, runs it once more.
     static func attempt<Value>(redial: Bool, note: @Sendable () -> Void = {}, _ send: () async throws -> Value) async throws -> Value {
         do { return try await send() }

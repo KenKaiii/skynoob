@@ -61,3 +61,51 @@ import Testing
         }
     }
 }
+
+extension InputTests {
+    @Test func ownerEventsUseTheirLocationAndIgnoreAgentTagsAndCarriedKeys() throws {
+        let point = CGPoint(x: 51, y: 65)
+        for type in [CGEventType.leftMouseDown, .rightMouseDown, .otherMouseDown, .mouseMoved] {
+            let raw = try #require(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
+            let event = try #require(NSEvent(cgEvent: raw))
+            #expect(OwnerInput.read(event, owner: { $0 == point ? 123 : 456 }) == (type == .mouseMoved ? .movement(123) : .takeover(123)))
+            raw.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
+            let tagged = try #require(NSEvent(cgEvent: raw))
+            #expect(OwnerInput.read(tagged, owner: { _ in 123 }) == nil)
+        }
+        for code: CGKeyCode in [53, 36] {
+            let key = try #require(CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true))
+            key.setIntegerValueField(.eventTargetUnixProcessID, value: 123)
+            let event = try #require(NSEvent(cgEvent: key))
+            #expect(OwnerInput.read(event) == (code == 53 ? .stop : .takeover(123)))
+            #expect(OwnerInput.read(event, local: true) == (code == 53 ? .stop : nil))
+            key.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+            let held = try #require(NSEvent(cgEvent: key))
+            #expect(OwnerInput.read(held) == (code == 53 ? .stop : nil))
+            key.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
+            let tagged = try #require(NSEvent(cgEvent: key))
+            #expect(OwnerInput.read(tagged) == nil && OwnerInput.read(tagged, local: true) == nil)
+        }
+    }
+}
+
+extension InputTests {
+    @Test func repeatedRestBalancesButtonsAndModifiersAndExpiresOldTypingEpoch() throws {
+        var events = [String]()
+        let state = HeldInput(valid: { _ in true }, post: { event, aim, _ in
+            #expect(aim == window)
+            switch event {
+            case .key(_, let down, _): events.append(down ? "key down" : "key up")
+            case .mouse(let kind, _, _, _): events.append(kind == .leftMouseDown ? "down" : "up")
+            case .wheel: break
+            }
+        })
+        try state.begin(window)
+        let token = state.epoch
+        try state.key("shift", down: true)
+        try state.down(.zero, right: false, modifiers: [])
+        state.releaseAll(); state.releaseAll()
+        #expect(throws: Agent.Issue.self) { try state.check(token) }
+        #expect(events == ["key down", "down", "up", "key up"] && state.aim == nil && state.status.isEmpty)
+    }
+}

@@ -2,10 +2,10 @@ import AppKit
 import QuartzCore
 
 @MainActor enum InkStyle {
-    static let glass = NSColor(srgbRed: 0.09, green: 0.11, blue: 0.19, alpha: 1)
+    static let glass = Nimbus.color(0x170a02)
     static let text = NSColor.white
     static let rim = NSColor.black.withAlphaComponent(0.78)
-    static let focus = NSColor(srgbRed: 0.27, green: 0.79, blue: 1, alpha: 1)
+    static let focus = Nimbus.accent
     static let question = NSColor(srgbRed: 1, green: 0.82, blue: 0.38, alpha: 1)
     static let replyFont = NSFont.systemFont(ofSize: 17, weight: .regular)
     static let labelFont = NSFont.systemFont(ofSize: 15, weight: .medium)
@@ -15,7 +15,8 @@ import QuartzCore
         case .pen1: return focus
         case .pen2: return NSColor(srgbRed: 1, green: 0.32, blue: 0.35, alpha: 1)
         case .pen3: return NSColor(srgbRed: 0.25, green: 0.93, blue: 0.63, alpha: 1)
-        case .pen4: return NSColor(srgbRed: 1, green: 0.89, blue: 0.23, alpha: 1)
+        // Sky blue, where yellow used to be: the first pen is gold now and the seven have to stay easy to tell apart.
+        case .pen4: return NSColor(srgbRed: 0.27, green: 0.79, blue: 1, alpha: 1)
         case .pen5: return NSColor(srgbRed: 0.78, green: 0.55, blue: 1, alpha: 1)
         case .pen6: return NSColor(srgbRed: 1, green: 0.58, blue: 0.18, alpha: 1)
         case .pen7: return text
@@ -305,6 +306,8 @@ enum InkLayout {
     private var closedLabel: String?
     private var replyAnchor: CGPoint?
     private(set) var closeControl: InkClose?
+    /// The first-run setup shows what happened itself, so an answer there is not also written on screen. A question still is.
+    package var quiet = false
     var onCloseQuestion: (() -> Void)?
     var inventory: String { board.inventory }
     package var drawings: [(id: String, name: String)] { board.items.map { ($0.mark.id, $0.mark.name) } }
@@ -388,6 +391,7 @@ enum InkLayout {
         }
     }
     private func write(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool) {
+        guard asking || !quiet else { return }
         let bounds = display.isEmpty ? CGDisplayBounds(CGMainDisplayID()) : display
         let pointer = InkLayout.flip(CGRect(origin: NSEvent.mouseLocation, size: .zero)).origin
         let prior = replyAnchor.flatMap { bounds.contains($0) ? $0 : nil }

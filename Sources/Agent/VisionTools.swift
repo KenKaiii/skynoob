@@ -83,10 +83,11 @@ extension Eyes {
         context.draw(picture, in: CGRect(x: 0, y: 0, width: size, height: size))
         return Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: size * size))
     }
-    func watch(_ call: ToolCall, source: Shot) async throws -> String {
+    func watch(_ call: ToolCall, source: Shot, clock: SessionClock = SessionClock()) async throws -> String {
         let args = call.arguments, rect = try call.region(), ms = try args.integer("ms", default: 5000)
-        guard (100...30_000).contains(ms), let condition = VisualWait.Condition(rawValue: try args.string("until")) else {
-            throw Issue("Use change, settle, show or hide and 100–30000 ms")
+        let interval = try args.integer("intervalMs", default: ms > 30_000 ? 1_000 : 100)
+        guard ms >= 100, interval >= 100, Step.delay(ms: Double(ms)) != nil, let condition = VisualWait.Condition(rawValue: try args.string("until")) else {
+            throw Issue("Use change, settle, show or hide and at least 100 ms")
         }
         var wait = VisualWait(condition: condition)
         let reading = condition == .show || condition == .hide
@@ -97,15 +98,16 @@ extension Eyes {
             guard let baseline = source.crop(rect).flatMap(Self.patch) else { throw Issue("Source region unavailable") }
             wait.before = baseline
         }
-        let end = Marks.now + Double(ms) / 1000
-        while Marks.now < end {
+        let end = clock.now().addingTimeInterval(Double(ms) / 1000)
+        while clock.now() < end {
             try Task.checkCancellation()
             guard source.layout == ScreenLayout.current() else { throw Issue("Display layout changed") }
             let text = reading ? await words(in: rect)?.map(\.text).joined(separator: " ") : nil
             let pixels = reading ? nil : await picture(of: rect).flatMap { Self.patch($0.0) }
             try Task.checkCancellation()
-            if Marks.now <= end, wait.matches(pixels: pixels, text: text, now: Marks.now) { return "Observed " + condition.rawValue }
-            try await Task.sleep(for: .seconds(max(0, min(0.1, end - Marks.now))))
+            let now = clock.now()
+            if now <= end, wait.matches(pixels: pixels, text: text, now: now.timeIntervalSinceReferenceDate) { return "Observed " + condition.rawValue }
+            try await clock.sleep(min(end, now.addingTimeInterval(Double(interval) / 1000)))
         }
         throw Issue("Wait timed out without reliable evidence")
     }

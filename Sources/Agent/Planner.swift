@@ -1,12 +1,6 @@
 import Foundation
 import FoundationModels
 
-package struct Issue: LocalizedError, Sendable {
-    let message: String
-    package init(_ message: String) { self.message = message }
-    package var errorDescription: String? { message }
-}
-
 package struct Control: Codable, Equatable, Sendable {
     package let id: Int
     package let role: String

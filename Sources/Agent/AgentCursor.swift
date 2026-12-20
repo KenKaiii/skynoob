@@ -234,7 +234,7 @@ enum CursorShape {
         fill.mask = silhouette
         fill.addSublayer(rim)
         sprite.addSublayer(fill)
-        tail.fillColor = Nimbus.aqua.withAlphaComponent(0.6).cgColor
+        tail.fillColor = Nimbus.accent.withAlphaComponent(0.6).cgColor
         tail.shadowColor = Nimbus.night.cgColor
         tail.shadowOffset = .zero
         tail.shadowOpacity = 0.5
@@ -322,7 +322,7 @@ enum CursorShape {
             let ring = CAShapeLayer()
             ring.contentsScale = window?.backingScaleFactor ?? 1
             ring.fillColor = nil
-            ring.strokeColor = Nimbus.aqua.cgColor
+            ring.strokeColor = Nimbus.accent.cgColor
             ring.shadowColor = Nimbus.night.cgColor
             ring.shadowOffset = .zero
             ring.shadowOpacity = 0.7

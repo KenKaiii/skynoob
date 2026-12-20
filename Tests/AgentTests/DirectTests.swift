@@ -7,6 +7,7 @@ import Testing
 private let shot = Shot(jpeg: Data(), width: 960, height: 600, bounds: CGRect(x: 100, y: 50, width: 1920, height: 1200))
 
 @MainActor private final class RecordingHands: Acting {
+    var target: pid_t?
     var moves = [Move]()
     var previews = [CGPoint?]()
     func preview(_ point: CGPoint?) { previews.append(point) }
@@ -150,6 +151,18 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         }
     }
 
+    @Test func theAssistantIsSkynoobRegardlessOfTheModel() throws {
+        #expect(GPTBrain.instructions.contains("You are Skynoob"))
+        for coordinates in [Briefing.Coordinates.pixels, .thousand] {
+            let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "local", coordinates: coordinates)
+            let brain = try #require(ChatBrain(choice, key: nil))
+            let turn = Turn(request: "Who are you?", earlier: [], done: [], app: "")
+            let messages = try #require(brain.body(turn, shot: shot, plain: true)["messages"] as? [[String: Any]])
+            let system = try #require(messages.first { $0["role"] as? String == "system" }?["content"] as? String)
+            #expect(system.contains("You are Skynoob"))
+        }
+    }
+
     @Test func visibleTargetsAndRecoveryAreExplainedToWritersAndPicker() async throws {
         for coordinates in [Briefing.Coordinates.pixels, .thousand] {
             let prompt = Briefing.instructions(coordinates)
@@ -171,6 +184,7 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         let body = try #require(try JSONSerialization.jsonObject(with: sent.withLock { $0 }) as? [String: Any])
         let questions = try #require(body["questions"] as? [String: [String: Any]])
         let action = try #require(questions["action"]?["instructions"] as? String)
+        #expect(action.contains("You are Skynoob"))
         #expect(action.contains(Briefing.visibility) && action.contains(Briefing.receipts))
         #expect((questions["last"]?["instructions"] as? String)?.contains("check the next screenshot first") == true)
         let state = try #require((body["state"] as? [Any])?.first as? String)
@@ -296,7 +310,7 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         var runs = [RunRecord]()
         agent.record = { runs.append($0) }
         agent.hear("first", from: Marks.now - 1, to: Marks.now, final: true)
-        agent.submit("second")
+        agent.replace("second")
         await wait { log.ended }
         agent.submit("third")
         agent.cancel()
@@ -587,7 +601,8 @@ private func lines(_ text: [String]) -> AsyncThrowingStream<String, any Error> {
     @Test func chatFormatReportsARejectedKeyAsText() async throws {
         let choice = ModelChoice(name: "Mine", address: "https://example.invalid/v1", model: "m")
         let brain = try #require(ChatBrain(choice, key: "k") { _ in (401, lines([#"{"error":{"message":"bad key"}}"#])) })
-        await #expect(throws: Issue.self) { _ = try await brain.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot) }
+        let thrown = await #expect(throws: Issue.self) { _ = try await brain.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot) }
+        #expect(thrown?.title == "Mine’s key isn’t working" && thrown?.detail == "Add the model again with a new key." && thrown?.fix == .models)
     }
 
     @Test func credentialsBelongToOneServiceEndpoint() throws {
@@ -2388,7 +2403,7 @@ private final class TurnScript: Brain {
             guard model == nil, work == .read, previews == [point] else { throw Issue("Unexpected cursor preview: \(previews)") }
         }
         guard moves == expected, text == contents, settles == pauses, calls == (work == .tool ? [7] : []),
-              captures == (0..<work.looks).map({ work == .recovery && $0 == 1 }), work != .read || page.offset.withLock({ $0 }) == 1440 else {
+              captures == (0..<work.looks).map({ (work == .recovery || work == .correction) && $0 == 1 }), work != .read || page.offset.withLock({ $0 }) == 1440 else {
             throw Issue("\(work): unexpected target state: \(moves), \(text), \(calls), \(settles), \(captures)")
         }
     }
@@ -2601,5 +2616,575 @@ private final class TurnScript: Brain {
         gate.continuation.finish()
         let attempt = try #require(record?.attempts?.first?.first)
         #expect(attempt.terminal == .canceled && attempt.cancelMs != nil && hands.moves.isEmpty)
+    }
+}
+
+private struct MonitoringBrain: Brain {
+    let contextPlan: ContextPlan? = ContextPlan(ModelContext())
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        Marks.spend(input: 10, cached: 2, output: 1, cost: 0)
+        let n = try #require(shot.jpeg.first)
+        #expect(turn.request == "keep checking")
+        if n == 1 { return [Step(.key("tab")), Step(.note("baseline"))] }
+        #expect(turn.text.contains("baseline") && turn.text.contains("key tab"))
+        return n > 110 ? [Step(.done("changed"))] : [Step(.wait(0))]
+    }
+}
+
+extension DirectTests {
+    @Test func unlimitedFreshLooksKeepReceiptsAndTotalsButTrialsCanStillStop() async throws {
+        for cutoff in [nil, 4] as [Int?] {
+            let brain = MonitoringBrain(), hands = RecordingHands(), captures = Mutex(UInt8(0))
+            brain.contextPlan?.profile.discover(.init(window: 4_096))
+            var record: RunRecord?
+            let agent = DirectAgent(brain: brain, hands: hands, eyes: {
+                let n = captures.withLock { $0 += 1; return $0 }
+                return Shot(jpeg: Data([n]), width: 600, height: 420, bounds: .zero)
+            }, calm: { _, _ in }, rounds: cutoff, status: { _ in })
+            agent.record = { record = $0 }
+            agent.submit("keep checking")
+            await wait { !agent.busy }
+            let run = try #require(record), task = try #require(agent.memory.recent.first)
+            #expect(run.looks == (cutoff ?? 111) && run.tokensIn == run.looks * 10 && run.tokensCached == run.looks * 2)
+            #expect(run.outcome == (cutoff == nil ? "finished" : "gave up"))
+            #expect(task.steps.count == 3 && task.steps.first?.contains("key tab") == true)
+            #expect(task.steps.last?.contains("\(run.actions - 1) idle checks") == true)
+        }
+    }
+}
+
+final class ManualTime: Sendable {
+    private let value = Mutex(Date(timeIntervalSinceReferenceDate: 0))
+    private let sleepers = Mutex([UUID: AsyncStream<Void>.Continuation]())
+    var sleeping: Bool { sleepers.withLock { !$0.isEmpty } }
+    func advance(_ seconds: Double) {
+        value.withLock { $0.addTimeInterval(seconds) }
+        for waiter in sleepers.withLock({ Array($0.values) }) { waiter.yield() }
+    }
+    var clock: SessionClock {
+        SessionClock(now: { self.value.withLock { $0 } }, sleep: { date in
+            let id = UUID(), (stream, signal) = AsyncStream<Void>.makeStream()
+            self.sleepers.withLock { $0[id] = signal }
+            defer { self.sleepers.withLock { $0[id] = nil } }
+            if self.value.withLock({ $0 }) < date {
+                for await _ in stream where self.value.withLock({ $0 }) >= date { break }
+            }
+            try Task.checkCancellation()
+        })
+    }
+}
+
+extension DirectTests {
+    @Test func longWaitSleepsWithoutCallsThenReobservesOnceEvenWhenLate() async throws {
+        let time = ManualTime(), hands = RecordingHands(), log = Log(), fresh = Mutex(0)
+        let delay = try #require(Reply.line("wait 7200000", shot: shot))
+        let scheduled = try #require(Reply.line("wait until 2001-01-01T03:00:00Z", shot: shot))
+        #expect(delay == Step(.wait(7200)))
+        #expect(try Reply.steps(#"{"actions":[{"do":"wait","ms":7200000},{"do":"wait","until":"2001-01-01T03:00:00Z"}]}"#, shot: shot) == [delay, scheduled])
+        let brain = ScriptedBrain([[delay, Step(.key("stale"))], [scheduled, Step(.done("early"))], [Step(.key("tab")), Step(.done("changed"))]])
+        let agent = agent(brain, hands, log)
+        agent.work.clock = time.clock
+        agent.recoveryEyes = { fresh.withLock { $0 += 1 }; return shot }
+        agent.submit("check for a change")
+        await wait { time.sleeping }
+        time.advance(7199)
+        #expect(await brain.turns.count == 1 && hands.moves.isEmpty)
+        time.advance(1)
+        await wait { await brain.turns.count == 2 && time.sleeping }
+        #expect(hands.moves.isEmpty && fresh.withLock { $0 } == 1)
+        time.advance(36000)
+        await wait { !agent.busy }
+        let turns = await brain.turns
+        #expect(turns.count == 3 && turns.last?.text.contains("elapsed: 43200 seconds") == true)
+        #expect(hands.moves == [.key("tab")] && fresh.withLock { $0 } == 2)
+    }
+
+    @Test func cancelledTimerCannotSubmitAnotherLook() async {
+        let time = ManualTime(), brain = ScriptedBrain([[Step(.wait(3600))], [Step(.key("tab"))]])
+        let hands = RecordingHands(), agent = agent(brain, hands, Log())
+        agent.work.clock = time.clock
+        agent.submit("later")
+        await wait { time.sleeping }
+        agent.cancel()
+        time.advance(7200)
+        await wait { !time.sleeping }
+        #expect(await brain.turns.count == 1 && hands.moves.isEmpty && !agent.busy)
+    }
+}
+
+private actor DroppingBrain: Brain {
+    enum Scenario { case retry, question, tool, blocked }
+    let scenario: Scenario
+    private(set) var turns = [Turn]()
+    init(_ scenario: Scenario) { self.scenario = scenario }
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] { [] }
+    func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
+        turns.append(turn)
+        switch (scenario, turns.count) {
+        case (.retry, 1): throw URLError(.timedOut)
+        case (.retry, 2): throw Issue("Service busy", transient: true)
+        case (.question, 1): await each(Step(.confirm("Proceed?")))
+        case (.question, 2): throw URLError(.networkConnectionLost)
+        case (.tool, 1):
+            await each(Step(.tool(.parse(#"input {"op":"release"}"#, shot: shot))))
+            try await Task.sleep(for: .milliseconds(60))
+            throw URLError(.networkConnectionLost)
+        case (.blocked, _): throw Issue("Usage exhausted")
+        default: await each(Step(.done("checked")))
+        }
+    }
+}
+
+extension DirectTests {
+    @Test func transientDropsBackOffAndTakeNewPicturesWithoutReplayingTools() async throws {
+        for scenario in [DroppingBrain.Scenario.retry, .tool] {
+            let time = ManualTime(), hands = RecordingHands(), log = Log(), fresh = Mutex(0), brain = DroppingBrain(scenario)
+            let run = agent(brain, hands, log)
+            run.work.clock = time.clock
+            run.recoveryEyes = { fresh.withLock { $0 += 1 }; return shot }
+            run.submit("check")
+            await wait { time.sleeping }
+            #expect(await brain.turns.count == 1)
+            #expect(run.memory.workItems.first?.state == .reconnecting && run.sleeping)
+            time.advance(1)
+            if scenario == .retry {
+                await wait { await brain.turns.count == 2 && time.sleeping }
+                #expect(log.states.contains(.working("Reconnecting in 2s…")))
+                time.advance(2)
+            }
+            await wait { !run.busy }
+            let turns = await brain.turns
+            #expect(turns.last?.recovering == true && turns.last?.text.contains("interrupted") == true)
+            #expect(hands.moves.count == (scenario == .tool ? 1 : 0) && turns.count == fresh.withLock { $0 } + 1)
+            #expect(log.states.last == .finished("checked"))
+        }
+        #expect(Link.backoff(100) == 60)
+    }
+
+    @Test func unansweredQuestionParksWithoutATimerAndApprovalExpiresOnDisconnect() async {
+        let time = ManualTime(), hands = RecordingHands(), log = Log(), brain = DroppingBrain(.question)
+        let run = agent(brain, hands, log)
+        run.work.clock = time.clock
+        run.submit("do it")
+        await wait { log.states.last == .asking("Proceed?") }
+        run.enqueue("next task")
+        time.advance(86400)
+        #expect(await brain.turns.count == 1 && !time.sleeping && run.questioning)
+        run.submit("yes")
+        await wait { time.sleeping }
+        time.advance(2)
+        await wait { !run.busy }
+        let turns = await brain.turns
+        #expect(turns.map(\.answer) == [nil, "yes", nil, nil])
+        #expect(turns.last?.request == "next task" && !run.questioning && hands.moves.isEmpty)
+    }
+
+    @Test func takeoverStopAndSpokenInterruptionsCancelBackoffAndTheWholeQueue() async {
+        for command in ["takeover", "escape", "stop", "cancel", "wait"] {
+            let time = ManualTime(), hands = RecordingHands(), brain = DroppingBrain(.retry)
+            let run = agent(brain, hands, Log())
+            run.work.clock = time.clock
+            run.submit("watch")
+            run.enqueue("later")
+            await wait { time.sleeping }
+            if command == "takeover" { run.yield() }
+            else if command == "escape" { run.cancel() }
+            else { run.ingest(said(command)) }
+            await wait { !run.busy }
+            time.advance(100)
+            await wait { !time.sleeping }
+            #expect(await brain.turns.count == 1 && !run.busy && hands.moves.isEmpty)
+            #expect(run.memory.workItems.map(\.title) == ["watch", "later"] && run.memory.workItems.allSatisfy { $0.state == .paused })
+        }
+    }
+
+    @Test func quotaAndAuthPauseWithoutAutomaticRetry() async throws {
+        for status in [401, 403, 429, 503] {
+            let choice = ModelChoice(name: "Test", address: "http://localhost:8081", model: "local")
+            let chat = try #require(ChatBrain(choice, key: nil) { _ in (status, lines([])) })
+            let time = ManualTime(), log = Log(), run = agent(chat, RecordingHands(), log)
+            run.work.clock = time.clock
+            run.submit("check")
+            await wait { time.sleeping || !run.busy }
+            #expect(time.sleeping == (status == 503))
+            if status == 503 { run.cancel() }
+            #expect(run.memory.lastPaused == "check" && !run.busy)
+            guard status != 503 else { continue }
+            // The owner is told what happened, what to do and where, never just a status number.
+            guard case .failed(let issue)? = log.states.last else { Testing.Issue.record("No failure shown for \(status)"); continue }
+            #expect(issue.title == (status == 429 ? "Test is busy" : "Test’s key isn’t working") && issue.fix == (status == 429 ? nil : .models))
+            #expect(issue.detail == (status == 429 ? "Wait a moment and try again." : "Add the model again with a new key."))
+        }
+    }
+}
+
+extension DirectTests {
+    @Test func referenceCheckUsesMonotonicSecondsAndRejectsInvalidTimestamps() async throws {
+        let step = try #require(Reply.line("wait until 7200.5", shot: shot))
+        #expect(step.reference == 7200.5 && step.scheduledWait)
+        for bad in ["nan", "-1", "inf", "1e50"] { #expect(Reply.line("wait until " + bad, shot: shot) == nil) }
+        let time = ManualTime(), brain = ScriptedBrain([[step, Step(.key("stale"))], [Step(.done("ok"))]])
+        let hands = RecordingHands(), run = agent(brain, hands, Log())
+        run.work.clock = time.clock
+        run.work.clock.reference = { time.clock.now().timeIntervalSinceReferenceDate + 3600.5 }
+        run.submit("check again in one hour")
+        await wait { time.sleeping }
+        #expect(run.memory.workItems.first?.nextCheck == time.clock.now().addingTimeInterval(3600))
+        time.advance(3601)
+        await wait { !run.busy }
+        #expect(await brain.turns.count == 2 && hands.moves.isEmpty)
+    }
+}
+
+@MainActor private final class HoverHands: Acting {
+    var hovering = false
+    var rests = 0
+    func perform(_ move: Move) async throws -> String { hovering = true; return "hovering" }
+    func rest() { hovering = false; rests += 1 }
+}
+
+extension DirectTests {
+    @Test func scheduledChecksStopHoverKeepalivesAndCompactRepeatedDeadlines() async throws {
+        let time = ManualTime(), hands = HoverHands()
+        let first = try #require(Step.scheduled("2001-01-01T01:00:00Z"))
+        let second = try #require(Step.scheduled("2001-01-01T02:00:00Z"))
+        let brain = ScriptedBrain([[Step(.hover(.zero)), first], [second], [Step(.done("ok"))]])
+        let run = DirectAgent(brain: brain, hands: hands, eyes: { shot }, calm: { _, _ in }, status: { _ in })
+        run.work.clock = time.clock
+        run.submit("watch")
+        for n in 1...2 {
+            await wait { hands.rests == n && time.sleeping }
+            #expect(!hands.hovering && hands.rests == n)
+            time.advance(3600)
+        }
+        await wait { !run.busy }
+        let steps = try #require(run.memory.recent.first?.steps)
+        #expect(steps.count == 2 && steps.first?.contains("hover") == true && steps.last?.contains("2 idle checks") == true)
+    }
+}
+
+extension DirectTests {
+    @Test func mixedUpdatesKeepTheTaskReceiptsAndQueueAndRecordOnce() async throws {
+        let time = ManualTime(), hands = RecordingHands(), log = Log()
+        let brain = ScriptedBrain([[Step(.note("first receipt")), Step(.wait(600))], [Step(.wait(600))],
+                                   [Step(.wait(600))], [Step(.done("corrected"))], [Step(.done("second"))], [Step(.done("third"))]])
+        let run = agent(brain, hands, log)
+        run.work.clock = time.clock
+        var records = [RunRecord]()
+        run.record = { records.append($0) }
+        run.submit("prepare a draft")
+        let id = try #require(run.currentID)
+        await wait { time.sleeping }
+        run.ingest(said("use red", at: 2, final: false))
+        await wait { await brain.turns.last?.speaking == true }
+        run.ingest(said("use blue", at: 2))
+        await wait { run.sleeping }
+        run.submit("keep it short")
+        await wait { run.sleeping }
+        #expect(run.currentID == id && records.isEmpty)
+        run.enqueue("second"); run.enqueue("third")
+        run.ingest(said("use red", at: 2))
+        run.ingest(said("use a heading", at: 5))
+        await wait { !run.busy }
+        let turns = await brain.turns
+        let corrected = try #require(turns.dropLast(2).last)
+        #expect(corrected.request == "prepare a draft\nUser update: use blue\nUser update: keep it short\nUser update: use a heading")
+        #expect(corrected.done.first?.contains("first receipt") == true)
+        #expect(turns.suffix(2).map(\.request) == ["second", "third"])
+        #expect(run.memory.recent.first(where: { $0.id == id })?.request == corrected.request)
+        #expect(records.map(\.outcome) == ["finished", "finished", "finished"] && records.first?.looks == 5)
+        #expect(hands.moves.isEmpty && run.work.checks.isEmpty)
+    }
+
+    @Test func aRepeatedRevisionCannotReviveAnOlderStream() async {
+        let hands = RecordingHands(), brain = ScriptedBrain([[Step(.key("stale"))], [Step(.key("also stale"))], [Step(.key("tab")), Step(.done("ok"))]], hold: true)
+        let run = agent(brain, hands, Log())
+        run.ingest(said("choose the first"))
+        await wait { await brain.turns.count == 1 }
+        run.ingest(said("choose the last"))
+        await wait { await brain.turns.count == 2 }
+        run.ingest(said("choose the first"))
+        await wait { await brain.turns.count == 3 }
+        await brain.release()
+        await wait { !run.busy }
+        #expect(hands.moves == [.key("tab")] && run.memory.recent.count == 1)
+    }
+
+    @Test func steeringOutOfReconnectLeavesParkedDeadlineAlone() async throws {
+        let time = ManualTime(), brain = DroppingBrain(.retry), run = agent(brain, RecordingHands(), Log())
+        run.work.clock = time.clock
+        run.submit("keep looking")
+        await wait { time.sleeping }
+        let id = try #require(run.currentID)
+        run.enqueue("next")
+        let parked = try #require(run.memory.workItems.last?.id)
+        run.work.schedule(parked, step: Step(.wait(90)), until: time.clock.now().addingTimeInterval(90))
+        run.submit("change colour")
+        await wait { await brain.turns.count == 2 && time.sleeping }
+        #expect(run.currentID == id && run.work.checks[parked] != nil)
+        time.advance(2)
+        await wait { run.currentID == parked }
+        #expect(await brain.turns.count == 3)
+        time.advance(90)
+        await wait { !run.busy }
+        #expect(await brain.turns.last?.request == "next" && !run.busy)
+    }
+}
+
+extension DirectTests {
+    @Test func composerDistinguishesUpdateReplyReplaceAndQueue() async throws {
+        let brain = ScriptedBrain([[Step(.confirm("Proceed?"))], [Step(.confirm("Proceed?"))], [Step(.done("ok"))]])
+        let run = agent(brain, RecordingHands(), Log())
+        let initial = run.draft()
+        #expect(initial.label == "Type a request" && run.submit("original", for: initial))
+        let update = run.draft()
+        #expect(update.label == "Update task")
+        await wait { run.questioning }
+        let first = run.draft()
+        #expect(first.label == "Reply to Skynoob" && !run.submit("yes", for: update))
+        #expect(run.submit("no", for: first))
+        await wait { run.questioning }
+        let second = run.draft()
+        #expect(second != first && !run.submit("yes", for: first))
+        let queue = run.draft(.queue), replace = run.draft(.replace)
+        #expect(queue.label == "Queue a request" && run.submit("later", for: queue))
+        #expect(replace.label == "Replace task" && run.submit("new", for: replace))
+        #expect(!run.submit("yes", for: second))
+        await wait { !run.busy }
+        #expect(await brain.turns.map(\.answer) == [nil, "no", nil])
+        #expect(run.memory.workItems.map(\.title) == ["original", "later"] && run.memory.workItems.allSatisfy { $0.state == .paused })
+    }
+}
+
+extension DirectTests {
+    @Test func activeAndParkedTargetsPauseTogetherButOtherAppsAndLateSpeechDoNotInterfere() async throws {
+        for pid: pid_t in [51, 52] {
+            let hands = RecordingHands(), log = Log(), brain = ScriptedBrain([[Step(.key("tab"))]], hold: true)
+            let run = agent(brain, hands, log)
+            hands.target = 51
+            run.submit("work")
+            run.enqueue("observe")
+            let id = try #require(run.memory.workItems.last?.id)
+            run.work.schedule(id, step: Step(.wait(30)), until: Date.now.addingTimeInterval(30))
+            run.work.checks[id]?.target = 52
+            await wait { await brain.turns.count == 1 }
+            let old = Marks.now - 1
+            run.takeOver(in: 53)
+            #expect(run.busy && run.targets(51) && run.targets(52))
+            run.takeOver(in: pid); run.takeOver(in: pid)
+            run.ingest(said("late dictation", at: old))
+            await brain.release()
+            await wait { !run.busy }
+            #expect(!run.busy && run.work.checks.isEmpty && hands.moves.isEmpty)
+            #expect(run.memory.workItems.count == 2 && run.memory.workItems.allSatisfy { $0.state == .paused })
+            #expect(log.states.filter { $0 == .yielded }.count == 1)
+        }
+    }
+
+    @Test func spokenWaitStaysListeningButCannotRestartFromTheSameAudio() async {
+        let hands = RecordingHands(), log = Log(), brain = ScriptedBrain([[Step(.done("new"))]])
+        let run = agent(brain, hands, log)
+        run.submit("old")
+        run.ingest(said("wait", at: 4))
+        await wait { log.states.last == .listening }
+        run.ingest(said("appeared late", at: 4))
+        #expect(!run.busy && log.states.last == .listening)
+        run.ingest(said("new", at: 6))
+        await wait { log.ended }
+        #expect(await brain.turns.map(\.request) == ["new"] && log.states.last == .finished("new"))
+    }
+}
+
+@MainActor private final class DragHands: Acting {
+    let target: pid_t? = 71
+    private(set) var posts = [CGEventType]()
+    private(set) var moves = [Move]()
+    private lazy var holds = HeldInput(valid: { _ in true }, post: { [weak self] event, _, _ in
+        if case .mouse(let kind, _, _, _) = event { self?.posts.append(kind) }
+    })
+    func releaseInputs() { holds.releaseAll() }
+    func perform(_ move: Move) async throws -> String {
+        moves.append(move)
+        if case .drag(let start, _) = move {
+            try holds.begin(Aim(pid: 71, window: 9, bounds: shot.bounds))
+            try holds.down(start, right: false, modifiers: [])
+            try await Task.sleep(for: .seconds(30))
+        }
+        return "sent"
+    }
+}
+
+extension DirectTests {
+    @Test func movementReleasesDragAndCoalescesAQuietPeriodBeforeOneFreshLook() async {
+        let time = ManualTime(), hands = DragHands(), fresh = Mutex(0), drag = Move.drag(.zero, CGPoint(x: 80, y: 120))
+        let brain = ScriptedBrain([[Step(drag), Step(.key("stale"))], [Step(.key("tab")), Step(.done("ok"))]])
+        let run = DirectAgent(brain: brain, hands: hands, eyes: { shot }, status: { _ in })
+        run.work.clock = time.clock
+        run.recoveryEyes = { fresh.withLock { $0 += 1 }; return shot }
+        run.submit("move this")
+        await wait { hands.posts == [.leftMouseDown] }
+        run.moved(in: 72)
+        #expect(!run.sleeping && hands.posts == [.leftMouseDown])
+        run.moved(in: 71)
+        #expect(hands.posts == [.leftMouseDown, .leftMouseUp])
+        await wait { time.sleeping }
+        time.advance(0.375)
+        for _ in 0..<60 { run.moved(in: 71) }
+        time.advance(0.375)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(await brain.turns.count == 1 && hands.moves == [drag] && fresh.withLock { $0 } == 0)
+        time.advance(0.125)
+        await wait { !run.busy }
+        #expect(await brain.turns.count == 2 && fresh.withLock { $0 } == 1)
+        #expect(hands.moves == [drag, .key("tab")] && hands.posts == [.leftMouseDown, .leftMouseUp])
+    }
+
+    @Test func movementLeavesTheQuestionAndOriginalDeadlineIntactButGatesADueCheck() async throws {
+        let time = ManualTime(), hands = RecordingHands(), brain = ScriptedBrain([[Step(.wait(60))], [Step(.confirm("Proceed?"))], [Step(.done("ok"))]])
+        hands.target = 21
+        let run = agent(brain, hands, Log())
+        run.work.clock = time.clock
+        run.submit("check later")
+        await wait { time.sleeping }
+        let id = try #require(run.currentID), check = try #require(run.work.checks[id])
+        time.advance(59.75)
+        run.moved(in: 21)
+        time.advance(0.25)
+        for _ in 0..<25 { await Task.yield() }
+        #expect(await brain.turns.count == 1 && run.work.checks[id] === check && !run.questioning)
+        time.advance(0.25)
+        await wait { run.questioning && !time.sleeping }
+        let draft = run.draft()
+        run.moved(in: 21)
+        time.advance(500)
+        #expect(await brain.turns.count == 2 && run.questioning && run.work.quietUntil == nil && !time.sleeping)
+        #expect(run.submit("yes", for: draft))
+        await wait { !run.busy }
+        #expect(await brain.turns.last?.answer == "yes")
+    }
+
+    @Test func movementContinuationCannotSurviveManualInterruption() async throws {
+        for action in ["stop", "takeover", "replacement", "session"] {
+            let time = ManualTime(), hands = DragHands(), drag = Move.drag(.zero, CGPoint(x: 120, y: 100))
+            let brain = ScriptedBrain([[Step(drag), Step(.key("stale"))], [Step(.done("new"))]])
+            let run = DirectAgent(brain: brain, hands: hands, eyes: { shot }, status: { _ in })
+            run.work.clock = time.clock
+            run.submit("drag")
+            await wait { !hands.posts.isEmpty }
+            run.moved(in: 71)
+            await wait { time.sleeping }
+            switch action {
+            case "takeover": run.takeOver(in: 71)
+            case "replacement": run.replace("other task")
+            case "session": run.cancel(interrupted: true); try run.memory.select()
+            default: run.cancel()
+            }
+            time.advance(60)
+            await wait { !run.busy && !time.sleeping }
+            #expect(run.work.quietUntil == nil && hands.moves == [drag] && !run.busy)
+            #expect(await brain.turns.map(\.request) == (action == "replacement" ? ["drag", "other task"] : ["drag"]))
+        }
+    }
+}
+
+@MainActor private final class FragmentHands: Acting {
+    let target: pid_t? = 42
+    var typed = ""
+    var unexpected = [Move]()
+    var previewPoint: CGPoint?
+    func preview(_ point: CGPoint?) { previewPoint = point }
+    func typist() throws -> TypeText {
+        { text in
+            for letter in text {
+                try Task.checkCancellation()
+                self.typed.append(letter)
+                if self.typed.count == 2 { try await Task.sleep(for: .seconds(30)) }
+            }
+            return "sent"
+        }
+    }
+    func perform(_ move: Move) async throws -> String { unexpected.append(move); return "sent" }
+}
+
+extension DirectTests {
+    @Test func updateInsideAFragmentExpiresApprovalRecordsUncertaintyAndNeverSendsTheTail() async throws {
+        let hands = FragmentHands(), fresh = Mutex(0), screen = ScreenLog()
+        let brain = ScriptedBrain([[Step(.confirm("Continue?"))], [Step.typed("private draft", more: true), Step(.type("end")), Step(.key("return"))], [Step(.done("checked"))]])
+        let run = DirectAgent(brain: brain, hands: hands, eyes: { shot }, status: { _ in })
+        run.screen = screen
+        run.recoveryEyes = { fresh.withLock { $0 += 1 }; return shot }
+        run.submit("write a draft")
+        await wait { run.questioning }
+        let approval = run.draft()
+        #expect(run.submit("yes", for: approval))
+        await wait { hands.typed == "pr" }
+        hands.preview(.zero)
+        screen.current = .done("unfinished")
+        run.submit("leave it there")
+        #expect(hands.previewPoint == nil && screen.current == nil && !run.submit("yes", for: approval))
+        await wait { !run.busy }
+        let turn = try #require(await brain.turns.last)
+        #expect(turn.recovering && turn.answer == nil && fresh.withLock { $0 } == 1)
+        #expect(turn.done.last?.contains("interrupted type text") == true && turn.done.last?.contains("partial effects") == true)
+        #expect(hands.typed == "pr" && hands.unexpected.isEmpty && screen.answers == ["checked"])
+        let task = try #require(run.memory.recent.first)
+        #expect(task.pending == nil && !task.transcript.contains("private draft") && task.steps.count == 2)
+    }
+
+    @Test func cancelledToolCannotPublishItsLateResultOrReplayACommand() async throws {
+        let call = try #require(Reply.line(#"tool call {"id":7}"#, shot: shot))
+        let result = try #require(Reply.line(#"tool result {"offset":0}"#, shot: shot))
+        let brain = ScriptedBrain([[call, Step(.key("stale"))], [Step(.wait(30))], [result], [Step(.done("ok"))]])
+        let hands = RecordingHands(), time = ManualTime(), run = agent(brain, hands, Log())
+        var waiting: CheckedContinuation<String, Never>?, calls = 0
+        run.extensionTool = { _, _ in
+            calls += 1
+            return await withCheckedContinuation { waiting = $0 }
+        }
+        run.work.clock = time.clock
+        run.submit("check")
+        await wait { waiting != nil }
+        run.submit("look elsewhere")
+        await wait { time.sleeping }
+        waiting?.resume(returning: "obsolete tool value"); waiting = nil
+        for _ in 0..<10 { await Task.yield() }
+        time.advance(31)
+        await wait { !run.busy }
+        let turns = await brain.turns
+        #expect(calls == 1 && hands.moves.isEmpty && turns.count == 4)
+        #expect(turns.last?.done.first?.contains("interrupted tool call") == true)
+        #expect(turns.last?.done.last?.contains("No result in this request") == true)
+        #expect(!turns.contains { $0.text.contains("obsolete tool value") })
+    }
+
+    @Test func aSpokenAnswerIsNotPartOfTheNextCorrection() async throws {
+        let brain = ScriptedBrain([[Step(.confirm("Proceed?"))], [Step(.wait(60))], [Step(.done("checked"))]])
+        let run = agent(brain, RecordingHands(), Log()), time = ManualTime()
+        run.work.clock = time.clock
+        run.submit("set up the draft")
+        await wait { run.questioning }
+        let at = Marks.now
+        run.ingest(said("yes", at: at))
+        await wait { time.sleeping }
+        run.ingest(said("change the title", at: at + 1.2))
+        await wait { !run.busy }
+        let turns = await brain.turns
+        #expect(turns.map(\.answer) == [nil, "yes", nil])
+        #expect(turns.last?.request == "set up the draft\nUser update: change the title")
+    }
+
+    @Test func interruptedLocalShortcutRequiresAPlanFromANewPicture() async {
+        let hands = DragHands(), time = ManualTime(), brain = ScriptedBrain([[Step(.done("checked"))]]), fresh = Mutex(0)
+        let drag = Move.drag(.zero, CGPoint(x: 5, y: 30)), shortcut = FakeShortcuts(Step(drag))
+        let run = DirectAgent(brain: brain, hands: hands, eyes: { shot }, status: { _ in })
+        run.shortcuts = shortcut; run.work.clock = time.clock
+        run.recoveryEyes = { fresh.withLock { $0 += 1 }; return shot }
+        run.submit("scroll down")
+        await wait { !hands.posts.isEmpty }
+        run.moved(in: 71)
+        time.advance(1)
+        await wait { !run.busy }
+        #expect(hands.moves == [drag] && shortcut.asked.count == 1 && fresh.withLock { $0 } == 1)
+        #expect(await brain.turns.last?.done.last?.contains("partial effects") == true)
     }
 }
