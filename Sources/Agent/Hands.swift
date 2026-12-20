@@ -29,8 +29,24 @@ struct KeyCombo: Equatable {
         return map
     }()
 
+    private static let common = [
+        "select_all": "cmd+a", "cut": "cmd+x", "copy": "cmd+c", "paste": "cmd+v", "paste_and_match_style": "cmd+shift+alt+v",
+        "undo": "cmd+z", "redo": "cmd+shift+z", "find": "cmd+f", "find_next": "cmd+g", "find_previous": "cmd+shift+g",
+        "back": "cmd+[", "forward": "cmd+]",
+        "save": "cmd+s", "close_window": "cmd+w", "new_window": "cmd+n", "new_tab": "cmd+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+shift+tab"
+    ]
+    // Only app-directed bindings: never send a system-wide keyboard event to the active session.
+    private static let focus = ["focus_application_window": (27, "cmd+`"), "focus_toolbar": (10, "ctrl+f5"), "focus_floating_window": (11, "ctrl+f6")]
+    static let names = (Array(common.keys) + Array(focus.keys)).sorted().joined(separator: ", ")
+
     init?(_ text: String) {
-        let spec = text.lowercased().replacingOccurrences(of: " ", with: "")
+        let name = text.lowercased().replacingOccurrences(of: " ", with: "_")
+        if let (id, standard) = Self.focus[name] {
+            let settings = CFPreferencesCopyAppValue("AppleSymbolicHotKeys" as CFString, "com.apple.symbolichotkeys" as CFString) as? [String: Any]
+            self.init(binding: settings?[String(id)] as? [String: Any], standard: standard)
+            return
+        }
+        let spec = Self.common[name] ?? text.lowercased().replacingOccurrences(of: " ", with: "")
         var parts = spec.split(separator: "+").map(String.init)
         if spec.hasSuffix("+") { parts.append("plus") }
         guard let last = parts.popLast(), let code = Self.keys[last] else { return nil }
@@ -39,7 +55,51 @@ struct KeyCombo: Equatable {
             guard let flag = Self.modifiers[part] else { return nil }
             flags.insert(flag)
         }
-        self.code = code; self.flags = flags
+        self.init(code: code, flags: flags)
+    }
+
+    init?(held name: String) {
+        let codes: [UInt64: CGKeyCode] = [CGEventFlags.maskCommand.rawValue: 55, CGEventFlags.maskShift.rawValue: 56,
+                                         CGEventFlags.maskAlternate.rawValue: 58, CGEventFlags.maskControl.rawValue: 59, CGEventFlags.maskSecondaryFn.rawValue: 63]
+        if let flag = Self.modifiers[name.lowercased()], let code = codes[flag.rawValue] { self.init(code: code, flags: flag) }
+        else if let code = Self.keys[name.lowercased()] { self.init(code: code, flags: []) }
+        else { return nil }
+    }
+    static func flags(_ names: String) throws -> CGEventFlags {
+        var result = CGEventFlags()
+        for name in names.lowercased().split(separator: "+") {
+            guard let flag = modifiers[String(name)] else { throw Issue("Unknown modifier") }
+            result.insert(flag)
+        }
+        return result
+    }
+    init?(binding: [String: Any]?, standard: String) {
+        guard let binding else { self.init(standard); return }
+        guard binding["enabled"] as? Bool == true else { return nil }
+        guard let value = binding["value"] as? [String: Any] else { self.init(standard); return }
+        guard let parts = value["parameters"] as? [Int], parts.count == 3, (0...127).contains(parts[1]), parts[2] >= 0 else { return nil }
+        self.init(code: CGKeyCode(parts[1]), flags: CGEventFlags(rawValue: UInt64(parts[2])))
+    }
+    private init(code: CGKeyCode, flags: CGEventFlags) { self.code = code; self.flags = flags }
+}
+
+extension AXUIElement {
+    static func checkedAttribute<T>(_ value: CFTypeRef, as type: T.Type) -> T? {
+        // Swift casts alone don't distinguish Core Foundation objects returned by other apps.
+        if type == AXUIElement.self, CFGetTypeID(value) != AXUIElementGetTypeID() { return nil }
+        if type == AXValue.self, CFGetTypeID(value) != AXValueGetTypeID() { return nil }
+        return value as? T
+    }
+    package func attr<T>(_ key: String) -> T? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(self, key as CFString, &value) == .success, let value else { return nil }
+        return Self.checkedAttribute(value, as: T.self)
+    }
+    package var bounds: CGRect? {
+        guard let position: AXValue = attr(kAXPositionAttribute), let size: AXValue = attr(kAXSizeAttribute) else { return nil }
+        var point = CGPoint.zero, extent = CGSize.zero
+        guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) else { return nil }
+        return CGRect(origin: point, size: extent)
     }
 }
 
@@ -53,6 +113,11 @@ struct Aim: Equatable {
 /// Delivers input straight to an app, so the hardware cursor is never moved and focus is never taken.
 @MainActor package enum Reach {
     // Not in the public headers. Without the window-local position another app's controls ignore a posted click.
+    @TaskLocal static var deliver: @MainActor @Sendable (CGEvent, pid_t) -> Bool = { event, pid in
+        guard pid > 0, pid != getpid() else { return false }
+        WindowInput.post(event, to: pid)
+        return true
+    }
     private typealias SetWindowLocation = @convention(c) (CGEvent, CGPoint) -> Void
     private static let setWindowLocation: SetWindowLocation? =
         dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGEventSetWindowLocation").map { unsafeBitCast($0, to: SetWindowLocation.self) }
@@ -62,14 +127,14 @@ struct Aim: Equatable {
         return system
     }()
 
-    static func element(at point: CGPoint) -> AXUIElement? {
+    package static func element(at point: CGPoint) -> AXUIElement? {
         var found: AXUIElement?
         return AXUIElementCopyElementAtPosition(system, Float(point.x), Float(point.y), &found) == .success ? found : nil
     }
     package static func owner(at point: CGPoint) -> pid_t? {
-        element(at: point).map(owner)
+        element(at: point).map { HostedControl($0)?.pid ?? owner($0) }
     }
-    static func owner(_ element: AXUIElement) -> pid_t {
+    package static func owner(_ element: AXUIElement) -> pid_t {
         var pid: pid_t = 0
         AXUIElementGetPid(element, &pid)
         return pid
@@ -90,43 +155,46 @@ struct Aim: Equatable {
         let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
         let me = getpid()
         let wanted = element.map(owner).flatMap { $0 > 0 && $0 != me ? $0 : nil }
+        // A floating window can have no AX hit. Never click through it to a normal window behind it.
+        let hit = wanted == nil ? WindowKey.hit(at: point) : nil
         for row in rows {
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != me, let id = row[kCGWindowNumber as String] as? Int64,
                   let raw = row[kCGWindowBounds as String] as? NSDictionary, let bounds = CGRect(dictionaryRepresentation: raw), bounds.contains(point),
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { continue }
             if let wanted { if pid == wanted { return Aim(pid: pid, window: id, bounds: bounds) } }
-            else if (row[kCGWindowLayer as String] as? Int ?? 0) == 0 { return Aim(pid: pid, window: id, bounds: bounds) }
+            else if let hit, Int64(hit) == id { return Aim(pid: pid, window: id, bounds: bounds) }
         }
         return nil
     }
 
-    static func mouse(_ type: CGEventType, _ point: CGPoint, to aim: Aim, right: Bool = false, clicks: Int = 1) -> Bool {
-        guard let setWindowLocation, let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return false }
-        event.flags = []
+    static func mouse(_ type: CGEventType, _ point: CGPoint, to aim: Aim, right: Bool = false, clicks: Int = 1, flags: CGEventFlags = []) -> Bool {
+        guard let setWindowLocation, let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                                        mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return false }
+        event.flags = flags
         if type != .mouseMoved {
             event.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
             event.setDoubleValueField(.mouseEventPressure, value: type == .leftMouseUp || type == .rightMouseUp ? 0 : 1)
         }
-        address(event, aim, point, setWindowLocation)
-        return true
+        return address(event, aim, point, setWindowLocation)
     }
-    static func wheel(_ point: CGPoint, to aim: Aim, dx: Int32, dy: Int32) -> Bool {
+    static func wheel(_ point: CGPoint, to aim: Aim, dx: Int32, dy: Int32, flags: CGEventFlags = []) -> Bool {
         guard let setWindowLocation, let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) else { return false }
         event.location = point
-        event.flags = []
-        address(event, aim, point, setWindowLocation)
-        return true
+        event.flags = flags
+        return address(event, aim, point, setWindowLocation)
     }
-    static func key(_ code: CGKeyCode, _ flags: CGEventFlags, text: String? = nil, to pid: pid_t) {
-        for down in [true, false] {
-            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down) else { continue }
+    static func key(_ code: CGKeyCode, _ flags: CGEventFlags, text: String? = nil, to pid: pid_t, down: Bool? = nil, modifier: Bool = false, window: Int64? = nil) throws {
+        for direction in down.map({ [$0] }) ?? [true, false] {
+            guard let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: direction) else { throw Issue("could not create the key event") }
+            if modifier { event.type = .flagsChanged }
+            if let window, let field = CGEventField(rawValue: 51) { event.setIntegerValueField(field, value: window) }
             event.flags = flags
             if let text { event.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
             event.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
-            WindowInput.post(event, to: pid)
+            guard deliver(event, pid) else { throw Issue("Key delivery failed") }
         }
     }
-    private static func address(_ event: CGEvent, _ aim: Aim, _ point: CGPoint, _ setWindowLocation: SetWindowLocation) {
+    private static func address(_ event: CGEvent, _ aim: Aim, _ point: CGPoint, _ setWindowLocation: SetWindowLocation) -> Bool {
         event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(aim.pid))
         event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: aim.window)
         event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: aim.window)
@@ -135,7 +203,7 @@ struct Aim: Equatable {
         if let field = CGEventField(rawValue: 58) { event.setIntegerValueField(field, value: 1) }
         setWindowLocation(event, CGPoint(x: point.x - aim.bounds.minX, y: point.y - aim.bounds.minY))
         event.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
-        WindowInput.post(event, to: aim.pid)
+        return deliver(event, aim.pid)
     }
 
     /// Menus, the Dock and other system chrome answer an accessibility press, not a posted click.
@@ -143,10 +211,8 @@ struct Aim: Equatable {
         var current = element
         for _ in 0..<5 {
             if actions(current).contains(action) { return AXUIElementPerformAction(current, action as CFString) == .success }
-            var parent: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(current, "AXParent" as CFString, &parent) == .success, let parent,
-                  CFGetTypeID(parent) == AXUIElementGetTypeID() else { return false }
-            current = parent as! AXUIElement
+            guard let parent: AXUIElement = current.attr(kAXParentAttribute) else { return false }
+            current = parent
         }
         return false
     }
@@ -156,14 +222,32 @@ struct Aim: Equatable {
 /// It never decides whether a move is allowed. When a move cannot be delivered this way it fails; it does not fall back to the real cursor.
 @MainActor package final class Hands: Acting {
     private let pointer = AgentPointer()
+    private lazy var input = HeldInput(pointer)
+    private var lastAim: Aim?
+    package var heldState: String { input.status }
+    package func releaseInputs() { input.releaseAll() }
     /// The app the agent last worked in; typing and keys go there.
     package private(set) var target: pid_t?
-    package init() {}
+    /// When this last brought an app or page to the front. Keys the owner was already typing land there for a moment; that is not them taking over.
+    package private(set) var opened = 0.0
+    /// Experiment, off unless asked for: see `Snap`.
+    private let snap: Bool
+    private let cursor: Bool
+    private var previewing = false
+    package init(snap: Bool = false, cursor: Bool = true) { self.snap = snap; self.cursor = cursor }
     /// Keeps a hover alive: pages hide what the cursor revealed when it stops moving.
     private var resting: Task<Void, Never>?
-    package func rest() { resting?.cancel(); resting = nil; pointer.hide() }
+    package func rest() { releaseInputs(); resting?.cancel(); resting = nil; previewing = false; pointer.hide() }
+
+    package func preview(_ point: CGPoint?) {
+        guard cursor, !input.dragging else { return }
+        if let point { pointer.show(at: point.whole) }
+        else if previewing { pointer.hide() }
+        previewing = point != nil
+    }
 
     private var keyboard: pid_t? {
+        if let aim = input.aim { return aim.pid }
         if let target, NSRunningApplication(processIdentifier: target)?.isTerminated == false { return target }
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
         return front == getpid() ? nil : front
@@ -178,12 +262,15 @@ struct Aim: Equatable {
         return quoted.isEmpty && kind.isEmpty ? "" : " on " + (quoted + kind).trimmingCharacters(in: .whitespaces)
     }
 
-    private func find(_ point: CGPoint) throws -> (aim: Aim?, element: AXUIElement?) {
+    private func find(_ point: CGPoint) throws -> (aim: Aim?, element: AXUIElement?, hosted: HostedControl?) {
         let element = Reach.element(at: point)
-        let aim = Reach.aim(at: point, element: element)
+        let hosted = element.flatMap(HostedControl.init)
+        let aim = Reach.aim(at: point, element: hosted?.window ?? element)
         guard aim != nil || element != nil else { throw Issue("nothing is there to act on") }
-        pointer.show(at: point)
-        return (aim, element)
+        if let aim { lastAim = aim }
+        if !previewing || pointer.position != point { pointer.show(at: point) }
+        previewing = false
+        return (aim, element, hosted)
     }
     /// System chrome and menus take an accessibility press; ordinary app content takes posted events.
     private func pressable(_ element: AXUIElement?, aim: Aim?) -> Bool {
@@ -194,99 +281,167 @@ struct Aim: Equatable {
         return NSRunningApplication(processIdentifier: aim.pid)?.activationPolicy != .regular
     }
 
+    package func typist() throws -> TypeText {
+        guard let pid = keyboard, let app = NSRunningApplication(processIdentifier: pid) else { throw Issue("no app to type into") }
+        resting?.cancel(); resting = nil
+        target = pid
+        let receipt = "typed into \(name(pid))"
+        let editor = input.aim == nil ? HostedControl.editor(in: pid) : nil
+        let input = self.input, token = input.epoch
+        return { text in
+            try input.check(token)
+            try Task.checkCancellation()
+            guard !app.isTerminated else { throw Issue("the app being typed into closed") }
+            if let editor {
+                guard editor.attr(kAXFocusedAttribute) == true,
+                      AXUIElementSetAttributeValue(editor, kAXSelectedTextAttribute as CFString, text as CFString) == .success else {
+                    throw Issue("the focused field did not take the text")
+                }
+                return receipt
+            }
+            for character in text {
+                try input.check(token)
+                if character == "\n" { try Reach.key(36, input.flags, to: pid, window: input.aim?.window) }
+                else if character == "\t" { try Reach.key(48, input.flags, to: pid, window: input.aim?.window) }
+                else { try Reach.key(0, input.flags, text: String(character), to: pid, window: input.aim?.window) }
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            return receipt
+        }
+    }
+
     package func perform(_ move: Move) async throws -> String {
         try Task.checkCancellation()
+        let token = input.epoch
+        do { return try await deliver(move) }
+        catch { if token == input.epoch { releaseInputs() }; throw error }
+    }
+    private func deliver(_ move: Move) async throws -> String {
         if case .wait = move {} else { resting?.cancel(); resting = nil }
+        if let aim = input.aim {
+            try input.begin(aim)
+            switch move {
+            case .hover(let point) where input.dragging: try await input.path([point]); return "dragged"
+            case .click(let at, let right, let count): return try await gesture([at.whole], right: right, count: count)
+            case .scroll(let at, let dx, let dy): return try scroll(at.whole, dx: dx, dy: dy, modifiers: [])
+            case .openURL, .openApp: releaseInputs()
+            case .hover(let at) where !aim.bounds.contains(at), .glide(let at, _, _) where !aim.bounds.contains(at): throw Issue("Outside held window")
+            default: break
+            }
+        }
         switch move {
         case .hover(let raw):
             let point = raw.whole
-            let (found, element) = try find(point)
+            let (found, element, _) = try find(point)
             guard let aim = found else { throw Issue("its own cursor cannot hover there") }
+            if input.aim != nil { try input.begin(aim) }
             // Arrive with a little movement: pages react to the cursor moving, not to where it sits.
             for offset in [6, 3, 1, 0] {
-                guard Reach.mouse(.mouseMoved, CGPoint(x: point.x - CGFloat(offset), y: point.y), to: aim) else { throw Issue("its own cursor is unavailable on this macOS") }
+                guard Reach.mouse(.mouseMoved, CGPoint(x: point.x - CGFloat(offset), y: point.y), to: aim, flags: input.flags) else {
+                    throw Issue("its own cursor is unavailable on this macOS")
+                }
                 try await Task.sleep(for: .milliseconds(12))
             }
             target = aim.pid
+            if input.aim != nil { return "hovering" }
             resting = Task { [weak self] in
                 var nudge: CGFloat = 1
                 for _ in 0..<30 {
                     try? await Task.sleep(for: .milliseconds(400))
                     guard !Task.isCancelled, let self else { return }
                     _ = Reach.mouse(.mouseMoved, CGPoint(x: point.x + nudge, y: point.y), to: aim)
-                    self.pointer.show(at: point)
+                    if !self.previewing { self.pointer.show(at: point) }
                     nudge = -nudge
                 }
             }
             return "hovering\(what(element)) in \(name(aim.pid))"
         case .click(let raw, let right, let count):
-            let point = raw.whole
-            let (aim, element) = try find(point)
+            var point = raw.whole, shifted = ""
+            if snap, let better = Snap.nearby(point) {
+                shifted = " (the point given, \(Int(point.x)),\(Int(point.y)), was on nothing; moved \(Int(hypot(better.x - point.x, better.y - point.y))) points onto the one control beside it)"
+                point = better
+            }
+            let (aim, element, hosted) = try find(point)
+            if let hosted {
+                let destination = "\(what(element)) in \(name(hosted.pid))"
+                if let delivery = try hosted.click(right: right, count: count) {
+                    pointer.press(); pointer.release()
+                    target = hosted.pid
+                    let gesture = right ? "right-click" : count == 2 ? "double-click" : "click"
+                    let check = delivery == .unconfirmed ? "; no reply from the control, check the next picture" : ""
+                    return "sent a \(gesture)" + destination + shifted + check
+                }
+            }
             if pressable(element, aim: aim), let element, Reach.press(element, action: right ? "AXShowMenu" : "AXPress") {
+                pointer.press(); pointer.release()
                 target = Reach.owner(element)
-                return "pressed\(what(element)) in \(name(Reach.owner(element)))"
+                return "pressed\(what(element)) in \(name(Reach.owner(element)))" + shifted
             }
             guard let aim else { throw Issue("its own cursor cannot reach that, so nothing was clicked") }
-            let down: CGEventType = right ? .rightMouseDown : .leftMouseDown, up: CGEventType = right ? .rightMouseUp : .leftMouseUp
-            guard Reach.mouse(.mouseMoved, point, to: aim) else { throw Issue("its own cursor is unavailable on this macOS, so nothing was clicked") }
-            try await Task.sleep(for: .milliseconds(20))
-            for click in 1...count {
-                _ = Reach.mouse(down, point, to: aim, right: right, clicks: click)
-                try await Task.sleep(for: .milliseconds(30))
-                _ = Reach.mouse(up, point, to: aim, right: right, clicks: click)
-                if click < count { try await Task.sleep(for: .milliseconds(70)) }
-            }
-            target = aim.pid
-            return "clicked\(what(element)) in \(name(aim.pid))"
-        case .drag(let start, let finish):
-            let from = start.whole, to = finish.whole
-            guard let aim = try find(from).aim, Reach.mouse(.leftMouseDown, from, to: aim) else { throw Issue("its own cursor cannot drag that") }
-            for i in 1...20 {
-                try await Task.sleep(for: .milliseconds(14))
-                let f = CGFloat(i) / 20
-                let at = CGPoint(x: from.x + (to.x - from.x) * f, y: from.y + (to.y - from.y) * f).whole
-                _ = Reach.mouse(.leftMouseDragged, at, to: aim)
-                pointer.show(at: at)
-            }
-            try await Task.sleep(for: .milliseconds(30))
-            _ = Reach.mouse(.leftMouseUp, to, to: aim)
-            target = aim.pid
-            return "dragged in \(name(aim.pid))"
-        case .type(let text):
-            guard let pid = keyboard else { throw Issue("no app to type into") }
-            for character in text {
-                try Task.checkCancellation()
-                if character == "\n" { Reach.key(36, [], to: pid) }
-                else if character == "\t" { Reach.key(48, [], to: pid) }
-                else { Reach.key(0, [], text: String(character), to: pid) }
-                try await Task.sleep(for: .milliseconds(2))
-            }
-            target = pid
-            return "typed into \(name(pid))"
+            _ = try await gesture([point], right: right, count: count, target: aim)
+            return "clicked\(what(element)) in \(name(aim.pid))" + shifted
+        case .drag(let start, let finish): return try await gesture([start.whole, finish.whole])
+        case .type(let text): return try await typist()(text)
         case .key(let keys):
             guard let combo = KeyCombo(keys) else { throw Issue("unknown key “\(keys)”") }
             guard let pid = keyboard else { throw Issue("no app to send the key to") }
-            Reach.key(combo.code, combo.flags, to: pid)
             target = pid
-            return "sent to \(name(pid))"
+            if input.aim == nil, combo == KeyCombo("select_all"), let editor = HostedControl.editor(in: pid) {
+                try HostedControl.selectAll(in: editor)
+                return "selected the text in \(name(pid))"
+            }
+            let background = !combo.flags.isEmpty && NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+            try Reach.key(combo.code, combo.flags.union(input.flags), to: pid, window: input.aim?.window)
+            // A shortcut needs a moment to be taken in: a character typed in the same instant can be lost or read as part of it.
+            if !combo.flags.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+            return "sent to \(name(pid))" + (background ? " in the background; check the next picture because the app may ignore shortcuts there" : "")
         case .scroll(let raw, let dx, let dy):
             let point = raw.whole
-            guard let aim = try find(point).aim else { throw Issue("its own cursor cannot scroll that") }
-            for _ in 0..<max(min(max(abs(dx), abs(dy)), 30), 1) {
-                guard Reach.wheel(point, to: aim, dx: Int32(-dx.signum() * 120), dy: Int32(-dy.signum() * 120)) else { throw Issue("its own cursor is unavailable on this macOS") }
+            let (found, _, hosted) = try find(point)
+            guard let aim = found else { throw Issue("its own cursor cannot scroll that") }
+            let x = Int32(-dx.signum() * Move.pointsPerNotch), y = Int32(-dy.signum() * Move.pointsPerNotch)
+            let ticks = max(min(max(abs(dx), abs(dy)), 30), 1)
+            if try hosted?.scroll(dx: -Int(x) * ticks, dy: -Int(y) * ticks) == true {
+                target = aim.pid
+                return "scrolled in \(name(aim.pid))"
+            }
+            for _ in 0..<ticks {
+                guard Reach.wheel(point, to: aim, dx: x, dy: y) else { throw Issue("its own cursor is unavailable on this macOS") }
                 try await Task.sleep(for: .milliseconds(8))
             }
             target = aim.pid
             return "scrolled in \(name(aim.pid))"
+        case .glide(let raw, let dx, let dy):
+            let point = raw.whole
+            let (found, _, hosted) = try find(point)
+            guard let aim = found else { throw Issue("its own cursor cannot scroll that") }
+            if input.aim != nil { try input.begin(aim) }
+            if input.aim == nil, try hosted?.scroll(dx: dx, dy: dy) == true {
+                target = aim.pid
+                return "scrolled in \(name(aim.pid))"
+            }
+            // The whole distance in small moves, the way a trackpad sends it, so the app scrolls exactly that far.
+            let moves = max(1, min(60, max(abs(dx), abs(dy)) / 48))
+            for index in 1...moves {
+                let x = dx * index / moves - dx * (index - 1) / moves, y = dy * index / moves - dy * (index - 1) / moves
+                guard Reach.wheel(point, to: aim, dx: Int32(-x), dy: Int32(-y), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
+                try await Task.sleep(for: .milliseconds(6))
+            }
+            target = aim.pid
+            return "scrolled in \(name(aim.pid))"
         case .openURL(let url):
-            guard NSWorkspace.shared.open(url) else { throw Issue("could not open \(url.absoluteString.prefix(80))") }
-            target = nil
+            guard let taker = try? await Self.open(address: url) else { throw Issue("could not open \(url.absoluteString.prefix(80))") }
+            // What is typed next belongs to the app that took the address, even before it has come to the front.
+            target = taker
+            opened = ProcessInfo.processInfo.systemUptime
             return "opened"
         case .openApp(let name):
             let apps = InstalledApp.catalog
             target = nil
+            opened = ProcessInfo.processInfo.systemUptime
+            defer { opened = ProcessInfo.processInfo.systemUptime }
             if let exact = apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                try await Self.open(exact.url)
+                target = try await Self.open(exact.url)
                 return "opened \(exact.name)"
             }
             if await Self.launch(name) { return "opened" }
@@ -294,11 +449,18 @@ struct Aim: Equatable {
             guard let close = apps.filter({ $0.name.localizedCaseInsensitiveContains(name) }).min(by: { $0.name.count < $1.name.count }) else {
                 throw Issue("no app named “\(name)”. Installed: " + apps.map(\.name).prefix(150).joined(separator: ", "))
             }
-            try await Self.open(close.url)
+            target = try await Self.open(close.url)
             return "opened \(close.name)"
         case .wait(let seconds):
             try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
             return "waited"
+        case .seek, .read: throw Issue("reading the screen while scrolling is not available; scroll and note what you see yourself")
+        case .tool(let call):
+            if call.name == .inspect { return try inspect(call.arguments.string("op")) }
+            return try await advanced(call)
+        case .ink: throw Issue("Annotations belong to the screen overlay")
+        case .note: return "noted"
+        case .remember, .recall: throw Issue("Memory belongs to the current session")
         case .confirm, .done: return "done"
         }
     }
@@ -315,11 +477,103 @@ struct Aim: Equatable {
         }
     }
 
-    private nonisolated static func open(_ app: URL) async throws {
-        _ = try await NSWorkspace.shared.openApplication(at: app, configuration: .init())
+    private nonisolated static func open(_ app: URL) async throws -> pid_t {
+        try await NSWorkspace.shared.openApplication(at: app, configuration: .init()).processIdentifier
+    }
+    private nonisolated static func open(address: URL) async throws -> pid_t {
+        try await NSWorkspace.shared.open(address, configuration: .init()).processIdentifier
     }
 }
 
-private extension CGPoint {
+extension CGPoint {
     var whole: CGPoint { CGPoint(x: x.rounded(), y: y.rounded()) }
+}
+
+extension Hands {
+    private func destination(_ point: CGPoint) throws -> Aim {
+        if let held = input.aim {
+            guard held.bounds.contains(point) else { throw Issue("Outside the held window") }
+            pointer.show(at: point)
+            return held
+        }
+        guard let aim = try find(point).aim else { throw Issue("No window at that point") }
+        return aim
+    }
+    private func inspect(_ op: String) throws -> String {
+        guard let pid = keyboard, target == nil || target == pid else { throw Issue("Keyboard target unavailable") }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.3)
+        guard let field: AXUIElement = app.attr(kAXFocusedUIElementAttribute) else { throw Issue("No accessible focused control") }
+        if op == "selection" {
+            guard let text: String = field.attr(kAXSelectedTextAttribute) else { throw Issue("Selection unavailable") }
+            return text.isEmpty ? "No selection" : text
+        }
+        guard op == "focus" else { throw Issue("Use selection or focus") }
+        var details = [kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXValueAttribute].compactMap { key -> String? in
+            let text = Reach.text(field, key)
+            return text.isEmpty ? nil : key + ": " + text.clipped(512)
+        }
+        if let enabled: Bool = field.attr(kAXEnabledAttribute) { details.append(enabled ? "enabled" : "disabled") }
+        if let bounds = field.bounds { details.append("Mac points: " + NSStringFromRect(bounds)) }
+        guard !details.isEmpty else { throw Issue("Focused control details unavailable") }
+        return details.joined(separator: "; ")
+    }
+    private func advanced(_ call: ToolCall) async throws -> String {
+        let args = call.arguments, op = try args.string("op")
+        let modifiers = try KeyCombo.flags(args["modifiers"] == nil ? "" : args.string("modifiers"))
+        let button = try args["button"] == nil ? "left" : args.string("button")
+        guard button == "left" || button == "right" else { throw Issue("Unknown button") }
+        let right = button == "right"
+        switch op {
+        case "release": releaseInputs(); guard input.reason.isEmpty else { throw Issue(input.reason) }
+        case "keydown", "keyup":
+            guard let pid = keyboard, let aim = input.aim ?? (lastAim?.pid == pid ? lastAim : nil) ?? Aim.window(pid) else { throw Issue("No keyboard target window") }
+            target = pid
+            try input.begin(aim)
+            try input.key(args.string("key"), down: op == "keydown")
+        case "up": try input.up(right)
+        case "move", "drag":
+            guard let raw = args["path"] as? [Any], (1...1024).contains(raw.count) else { throw Issue("Expected a path of 1–1024 points") }
+            let path = try raw.map { try call.point($0).whole }
+            if op == "move" { try await input.path(path) }
+            else {
+                guard path.count > 1 else { throw Issue("Drag needs at least two points") }
+                return try await gesture(path, right: right, modifiers: modifiers)
+            }
+        case "click", "long", "down", "scroll":
+            let point = try call.point(args["at"]).whole
+            if op == "scroll" { return try scroll(point, dx: args.integer("dx", default: 0), dy: args.integer("dy", default: 0), modifiers: modifiers) }
+            let ms = op == "long" ? try args.integer("ms") : 30
+            guard (1...15_000).contains(ms) else { throw Issue("Use 1–15000 milliseconds") }
+            return try await gesture([point], right: right, modifiers: modifiers, duration: op == "down" ? nil : ms)
+        default: throw Issue("Unknown input operation")
+        }
+        return input.status.isEmpty ? "released" : input.status
+    }
+    private func gesture(_ path: [CGPoint], right: Bool = false, count: Int = 1, modifiers: CGEventFlags = [],
+                         duration: Int? = 30, target existing: Aim? = nil) async throws -> String {
+        let point = path[0], token = input.epoch, aim = try existing ?? destination(point)
+        target = aim.pid
+        guard Reach.mouse(.mouseMoved, point, to: aim, flags: input.flags.union(modifiers)) else { throw Issue("Could not reach the window") }
+        try await Task.sleep(for: .seconds(path.count > 1 ? pointer.arrival : 0.02))
+        for click in 1...count {
+            try input.check(token)
+            try input.begin(aim)
+            try input.down(point, right: right, modifiers: modifiers, count: click)
+            guard let duration else { return input.status }
+            if path.count > 1 { try await input.path(Array(path.dropFirst())) }
+            try await Task.sleep(for: .milliseconds(duration))
+            try input.check(token)
+            try input.up(right)
+            if click < count { try await Task.sleep(for: .milliseconds(70)) }
+        }
+        return "sent gesture to " + name(aim.pid)
+    }
+    private func scroll(_ point: CGPoint, dx: Int, dy: Int, modifiers: CGEventFlags) throws -> String {
+        guard (-30...30).contains(dx), (-30...30).contains(dy) else { throw Issue("Scroll up to 30 notches") }
+        let aim = try destination(point)
+        target = aim.pid
+        try input.post(.wheel(point, Int32(-dx * Move.pointsPerNotch), Int32(-dy * Move.pointsPerNotch)), aim, input.flags.union(modifiers))
+        return "scrolled in " + name(aim.pid)
+    }
 }

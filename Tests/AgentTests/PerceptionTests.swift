@@ -200,14 +200,14 @@ extension PerceptionTests {
         }
         let key = WindowKey(pid: 31, id: 2, bounds: CGRect(x: -400.25, y: 20.75, width: 400, height: 300))
         let owner = WindowKey(pid: 31, id: 5, bounds: CGRect(x: -350.2, y: 40.5, width: 200, height: 120))
-        var view = Sight(key: key, scale: CGFloat(scale), time: 3, blocks: [], tiles: [], image: try image(400*scale,300*scale), windows: [owner], display: 2)
-        let frame = try PictureFrame(view, observation: UUID(), presented: image(101,61))
+        var view = Sight(key: key, scale: CGFloat(scale), time: 3, blocks: [], tiles: [], image: try image(400*scale, 300*scale), windows: [owner], display: 2)
+        let frame = try PictureFrame(view, observation: UUID(), presented: image(101, 61))
         let point = try frame.map(.init(x: 50, y: 30, support: "mark"))
-        let expected = scale == 1 ? CGRect(x:49,y:19,width:202,height:122) : CGRect(x:98,y:38,width:403,height:243)
+        let expected = scale == 1 ? CGRect(x: 49, y: 19, width: 202, height: 122) : CGRect(x: 98, y: 38, width: 403, height: 243)
         #expect(frame.crop == expected)
         #expect(point == (scale == 1 ? CGPoint(x: -250.25, y: 100.75) : CGPoint(x: -250.5, y: 100.5)))
-        for (x,y) in [(-1,30),(101,30),(40,61),(40,Int.min)] {
-            #expect(throws: PlanningFailure.self) { try frame.map(.init(x:x, y:y, support:"mark")) }
+        for (x, y) in [(-1, 30), (101, 30), (40, 61), (40, Int.min)] {
+            #expect(throws: PlanningFailure.self) { try frame.map(.init(x: x, y: y, support: "mark")) }
         }
         view.generation += 1
         #expect(!frame.matches(view))
@@ -217,9 +217,9 @@ extension PerceptionTests {
 extension PerceptionTests {
     @Test func thinOverlayBetweenDragSamples() throws {
         var view = try #require(VisualDesktopTests().screen().sight)
-        let cover = WindowKey(pid:45,id:3,bounds:CGRect(x:87,y:25,width:1,height:48))
-        view.windows.insert(cover,at:0)
-        #expect(!view.clearPath(from:.init(x:20,y:50),to:.init(x:380,y:50),in:view.key))
-        #expect(view.clearPath(from:.init(x:20,y:50),to:.init(x:380,y:290),in:view.key))
+        let cover = WindowKey(pid: 45, id: 3, bounds: CGRect(x: 87, y: 25, width: 1, height: 48))
+        view.windows.insert(cover, at: 0)
+        #expect(!view.clearPath(from: .init(x: 20, y: 50), to: .init(x: 380, y: 50), in: view.key))
+        #expect(view.clearPath(from: .init(x: 20, y: 50), to: .init(x: 380, y: 290), in: view.key))
     }
 }

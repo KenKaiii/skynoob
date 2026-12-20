@@ -193,7 +193,7 @@ enum VisibleControls {
                 if item.role == "AXWindow" || item.role == "AXApplication" { break }
                 if (item.kind != nil && item.role != "AXScrollArea") || ["AXMenuItem", "AXSwitch", "AXToggleButton"].contains(item.role) {
                     guard let candidate, candidate.role == item.role, candidate.bounds == item.bounds,
-                          name(item) == candidate.name, state(item, role:item.role) == candidate.state else { throw Authorization.Reason.target }
+                          name(item) == candidate.name, state(item, role: item.role) == candidate.state else { throw Authorization.Reason.target }
                     break
                 }
                 node = item.attr(kAXParentAttribute)
@@ -222,7 +222,8 @@ enum VisibleControls {
             index += 1
             let role = item.role
             if ["AXStaticText", "AXWebAreaPlaceholder"].contains(role) { continue }
-            let controls = ["AXTextField", "AXComboBox", "AXTextArea", "AXSearchField", "AXButton", "AXLink", "AXPopUpButton", "AXRadioButton", "AXCheckBox", "AXSwitch", "AXToggleButton", "AXMenuItem", "AXImage"]
+            let controls = ["AXTextField", "AXComboBox", "AXTextArea", "AXSearchField", "AXButton", "AXLink",
+                            "AXPopUpButton", "AXRadioButton", "AXCheckBox", "AXSwitch", "AXToggleButton", "AXMenuItem", "AXImage"]
             if controls.contains(role), let box = item.bounds, box.width >= 10, box.height >= 10,
                window.bounds.contains(box), view.key.bounds.contains(box) {
                 var candidate = Candidate(role: role, name: name(item), bounds: box, card: parent, headline: heading, toolbar: toolbar)

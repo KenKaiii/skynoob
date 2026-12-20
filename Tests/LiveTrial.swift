@@ -25,11 +25,11 @@ private final class TrialPicker: NSObject, SCContentSharingPickerObserver, Senda
         picker.add(self)
         defer { picker.remove(self) }
         picker.isActive = true
-        NSApp.activate(ignoringOtherApps:true)
-        try await Task.sleep(for:.milliseconds(350))
+        NSApp.activate(ignoringOtherApps: true)
+        try await Task.sleep(for: .milliseconds(350))
         guard picker.isActive else { throw Issue("System picker unavailable") }
         let timeout = Task {
-            try await Task.sleep(for:.seconds(90))
+            try await Task.sleep(for: .seconds(90))
             result.continuation.finish()
         }
         defer { timeout.cancel() }
@@ -75,10 +75,10 @@ actor Pinned: Driving {
             guard lock == window, events == 0 else { throw Issue("Coordinate window changed or extra action") }
             switch step.input {
             case .click: break
-            case .drag(let end) where view.owner(at:end) == lock: break
+            case .drag(let end) where view.owner(at: end) == lock: break
             default: throw Issue("Unexpected fixture input")
             }
-            try await driver.perform(action,on:screen)
+            try await driver.perform(action, on: screen)
             events += 1
             return
         }
@@ -185,8 +185,8 @@ actor Pinned: Driving {
         defer { feed.stop() }
         #if LIVE_COORDINATES
         if coordinates {
-            for (index,sample) in try CoordinateCase.all().enumerated() where sample.foreground == true {
-                try await coordinateTrial(index, sample:sample, feed:feed)
+            for (index, sample) in try CoordinateCase.all().enumerated() where sample.foreground == true {
+                try await coordinateTrial(index, sample: sample, feed: feed)
             }
             return
         }
@@ -307,7 +307,8 @@ actor Pinned: Driving {
             let before = await pinned.events
             if mode == .monitor, let view = try feed.latest(), let front = view.frontWindow {
                 let tabs = ["CPU", "Memory", "Energy", "Disk", "Network"]
-                print("monitor options", view.blocks.filter(view.navigationTab).map(\.text).filter(tabs.contains), "selection", view.segmentedSelection(in: front).map { tabs.firstIndex(of: $0.selected.text) ?? -1 } ?? -1)
+                print("monitor options", view.blocks.filter(view.navigationTab).map(\.text).filter(tabs.contains),
+                      "selection", view.segmentedSelection(in: front).map { tabs.firstIndex(of: $0.selected.text) ?? -1 } ?? -1)
             }
             if mode == .clock || mode == .holdout || mode == .unseen || mode == .novel, let view = try feed.latest() {
                 print("navigation candidates", view.blocks.filter(view.navigationTab).map(\.text).filter(ClockScore.tabs.contains))
@@ -365,7 +366,7 @@ actor Pinned: Driving {
     static func speak(_ phrase: String, to loop: Loop) async throws -> Double {
         let speech = SpeechInput()
         let module = try await SpeechInput.makeTranscriber(for: Locale(identifier: "en_US"))
-        let analyzer = SpeechAnalyzer(modules: [module])
+        let analyzer = try await SpeechInput.makeAnalyzer(for: [module])
         let converter = try await AnalyzerInputConverter.converter(compatibleWith: [module])
         let (stream, sink) = AsyncStream.makeStream(of: AnalyzerInput.self)
         try await analyzer.start(inputSequence: stream)
@@ -394,7 +395,7 @@ actor Pinned: Driving {
         guard !inputs.isEmpty else { throw Issue("No synthetic audio") }
         let start = ProcessInfo.processInfo.systemUptime
         let task = Task {
-            try await speech.transcribe(module, origin: start) { result in
+            try await speech.transcribe(module.results, origin: start) { result in
                 if result.words.allSatisfy(\.final) { print("final ms", Int((ProcessInfo.processInfo.systemUptime - start) * 1000), result.words.map(\.text).joined()) }
                 loop.ingest(result)
             }
@@ -570,7 +571,8 @@ extension LiveTrial {
         catch is CancellationError where requestedShutdown && ready { }
         catch { throw Issue("Microphone pipeline ended: " + String(describing: type(of: error))) }
         let title = try await driver.observe().sight?.title
-        guard await driver.events == 1, await driver.clicks == ["Calculator"], title == "Calculator", loop.samples.count == 1, waits > 0, stops == 1 else { throw Issue("Human trial incomplete") }
+        guard await driver.events == 1, await driver.clicks == ["Calculator"], title == "Calculator",
+              loop.samples.count == 1, waits > 0, stops == 1 else { throw Issue("Human trial incomplete") }
     }
 }
 
@@ -580,29 +582,29 @@ extension LiveTrial {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let cases = try CoordinateCase.all()
-        guard let index = Int(CommandLine.arguments.last ?? ""), cases.indices.contains(index),cases[index].foreground == true else { throw Issue("Bad case") }
+        guard let index = Int(CommandLine.arguments.last ?? ""), cases.indices.contains(index), cases[index].foreground == true else { throw Issue("Bad case") }
         let sample = cases[index]
-        let board = CoordinateBoard(layout:sample.layout,canvas:sample.surface == "canvas")
+        let board = CoordinateBoard(layout: sample.layout, canvas: sample.surface == "canvas")
         final class FixtureWindow: NSWindow {
             override var canBecomeKey: Bool { true }
             override var canBecomeMain: Bool { true }
         }
-        let window = FixtureWindow(contentRect:board.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
+        let window = FixtureWindow(contentRect: board.bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = board
         board.onReceipt = { receipt in
             guard let data = try? JSONEncoder().encode(receipt) else { return }
-            print(String(decoding:data,as:UTF8.self)); fflush(stdout)
+            print(String(decoding: data, as: UTF8.self)); fflush(stdout)
         }
-        window.center(); window.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps:true)
+        window.center(); window.makeKeyAndOrderFront(nil); app.activate(ignoringOtherApps: true)
         try await board.ready()
-        print("ready",window.windowNumber); fflush(stdout)
-        while window.isVisible { try await Task.sleep(for:.milliseconds(100)) }
+        print("ready", window.windowNumber); fflush(stdout)
+        while window.isVisible { try await Task.sleep(for: .milliseconds(100)) }
     }
 
-    static func coordinateTrial(_ index:Int,sample:CoordinateCase,feed:ScreenFeed) async throws {
+    static func coordinateTrial(_ index: Int, sample: CoordinateCase, feed: ScreenFeed) async throws {
         let child = Process(), pipe = Pipe()
         child.executableURL = Bundle.main.executableURL
-        child.arguments = ["--coordinate-child",String(index)]
+        child.arguments = ["--coordinate-child", String(index)]
         child.standardOutput = pipe
         let buffer = Mutex(Data())
         pipe.fileHandleForReading.readabilityHandler = { handle in
@@ -619,48 +621,49 @@ extension LiveTrial {
         let planner = Planner(), pointer = AgentPointer()
         defer { pointer.stop() }
         try await planner.prepare()
-        let desktop = VisualDesktop(feed:feed,planner:planner,pointer:pointer)
-        let pinned = Pinned(desktop,pid:pid,mode:.reference)
+        let desktop = VisualDesktop(feed: feed, planner: planner, pointer: pointer)
+        let pinned = Pinned(desktop, pid: pid, mode: .reference)
         let deadline = ContinuousClock.now + .seconds(45)
         let owner: WindowKey
         while true {
             try Task.checkCancellation()
             guard child.isRunning, ContinuousClock.now < deadline else { throw Issue("No fresh shared fixture window") }
-            let ready = buffer.withLock { String(decoding:$0,as:UTF8.self) }
+            let ready = buffer.withLock { String(decoding: $0, as: UTF8.self) }
             if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                let view = try feed.latest(), let front = view.frontWindow, front.pid == pid,
-               front.bounds.size == CGSize(width:760,height:264), !view.obstructed, ready.hasPrefix("ready \(front.id)\n") {
+               front.bounds.size == CGSize(width: 760, height: 264), !view.obstructed, ready.hasPrefix("ready \(front.id)\n") {
                 owner = front; break
             }
-            try await Task.sleep(for:.milliseconds(100))
+            try await Task.sleep(for: .milliseconds(100))
         }
         await pinned.pin(owner)
-        let loop = Loop(driver:pinned,planner:planner,stability:.milliseconds(500),allowsReview:false,continuous:true) { _ in }
+        let loop = Loop(driver: pinned, planner: planner, stability: .milliseconds(500), allowsReview: false, continuous: true) { _ in }
         defer { loop.cancel() }
-        let mask: NSEvent.EventTypeMask = [.keyDown,.leftMouseDown,.rightMouseDown,.otherMouseDown,.leftMouseDragged,.rightMouseDragged,.otherMouseDragged,.scrollWheel]
-        guard let monitor = NSEvent.addGlobalMonitorForEvents(matching:mask,handler:{ event in
+        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+        guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { event in
             guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag else { return }
             MainActor.assumeIsolated { pointer.hide(); loop.cancel() }
         }) else { throw Issue("Takeover monitor unavailable") }
         defer { NSEvent.removeMonitor(monitor) }
         loop.start()
-        while loop.frontWindowID != owner.id && ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(50)) }
+        while loop.frontWindowID != owner.id && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(50)) }
         guard loop.frontWindowID == owner.id else { throw Issue("Window lock unavailable") }
         let trace = Mutex([TurnTrace.Event]())
         let start = ProcessInfo.processInfo.systemUptime
-        TurnTrace.$sink.withValue({ event in trace.withLock { $0.append(event) } }) {
-            loop.ingest(.init(range:start..<(start+0.001),words:[.init(start:start,end:start+0.001,text:sample.request,final:true)]))
-        }
+        TurnTrace.$sink.withValue({ event in trace.withLock { $0.append(event) } }, operation: {
+            loop.ingest(.init(range: start..<(start+0.001), words: [.init(start: start, end: start+0.001, text: sample.request, final: true)]))
+        })
         await loop.idle()
-        try await Task.sleep(for:.milliseconds(300))
+        try await Task.sleep(for: .milliseconds(300))
         guard loop.frontWindowID == owner.id, child.isRunning, NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { throw Issue("Takeover or lost target") }
         let records = try buffer.withLock { data in
-            try data.split(separator:10).dropFirst().map { try JSONDecoder().decode(CoordinateCase.Receipt.self,from:Data($0)) }
+            try data.split(separator: 10).dropFirst().map { try JSONDecoder().decode(CoordinateCase.Receipt.self, from: Data($0)) }
         }
         let count = await pinned.events
-        let status = sample.score(records,valid:records.count == count && (count > 0 || trace.withLock { !$0.contains(where:{ $0.stage == .dispatch }) }))
+        let status = sample.score(records, valid: records.count == count && (count > 0 || trace.withLock { !$0.contains(where: { $0.stage == .dispatch }) }))
         let forms = trace.withLock { $0.filter { $0.stage == .dispatch }.map(\.target) }
-        print("coordinate",sample.surface,status,"forms",forms,"receipts",records.count,"errors",sample.errors(records),"completed",loop.samples.count,loop.stageTimings ?? "no samples")
+        print("coordinate", sample.surface, status, "forms", forms, "receipts", records.count,
+              "errors", sample.errors(records), "completed", loop.samples.count, loop.stageTimings ?? "no samples")
         fflush(stdout)
     }
 }

@@ -10,14 +10,14 @@ private func decision(_ operation: String, target: String = "id1", effect: Strin
     var answers: [String: Any] = ["action": choice(operation), "effect": choice(effect ?? operation),
         "visible": probability(visible), "finished": probability(finished),
         "target": choice(target), "destination": choice("id2"), "site": choice("site0"), "total": choice("n2"),
-        "source": ["type":"box", "confidence":0.98, "box":["left":left,"right":0.2,"top":0.2,"bottom":0.4]]]
-    if drop { answers["drop"] = ["type":"box", "confidence":0.98, "box":["left":0.7,"right":0.8,"top":0.2,"bottom":0.4]] }
+        "source": ["type": "box", "confidence": 0.98, "box": ["left": left, "right": 0.2, "top": 0.2, "bottom": 0.4]]]
+    if drop { answers["drop"] = ["type": "box", "confidence": 0.98, "box": ["left": 0.7, "right": 0.8, "top": 0.2, "bottom": 0.4]] }
     return try JSONSerialization.data(withJSONObject: ["answers": answers])
 }
 
 struct JevTests {
-    static let items = [ControlScene.Item(role: "AXButton", name: "Index", bounds: CGRect(x: 20,y: 50,width: 140,height: 90)),
-                        ControlScene.Item(role: "AXButton", name: "Help", bounds: CGRect(x: 240,y: 50,width: 120,height: 90))]
+    static let items = [ControlScene.Item(role: "AXButton", name: "Index", bounds: CGRect(x: 20, y: 50, width: 140, height: 90)),
+                        ControlScene.Item(role: "AXButton", name: "Help", bounds: CGRect(x: 240, y: 50, width: 120, height: 90))]
     static let inventory: ControlScene.Read = { _ in .init(items: items) }
 
     @Test func optInBeforeTransport() async throws {
@@ -27,7 +27,7 @@ struct JevTests {
         let planner = Planner(model: model, inventory: Self.inventory)
         try await planner.prepare()
         let page = try VisualDesktopTests().screen()
-        #expect(try await planner.next("open", screen:page, final:false) == [.clarify])
+        #expect(try await planner.next("open", screen: page, final: false) == [.clarify])
     }
 
     @Test func sensitiveLookingScreensAndRequestsStillReachTheModel() async throws {
@@ -35,7 +35,7 @@ struct JevTests {
         page.sight?.title = "Enter your password"
         let sent = Mutex([String]())
         let inventory: ControlScene.Read = { _ in .init(items: [
-            .init(role: "AXButton", name: "Private key marker", bounds: CGRect(x: 20,y: 50,width: 140,height: 90))
+            .init(role: "AXButton", name: "Private key marker", bounds: CGRect(x: 20, y: 50, width: 140, height: 90))
         ]) }
         let planner = Planner(model: JevModel { data in
             sent.withLock { $0.append(String(decoding: data, as: UTF8.self)) }
@@ -52,11 +52,11 @@ struct JevTests {
     @Test func singleRequestAndNoSubstitution() async throws {
         var page = try VisualDesktopTests().screen()
         page.memory.clarification = "Choose a section"
-        page.applications = [InstalledApp(name:"UnrelatedApplication",url:URL(fileURLWithPath:"/Fixture/Example"))]
+        page.applications = [InstalledApp(name: "UnrelatedApplication", url: URL(fileURLWithPath: "/Fixture/Example"))]
         let calls = Mutex(0)
         let planner = Planner(model: JevModel { data in
             calls.withLock { $0 += 1 }
-            let request = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(request["model"] as? String == "typesafe/jev-1.16")
             let state = try #require(request["state"] as? [Any])
             #expect(state.count == 2)
@@ -64,15 +64,15 @@ struct JevTests {
             #expect(text.contains("Index, not Help")); #expect(text.contains("Choose a section"))
             #expect(text.contains("verifiedThisTurn")); #expect(!text.contains("UnrelatedApplication"))
             return try decision("navigate")
-        },inventory: Self.inventory)
-        guard case .interact(let step) = try await planner.next("Index, not Help", screen:page).first else {
+        }, inventory: Self.inventory)
+        guard case .interact(let step) = try await planner.next("Index, not Help", screen: page).first else {
             Issue.record("Expected point"); return
         }
         #expect(calls.withLock { $0 } == 1)
-        #expect(step.point == CGPoint(x:60.5,y:90.5)); #expect(step.assessed == .navigate)
-        #expect(Authorization.decide(step,request:"Index, not Help",screen:page,final:true) == .automatic)
+        #expect(step.point == CGPoint(x: 60.5, y: 90.5)); #expect(step.assessed == .navigate)
+        #expect(Authorization.decide(step, request: "Index, not Help", screen: page, final: true) == .automatic)
         page.observation = UUID()
-        #expect(Authorization.decide(step,request:"Index, not Help",screen:page,final:true) == .blocked)
+        #expect(Authorization.decide(step, request: "Index, not Help", screen: page, final: true) == .blocked)
     }
 
     @Test func smallWindowUsesProviderMinimum() async throws {
@@ -144,59 +144,59 @@ struct JevTests {
 
     @Test func rejectsDisagreementOrMissing() async throws {
         let page = try VisualDesktopTests().screen()
-        for response in try [decision("navigate",target:"id2"), decision("navigate",effect:"menu"), decision("drag",visible:0.4)] {
-            let planner = Planner(model:JevModel { _ in response },inventory:Self.inventory)
-            #expect(try await planner.next("Select",screen:page) == [.clarify])
+        for response in try [decision("navigate", target: "id2"), decision("navigate", effect: "menu"), decision("drag", visible: 0.4)] {
+            let planner = Planner(model: JevModel { _ in response }, inventory: Self.inventory)
+            #expect(try await planner.next("Select", screen: page) == [.clarify])
         }
-        for response in try [decision("navigate",left: -0.1),decision("drag"),decision("submit"),
-                             decision("complete",finished:1),Data("{}".utf8)] {
-            let planner = Planner(model:JevModel { _ in response },inventory:Self.inventory)
-            await #expect(throws:(any Error).self) { try await planner.next("Select",screen:page) }
+        for response in try [decision("navigate", left: -0.1), decision("drag"), decision("submit"),
+                             decision("complete", finished: 1), Data("{}".utf8)] {
+            let planner = Planner(model: JevModel { _ in response }, inventory: Self.inventory)
+            await #expect(throws: (any Error).self) { try await planner.next("Select", screen: page) }
         }
-        let offline = Planner(model:JevModel { _ in throw URLError(.timedOut) },inventory:Self.inventory)
-        await #expect(throws:JevFailure.connection) { try await offline.next("Select",screen:page) }
+        let offline = Planner(model: JevModel { _ in throw URLError(.timedOut) }, inventory: Self.inventory)
+        await #expect(throws: JevFailure.connection) { try await offline.next("Select", screen: page) }
     }
 
     @Test func dragEndpointsAndExplicitDestination() async throws {
         let page = try VisualDesktopTests().screen()
-        let drag = Planner(model:JevModel { _ in try decision("drag",drop:true) },inventory:Self.inventory)
-        guard case .interact(let step) = try await drag.next("move",screen:page).first else { Issue.record("Expected drag");return }
-        #expect(step.input == .drag(CGPoint(x:300.5,y:90.5)))
-        #expect(Authorization.decide(step,request:"move",screen:page,final:true) == .automatic)
-        let visit = Planner(model:JevModel { _ in try decision("visit") },inventory:Self.inventory)
-        #expect(try await visit.next("Go to example.org",screen:page) == [.visit(URL(string:"https://example.org/")!)])
-        await #expect(throws:PlanningFailure.self) { try await visit.next("Go there",screen:page) }
+        let drag = Planner(model: JevModel { _ in try decision("drag", drop: true) }, inventory: Self.inventory)
+        guard case .interact(let step) = try await drag.next("move", screen: page).first else { Issue.record("Expected drag");return }
+        #expect(step.input == .drag(CGPoint(x: 300.5, y: 90.5)))
+        #expect(Authorization.decide(step, request: "move", screen: page, final: true) == .automatic)
+        let visit = Planner(model: JevModel { _ in try decision("visit") }, inventory: Self.inventory)
+        #expect(try await visit.next("Go to example.org", screen: page) == [.visit(URL(string: "https://example.org/")!)])
+        await #expect(throws: PlanningFailure.self) { try await visit.next("Go there", screen: page) }
     }
 
-    @MainActor @Test(arguments:[true,false]) func verifiedLoop(_ changed: Bool) async throws {
+    @MainActor @Test(arguments: [true, false]) func verifiedLoop(_ changed: Bool) async throws {
         let base = try #require(VisualDesktopTests().screen().sight)
-        let canvas = try #require(CGContext(data:nil,width:400,height:300,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0))
-        canvas.setFillColor(gray:1,alpha:1); canvas.fill(CGRect(x:46,y:192,width:50,height:40))
+        let canvas = try #require(CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        canvas.setFillColor(gray: 1, alpha: 1); canvas.fill(CGRect(x: 46, y: 192, width: 50, height: 40))
         let after = try #require(canvas.makeImage())
         let posts = Mutex([CGPoint]()), calls = Mutex(0)
         let model = JevModel { data in
             let index = calls.withLock { n in n += 1; return n }
             if index == 1 { return try decision("navigate") }
-            let payload = try #require(JSONSerialization.jsonObject(with:data) as? [String:Any])
+            let payload = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let state = try #require(payload["state"] as? [Any])
             if index == 2 {
                 #expect(state.count == 3)
                 return Data("{\"answers\":{\"changed\":{\"type\":\"noul\",\"noul\":\(changed ? 1 : 0)}}}".utf8)
             }
             #expect(state.count == 2); #expect((state.first as? String)?.contains("Verified change") == true)
-            return try decision("complete",finished:1)
+            return try decision("complete", finished: 1)
         }
-        let driver = VisualDesktop(io:.init(read:{
-            Sight(key:base.key,scale:1,time:ProcessInfo.processInfo.systemUptime,blocks:[],tiles:[],
-                  image:posts.withLock { $0.isEmpty } ? base.image : after,windows:base.windows)
-        },matches:{ _,_,_ in true },safe:{ _,_ in true },post:{ event,_ in
+        let driver = VisualDesktop(io: .init(read: {
+            Sight(key: base.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [],
+                  image: posts.withLock { $0.isEmpty } ? base.image : after, windows: base.windows)
+        }, matches: { _, _, _ in true }, safe: { _, _ in true }, post: { event, _ in
             if event.type == .leftMouseUp { posts.withLock { $0.append(event.location) } }
-        }, inventory:Self.inventory,current:{ _ in true }),model:model)
-        let loop = Loop(driver:driver,planner:Planner(model:model,inventory:Self.inventory),stability:.zero,continuous:true) { _ in }
+        }, inventory: Self.inventory, current: { _ in true }), model: model)
+        let loop = Loop(driver: driver, planner: Planner(model: model, inventory: Self.inventory), stability: .zero, continuous: true) { _ in }
         defer { loop.cancel() }
-        loop.ingest(.init(range:1..<2,words:[.init(start:1,end:2,text:"Select Index",final:true)]))
+        loop.ingest(.init(range: 1..<2, words: [.init(start: 1, end: 2, text: "Select Index", final: true)]))
         await loop.idle()
-        #expect(posts.withLock { $0 } == [CGPoint(x:60.5,y:90.5)])
+        #expect(posts.withLock { $0 } == [CGPoint(x: 60.5, y: 90.5)])
         #expect(calls.withLock { $0 } == (changed ? 3 : 2))
         #expect(loop.samples.count == (changed ? 1 : 0))
     }
@@ -235,7 +235,7 @@ struct JevTests {
             ]
             return Sight(key: base.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: labels,
                          tiles: [], image: base.image, windows: base.windows)
-        }, matches: { _,_,_ in false }, safe: { _,_ in false }, post: { _,_ in Issue.record("Unexpected input") },
+        }, matches: { _, _, _ in false }, safe: { _, _ in false }, post: { _, _ in Issue.record("Unexpected input") },
         inventory: Self.inventory, open: { destination in opened.withLock { $0.append(destination) }; return browser },
         application: { _ in browser }), model: model)
         let loop = Loop(driver: driver, planner: Planner(model: model, inventory: Self.inventory), stability: .zero,
@@ -286,16 +286,16 @@ struct JevTests {
             }
             return Sight(key: base.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: blocks,
                          tiles: [], image: base.image, windows: base.windows, generation: mode == "generation" ? n : 0)
-        }, matches: { _,_,_ in false }, safe: { _,_ in false }, post: { _,_ in Issue.record("Unexpected input") },
+        }, matches: { _, _, _ in false }, safe: { _, _ in false }, post: { _, _ in Issue.record("Unexpected input") },
         inventory: Self.inventory, open: { destination in opened.withLock { $0.append(destination) }; return browser },
         application: { _ in browser }), model: model)
         let loop = Loop(driver: driver, planner: Planner(model: model, inventory: Self.inventory), stability: .zero,
                         continuous: true) { _ in }
         defer { loop.cancel() }
         let text = mode == "click" ? "Select Index" : "Go to example.org"
-        TurnTrace.$sink.withValue({ event in events.withLock { $0.append(event) } }) {
+        TurnTrace.$sink.withValue({ event in events.withLock { $0.append(event) } }, operation: {
             loop.ingest(.init(range: 1..<2, words: [.init(start: 1, end: 2, text: text, final: true)]))
-        }
+        })
         await loop.idle()
         let shouldOpen = mode == "changing" || mode == "challenge" || mode == "redirect"
         #expect(opened.withLock { $0 } == (shouldOpen ? [url] : []))
@@ -333,18 +333,18 @@ struct JevTests {
         let opens = Mutex([URL]()), wheels = Mutex([Int64]()), calls = Mutex(0)
         let goal = "Open example.org and scroll down"
         let model = JevModel { data in
-            let request = try #require(JSONSerialization.jsonObject(with: data) as? [String:Any])
+            let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             let state = try #require(request["state"] as? [Any])
             let text = try #require(state.first as? String)
-            let payload = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String:Any])
+            let payload = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
             #expect(payload["userRequest"] as? String == goal)
             let steps = try #require(payload["verifiedThisTurn"] as? [String])
             let index = calls.withLock { n in n += 1; return n }
             #expect(steps.count == index - 1)
             if index == 1 { return try decision("visit") }
             if index == 2 {
-                let questions = try #require(request["questions"] as? [String:[String:Any]])
-                let ops = try #require(questions["action"]?["criteria"] as? [String:String])
+                let questions = try #require(request["questions"] as? [String: [String: Any]])
+                let ops = try #require(questions["action"]?["criteria"] as? [String: String])
                 #expect(ops["clarifySite"] == nil && ops["visit"] == nil && ops["down"] != nil)
                 #expect(payload["browserVisit"] != nil && payload["webPageVisible"] as? Bool == true)
                 return try decision("down")
@@ -353,18 +353,18 @@ struct JevTests {
         }
         let driver = VisualDesktop(io: .init(read: {
             let y = wheels.withLock { $0.isEmpty } ? 165 : 125
-            let blocks = [Block(text: "First", bounds: CGRect(x: 110,y: y,width: 90,height: 18)),
-                          Block(text: "Next", bounds: CGRect(x: 110,y: y+42,width: 90,height: 18))]
+            let blocks = [Block(text: "First", bounds: CGRect(x: 110, y: y, width: 90, height: 18)),
+                          Block(text: "Next", bounds: CGRect(x: 110, y: y+42, width: 90, height: 18))]
             return Sight(key: base.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: blocks,
                          tiles: [], image: base.image, windows: base.windows)
-        }, matches: { _,_,_ in true }, safe: { _,_ in true }, post: { event,_ in
+        }, matches: { _, _, _ in true }, safe: { _, _ in true }, post: { event, _ in
             if event.type == .scrollWheel { wheels.withLock { $0.append(event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)) } }
             else { #expect(event.type == .mouseMoved) }
         }, inventory: Self.inventory, open: { target in opens.withLock { $0.append(target) }; return browser },
         application: { _ in browser }, document: { _ in opens.withLock { $0.isEmpty ? nil : url } }), model: model)
-        let loop = Loop(driver: driver, planner: Planner(model: model,inventory:Self.inventory), stability:.zero,continuous:true) { _ in }
+        let loop = Loop(driver: driver, planner: Planner(model: model, inventory: Self.inventory), stability: .zero, continuous: true) { _ in }
         defer { loop.cancel() }
-        loop.ingest(.init(range:1..<2,words:[.init(start:1,end:2,text:goal,final:true)]))
+        loop.ingest(.init(range: 1..<2, words: [.init(start: 1, end: 2, text: goal, final: true)]))
         await loop.idle()
         #expect(opens.withLock { $0 } == [url])
         #expect(wheels.withLock { $0.count == 1 && $0[0] < 0 })
@@ -377,15 +377,15 @@ struct JevTests {
 
     @Test func cancellationDropsLateDecision() async throws {
         let page = try VisualDesktopTests().screen()
-        let signal = AsyncStream.makeStream(of:Bool.self)
-        let planner = Planner(model:JevModel { _ in
+        let signal = AsyncStream.makeStream(of: Bool.self)
+        let planner = Planner(model: JevModel { _ in
             signal.continuation.yield(true)
-            try? await Task.sleep(for:.seconds(2))
+            try? await Task.sleep(for: .seconds(2))
             return try decision("navigate")
-        },inventory:Self.inventory)
-        let task = Task { try await planner.next("Choose",screen:page) }
+        }, inventory: Self.inventory)
+        let task = Task { try await planner.next("Choose", screen: page) }
         for await _ in signal.stream { break }
         task.cancel()
-        await #expect(throws:CancellationError.self) { try await task.value }
+        await #expect(throws: CancellationError.self) { try await task.value }
     }
 }

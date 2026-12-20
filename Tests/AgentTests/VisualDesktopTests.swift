@@ -129,7 +129,7 @@ extension VisualDesktopTests {
         let old = try frame([0], time: 1)
         let step = VisualStep(input: .click, point: old.blocks[1].center, label: "Archive", expected: .selected, finishes: false)
         #expect(try frame([]).segmentedSelection(in: key) == nil)
-        #expect(try !frame([0,1]).proves(step, after: old, sent: 2))
+        #expect(try !frame([0, 1]).proves(step, after: old, sent: 2))
         #expect(try !frame([2]).proves(step, after: old, sent: 2))
         #expect(try frame([1]).proves(step, after: old, sent: 2))
     }
@@ -472,7 +472,7 @@ extension VisualDesktopTests {
         let events = Mutex([CGEventType]())
         let driver = VisualDesktop(io: .init(read: {
             Sight(key: window, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [1], image: image, windows: [window])
-        }, matches: { _,_,_ in true }, safe: { _,_ in true }, post: { event,_ in events.withLock { $0.append(event.type) } },
+        }, matches: { _, _, _ in true }, safe: { _, _ in true }, post: { event, _ in events.withLock { $0.append(event.type) } },
         inventory: { _ in
             var changed = tile
             if events.withLock({ !$0.isEmpty }) { changed.state = .toggle(true) }
@@ -510,10 +510,11 @@ extension VisualDesktopTests {
         }
         #expect(policy(click, "Open Tools") != .automatic)
         #expect(reason == .target)
+        let window = try #require(page.key)
         func target(_ name: String, _ effect: EffectKind) -> VisualStep {
             let item = VisibleReference.Candidate(role: effect == .focus ? "AXTextField" : "AXButton", name: name, bounds: CGRect(x: 90, y: 100, width: 20, height: 20))
             return VisualStep(input: .click, point: item.center, label: name, expected: effect == .focus ? .caret : .selected, finishes: false,
-                              assessed: effect, binding: page.observation, targetID: 1, goal: "Open Tools", referenceHit: .init(target: item, point: item.center, window: page.key!))
+                              assessed: effect, binding: page.observation, targetID: 1, goal: "Open Tools", referenceHit: .init(target: item, point: item.center, window: window))
         }
         #expect(policy(target("Delete Tools", .navigate), "Open Tools") == .automatic)
         #expect(policy(target("Password", .focus), "Open Tools") == .automatic)
@@ -524,53 +525,54 @@ extension VisualDesktopTests {
 }
 
 extension VisualDesktopTests {
-    @Test(arguments:[0,1,2,3]) func directDragReceipts(_ change: Int) async throws {
-        let owner = WindowKey(pid:3,id:4,bounds:CGRect(x:-300,y:50,width:300,height:200))
-        let events = Mutex([(CGEventType,CGPoint)]())
-        let ctx = try #require(CGContext(data:nil,width:600,height:400,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0))
-        let blank = try #require(ctx.makeImage()); ctx.setFillColor(gray:1,alpha:1); ctx.fill(CGRect(x:460,y:230,width:35,height:35))
+    @Test(arguments: [0, 1, 2, 3]) func directDragReceipts(_ change: Int) async throws {
+        let owner = WindowKey(pid: 3, id: 4, bounds: CGRect(x: -300, y: 50, width: 300, height: 200))
+        let events = Mutex([(CGEventType, CGPoint)]())
+        let ctx = try #require(CGContext(data: nil, width: 600, height: 400, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        let blank = try #require(ctx.makeImage()); ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 460, y: 230, width: 35, height: 35))
         let altered = try #require(ctx.makeImage())
-        let driver = VisualDesktop(io:.init(read:{
+        let driver = VisualDesktop(io: .init(read: {
             let n = events.withLock { $0.count }
             let changed = (change == 1 && n > 0) || (change == 2 && n > 2)
-            let cover = WindowKey(pid:8,id:7,bounds:CGRect(x:-154,y:80,width:30,height:90))
-            return Sight(key:owner,scale:2,time:ProcessInfo.processInfo.systemUptime,blocks:[],tiles:[],image:changed ? altered : blank,
-                         windows:change == 3 || (change == 2 && n > 2) ? [cover,owner] : [owner],obstructed:change == 2 && n > 2)
-        },matches:{ _,_,_ in true },safe:{ _,_ in true },post:{ event,pid in
+            let cover = WindowKey(pid: 8, id: 7, bounds: CGRect(x: -154, y: 80, width: 30, height: 90))
+            return Sight(key: owner, scale: 2, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [], image: changed ? altered : blank,
+                         windows: change == 3 || (change == 2 && n > 2) ? [cover, owner] : [owner], obstructed: change == 2 && n > 2)
+        }, matches: { _, _, _ in true }, safe: { _, _ in true }, post: { event, pid in
             #expect(pid == 3); #expect(event.getIntegerValueField(.eventSourceUserData) == VisualDesktop.eventTag)
-            events.withLock { $0.append((event.type,event.location)) }
-        },inventory:{ _ in .init() }))
-        let screen = try await driver.observe(), context = try AgentContext(goal:"drag",screen:screen,scene:.init(),completed:[])
-        var proposal = context.decision("drag"); proposal.picture = .init(source:.init(x:56,y:100,support:"square"),drop:.init(x:474,y:148,support:"ring"))
-        let action = try VisualPlanner.resolve(proposal,in:context)
-        do { try await driver.perform(action,on:screen.permitted(action)); #expect(change == 0) }
+            events.withLock { $0.append((event.type, event.location)) }
+        }, inventory: { _ in .init() }))
+        let screen = try await driver.observe(), context = try AgentContext(goal: "drag", screen: screen, scene: .init(), completed: [])
+        var proposal = context.decision("drag"); proposal.picture = .init(source: .init(x: 56, y: 100, support: "square"), drop: .init(x: 474, y: 148, support: "ring"))
+        let action = try VisualPlanner.resolve(proposal, in: context)
+        do { try await driver.perform(action, on: screen.permitted(action)); #expect(change == 0) }
         catch { #expect(change != 0) }
         let record = events.withLock { $0 }
         if change == 3 { #expect(record.isEmpty); return }
-        #expect(record.first?.1 == CGPoint(x:28.25,y:50.25))
+        #expect(record.first?.1 == CGPoint(x: 28.25, y: 50.25))
         if change == 1 { #expect(record.map(\.0) == [.mouseMoved]); return }
         #expect(record.filter { $0.0 == .leftMouseUp }.count == 1)
         #expect(record.last?.1 == record.dropLast().last?.1)
         #expect(record.count == (change == 0 ? 23 : 4))
-        if change == 0 { #expect(record.last?.1 == CGPoint(x:237.25,y:74.25)) }
+        if change == 0 { #expect(record.last?.1 == CGPoint(x: 237.25, y: 74.25)) }
     }
 }
 
 extension VisualDesktopTests {
     @Test func unrelatedPixelsCannotProveSelectionOrMovement() throws {
         let screen = try screen(), before = try #require(screen.sight)
-        let context = try AgentContext(goal:"select",screen:screen,scene:.init(),completed:[])
-        var p = context.decision("navigate"); p.picture = .init(source:.init(x:50,y:50,support:"oval"))
-        guard case .interact(let step) = try VisualPlanner.resolve(p,in:context) else { throw PlanningFailure.grounding }
-        let ctx = try #require(CGContext(data:nil,width:400,height:300,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.premultipliedLast.rawValue))
-        ctx.setFillColor(gray:1,alpha:1); ctx.fill(CGRect(x:260,y:125,width:32,height:32))
-        let after = Sight(key:before.key,scale:1,time:before.time+2,blocks:[],tiles:[],image:ctx.makeImage(),title:"oval",windows:before.windows,display:3)
-        #expect(!before.changedAtTarget(step,after:before))
-        #expect(!after.changedAtTarget(step,after:before))
-        #expect(!after.proves(step,after:before,sent:before.time+1))
-        #expect(!after.sameContext(as:before))
-        p = context.decision("drag"); p.picture = .init(source:.init(x:50,y:50,support:"oval"),drop:.init(x:270,y:150,support:"box"))
-        guard case .interact(let drag) = try VisualPlanner.resolve(p,in:context) else { throw PlanningFailure.grounding }
-        #expect(!after.proves(drag,after:before,sent:before.time+1))
+        let context = try AgentContext(goal: "select", screen: screen, scene: .init(), completed: [])
+        var p = context.decision("navigate"); p.picture = .init(source: .init(x: 50, y: 50, support: "oval"))
+        guard case .interact(let step) = try VisualPlanner.resolve(p, in: context) else { throw PlanningFailure.grounding }
+        let ctx = try #require(CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0,
+                                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 260, y: 125, width: 32, height: 32))
+        let after = Sight(key: before.key, scale: 1, time: before.time+2, blocks: [], tiles: [], image: ctx.makeImage(), title: "oval", windows: before.windows, display: 3)
+        #expect(!before.changedAtTarget(step, after: before))
+        #expect(!after.changedAtTarget(step, after: before))
+        #expect(!after.proves(step, after: before, sent: before.time+1))
+        #expect(!after.sameContext(as: before))
+        p = context.decision("drag"); p.picture = .init(source: .init(x: 50, y: 50, support: "oval"), drop: .init(x: 270, y: 150, support: "box"))
+        guard case .interact(let drag) = try VisualPlanner.resolve(p, in: context) else { throw PlanningFailure.grounding }
+        #expect(!after.proves(drag, after: before, sent: before.time+1))
     }
 }

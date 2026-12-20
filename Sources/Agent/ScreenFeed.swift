@@ -181,7 +181,9 @@ package final class ScreenFeed: Sendable {
             filter = SCContentFilter(display: screen, excludingApplications: [agent], exceptingWindows: [])
             filter.includeMenuBar = true
         } else {
-            guard let window = content.windows.first(where: { $0.windowID == key.id && $0.owningApplication?.processID == key.pid && $0.frame == key.bounds }) else { throw Issue("Window unavailable") }
+            guard let window = content.windows.first(where: {
+                $0.windowID == key.id && $0.owningApplication?.processID == key.pid && $0.frame == key.bounds
+            }) else { throw Issue("Window unavailable") }
             filter = SCContentFilter(desktopIndependentWindow: window)
         }
         return (filter, configuration(key, filter: filter))
@@ -283,7 +285,8 @@ package final class ScreenFeed: Sendable {
                         if prior?.key != key { prior = nil }
                         let start = ProcessInfo.processInfo.systemUptime
                         let windows = display == nil ? frame.windows : await frame.visibleWindows(on: key)
-                        guard var view = try? Perception.analyze(frame.image, key: key, time: frame.time, previous: prior, cursor: frame.cursor, windows: windows, display: display) else { continue }
+                        guard var view = try? Perception.analyze(frame.image, key: key, time: frame.time,
+                                                                 previous: prior, cursor: frame.cursor, windows: windows, display: display) else { continue }
                         if display != nil {
                             view.obstructed = await view.hasObstruction()
                             view.labelHits = await view.confirmedLabelHits(previous: prior)
@@ -350,6 +353,7 @@ extension ScreenFeed {
         let bands = Perception.bands(image)
         let top = Int((block.bounds.minY - sight.key.bounds.minY) * sight.scale) / 96
         let bottom = Int((block.bounds.maxY - sight.key.bounds.minY) * sight.scale - 1) / 96
-        return sight.fresh(sight.key, now: ProcessInfo.processInfo.systemUptime) && top >= 0 && bottom >= top && bottom < bands.count && bands.count == sight.tiles.count && bands[top...bottom] == sight.tiles[top...bottom]
+        return sight.fresh(sight.key, now: ProcessInfo.processInfo.systemUptime) && top >= 0 && bottom >= top &&
+            bottom < bands.count && bands.count == sight.tiles.count && bands[top...bottom] == sight.tiles[top...bottom]
     }
 }

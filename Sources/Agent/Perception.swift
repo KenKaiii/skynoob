@@ -265,14 +265,19 @@ enum Perception {
         context.draw(a, in: box)
         let bytes = Data(bytes: data, count: a.width * a.height * 4)
         context.draw(b, in: box)
-        if bytes.withUnsafeBytes({ memcmp($0.baseAddress!, data, bytes.count) == 0 }) { return true }
+        let identical = bytes.withUnsafeBytes { buffer in
+            guard let start = buffer.baseAddress else { return false }
+            return memcmp(start, data, buffer.count) == 0
+        }
+        if identical { return true }
         let current = data.assumingMemoryBound(to: UInt8.self)
         // Ignore the unused fourth byte and one-step color rounding, not displaced shapes.
         return stride(from: 0, to: bytes.count, by: 4).allSatisfy { i in
             (i...i+2).allSatisfy { abs(Int(bytes[$0]) - Int(current[$0])) <= 2 }
         }
     }
-    static func analyze(_ image: CGImage, key: WindowKey, time: Double, previous: Sight? = nil, cursor: CGPoint? = nil, windows: [WindowKey] = [], display: CGDirectDisplayID? = nil) throws -> Sight {
+    static func analyze(_ image: CGImage, key: WindowKey, time: Double, previous: Sight? = nil,
+                        cursor: CGPoint? = nil, windows: [WindowKey] = [], display: CGDirectDisplayID? = nil) throws -> Sight {
         let scale = CGFloat(image.width) / key.bounds.width
         guard abs(CGFloat(image.height) - key.bounds.height * scale) < 3 else { throw Issue("Window size changed.") }
         let hashes = bands(image)
@@ -448,7 +453,7 @@ extension Perception {
             previous = centers
             for caption in sorted {
                 let recovered = !captions.contains(caption)
-                guard (caption.confidence >= 0.8 || recovered), abs(caption.center.y - y) <= 7,
+                guard caption.confidence >= 0.8 || recovered, abs(caption.center.y - y) <= 7,
                       let box = headingAndCaption(caption, view: view), window.exposed(box, in: view.windows),
                       !candidates.contains(where: { $0.bounds.intersects(box) }) else { return nil }
                 let labels = view.blocks.filter { $0.bounds.intersects(box) && $0 != caption }
@@ -505,7 +510,7 @@ extension Perception {
             let base = y*width, background = Int(pixels[base])
             guard abs(Int(pixels[base+width-1]) - background) < 16 else { return nil }
             for x in 1..<(width-1) where abs(Int(pixels[base+x]) - background) >= 40 {
-                left = min(left,x); right = max(right,x); top = min(top,y); bottom = max(bottom,y); count += 1
+                left = min(left, x); right = max(right, x); top = min(top, y); bottom = max(bottom, y); count += 1
             }
         }
         guard right-left >= 18, abs(left+right-width) <= 18, bottom-top >= 7, bottom < height-3,

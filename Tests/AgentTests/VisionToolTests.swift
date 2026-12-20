@@ -1,0 +1,64 @@
+import AppKit
+import Testing
+@testable import Agent
+
+@Suite struct VisionToolTests {
+    let screens = ScreenLayout(monitors: [
+        .init(id: 1, bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080), scale: 1),
+        .init(id: 2, bounds: CGRect(x: -1400, y: -200, width: 1400, height: 900), scale: 2)
+    ])
+    @Test func wordProbeKeepsOnlyRequestedPicturesAndNeverReusesAPath() throws {
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let context = try #require(CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8, bytesPerRow: 0,
+                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        let image = try #require(context.makeImage())
+        #expect(try Eyes.keepProbe(image, in: nil) == nil)
+        let first = try #require(try Eyes.keepProbe(image, in: folder.path))
+        let second = try #require(try Eyes.keepProbe(image, in: folder.path))
+        #expect(first != second && first.deletingLastPathComponent().path == folder.path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: first.path)
+        #expect(attributes[.posixPermissions] as? Int == 0o600)
+        #expect(try Data(contentsOf: first).starts(with: [137, 80, 78, 71]))
+    }
+    @Test func croppedCoordinates() throws {
+        var shot = Shot(jpeg: Data(), width: 800, height: 400, bounds: CGRect(x: -700, y: -100, width: 400, height: 200))
+        shot.layout = screens; shot.displayID = 2
+        #expect(screens.covering(shot.bounds)?.id == 2)
+        let normalized = Briefing.frame(shot, .thousand)
+        #expect(normalized.displayID == 2 && normalized.layout == screens)
+        #expect(normalized.point(500, 500).x == -499.8)
+        #expect(shot.point(400, 200).y == 0.25)
+        let zoom = ToolCall("zoom", ["region": [[0, 0], [500, 500]]], shot: normalized)
+        #expect(try zoom.region() == CGRect(x: -700, y: -100, width: 201, height: 101))
+        #expect(Reply.line("label a 500,500 Here", shot: normalized)?.move.focus == normalized.point(500, 500))
+    }
+    @Test func badFramesNeverCountAndFirstChangeCounts() {
+        var changed = VisualWait(condition: .change, before: [0, 0])
+        let observation0 = !changed.matches(pixels: nil, text: nil, now: 0)
+        #expect(observation0)
+        let observation1 = changed.matches(pixels: [255, 255], text: nil, now: 0.1)
+        #expect(observation1)
+        var settle = VisualWait(condition: .settle)
+        let observation2 = !settle.matches(pixels: [2], text: nil, now: 0)
+        #expect(observation2)
+        let observation3 = !settle.matches(pixels: nil, text: nil, now: 1)
+        #expect(observation3)
+        let observation4 = !settle.matches(pixels: [2], text: nil, now: 2)
+        #expect(observation4)
+        let observation5 = settle.matches(pixels: [2], text: nil, now: 2.4)
+        #expect(observation5)
+        var hide = VisualWait(condition: .hide, query: "working")
+        let observation6 = !hide.matches(pixels: nil, text: "", now: 0)
+        #expect(observation6)
+        let observation7 = hide.matches(pixels: nil, text: "Ready", now: 0)
+        #expect(observation7)
+    }
+    @Test func timeoutWithoutFrames() async throws {
+        var source = Shot(jpeg: Data(), width: 100, height: 100, bounds: CGRect(x: -999999, y: 0, width: 100, height: 100))
+        source.layout = .current()
+        let call = ToolCall.parse(#"watch {"region":[[0,0],[99,99]],"until":"settle","ms":100}"#, shot: source)
+        await #expect(throws: Agent.Issue.self) { try await Eyes(live: false).watch(call, source: source) }
+    }
+}

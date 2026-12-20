@@ -68,15 +68,15 @@ extension WholeTurnTests {
             let selected = clicks.withLock { $0.last }
             let title = buttons.first { $0.center == selected }?.name ?? "Start"
             return Sight(key: view.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [1], image: view.image, title: title, windows: view.windows)
-        }, matches: { _,_,_ in true }, safe: { _,_ in true }, post: { event, _ in
+        }, matches: { _, _, _ in true }, safe: { _, _ in true }, post: { event, _ in
             if event.type == .leftMouseUp { clicks.withLock { $0.append(event.location) } }
         }, inventory: inventory, current: { _ in true }), model: probe)
         let planner = Planner(model: probe, inventory: inventory)
         let loop = Loop(driver: driver, planner: planner, stability: .zero, continuous: true) { _ in }
         defer { loop.cancel() }
-        TurnTrace.$sink.withValue({ event in entries.withLock { $0.append(event) } }) {
+        TurnTrace.$sink.withValue({ event in entries.withLock { $0.append(event) } }, operation: {
             loop.ingest(.init(range: 1..<2, words: [.init(start: 1, end: 2, text: "Click North", final: true)]))
-        }
+        })
         await loop.idle()
         let events = entries.withLock { $0 }
         #expect(events.prefix(3).map(\.stage) == [.observe, .model, .result])
@@ -163,7 +163,7 @@ extension WholeTurnTests {
 }
 
 extension WholeTurnTests {
-    @Test(arguments: [true,false]) func directDecisionNeverSnaps(_ listed: Bool) async throws {
+    @Test(arguments: [true, false]) func directDecisionNeverSnaps(_ listed: Bool) async throws {
         var screen = try VisualDesktopTests().screen(); screen.applications = []
         let model = ModelProbe { context in
             #expect(context.operations().contains { $0.code == "navigate @pixel" })
@@ -171,42 +171,42 @@ extension WholeTurnTests {
             #expect(payload.contains("width=400 height=300"))
             if !listed { #expect(context.entries.isEmpty) }
             var p = context.decision("navigate")
-            p.picture = .init(source: .init(x:23,y:75,support:"left inset"))
+            p.picture = .init(source: .init(x: 23, y: 75, support: "left inset"))
             return p
         }
-        let planner = Planner(model:model, inventory: { _ in ControlScene(items: listed ? [
-            .init(role:"AXButton",name:"Box",bounds:CGRect(x:10,y:60,width:200,height:80))] : []) })
-        guard case .interact(let step) = try await planner.next("select left inset", screen:screen).first else {
+        let planner = Planner(model: model, inventory: { _ in ControlScene(items: listed ? [
+            .init(role: "AXButton", name: "Box", bounds: CGRect(x: 10, y: 60, width: 200, height: 80))] : []) })
+        guard case .interact(let step) = try await planner.next("select left inset", screen: screen).first else {
             Issue.record("No direct action"); return
         }
-        #expect(step.point == CGPoint(x:23.5,y:75.5))
+        #expect(step.point == CGPoint(x: 23.5, y: 75.5))
         #expect(step.direct?.frame.observation == screen.observation)
     }
 }
 
 extension WholeTurnTests {
-    @MainActor @Test(arguments:[true,false]) func directEffectRequiresSeparateFreshCompletion(_ accepted: Bool) async throws {
+    @MainActor @Test(arguments: [true, false]) func directEffectRequiresSeparateFreshCompletion(_ accepted: Bool) async throws {
         let view = try #require(VisualDesktopTests().screen().sight)
-        let ctx = try #require(CGContext(data:nil,width:400,height:300,bitsPerComponent:8,bytesPerRow:0,space:CGColorSpaceCreateDeviceGray(),bitmapInfo:0))
-        ctx.setFillColor(gray:1,alpha:1); ctx.fill(CGRect(x:36,y:190,width:24,height:20))
+        let ctx = try #require(CGContext(data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0))
+        ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(CGRect(x: 36, y: 190, width: 24, height: 20))
         let selected = try #require(ctx.makeImage())
         let receipts = Mutex([CGPoint]()), observations = Mutex([UUID]())
-        let probe = ModelProbe(comparison:accepted ? .achieved("Left selected") : .uncertain) { c in
+        let probe = ModelProbe(comparison: accepted ? .achieved("Left selected") : .uncertain) { c in
             observations.withLock { $0.append(c.observation) }
             if !c.completed.isEmpty { return c.decision("complete") }
-            var p = c.decision("navigate"); p.picture = .init(source:.init(x:44,y:98,support:"left tile")); return p
+            var p = c.decision("navigate"); p.picture = .init(source: .init(x: 44, y: 98, support: "left tile")); return p
         }
-        let driver = VisualDesktop(io:.init(read:{
-            Sight(key:view.key,scale:1,time:ProcessInfo.processInfo.systemUptime,blocks:[],tiles:[],
-                  image:receipts.withLock { $0.isEmpty } ? view.image : selected,windows:view.windows)
-        },matches:{ _,_,_ in true },safe:{ _,_ in true },post:{ event,_ in
+        let driver = VisualDesktop(io: .init(read: {
+            Sight(key: view.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [],
+                  image: receipts.withLock { $0.isEmpty } ? view.image : selected, windows: view.windows)
+        }, matches: { _, _, _ in true }, safe: { _, _ in true }, post: { event, _ in
             if event.type == .leftMouseUp { receipts.withLock { $0.append(event.location) } }
-        },inventory:{ _ in .init() }),model:probe)
-        let loop = Loop(driver:driver,planner:Planner(model:probe,inventory:{ _ in .init() }),stability:.zero,continuous:true) { _ in }
+        }, inventory: { _ in .init() }), model: probe)
+        let loop = Loop(driver: driver, planner: Planner(model: probe, inventory: { _ in .init() }), stability: .zero, continuous: true) { _ in }
         defer { loop.cancel() }
-        loop.ingest(.init(range:1..<2,words:[.init(start:1,end:2,text:"Select the left tile",final:true)]))
+        loop.ingest(.init(range: 1..<2, words: [.init(start: 1, end: 2, text: "Select the left tile", final: true)]))
         await loop.idle()
-        #expect(receipts.withLock { $0 } == [CGPoint(x:44.5,y:98.5)])
+        #expect(receipts.withLock { $0 } == [CGPoint(x: 44.5, y: 98.5)])
         #expect(observations.withLock { Set($0).count } == (accepted ? 2 : 1))
         #expect(loop.samples.count == (accepted ? 1 : 0))
     }

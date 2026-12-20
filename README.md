@@ -13,12 +13,178 @@ open Skynoob.app
 
 The default signing identity is `Apple Development`. Override `SIGN_IDENTITY` for another local identity. Keep the bundle ID, path and identity stable across builds so the permission grants and the saved key keep working. Quit the old instance before rebuilding.
 
-- **Use.** Click the mic to listen, drag to move it, right-click for options. **Type a request…** does the same without the microphone. Work starts on the first clear words; more speech while it is working adds to the same request. Escape, or "stop" or "cancel" said on its own, halts at once; "wait" pauses. Clicking or typing in the app the agent is working in takes over and it lets go; using the Mac elsewhere never interrupts it. Before something that cannot be undone and reaches other people, spends money or destroys data, the model asks one yes-or-no question and waits; that is the model's call, not a keyword list. You can talk over a spoken reply: your words stop it and become the next request. The microphone runs through the system's voice processing, so whatever the Mac itself is playing (music, a video, the agent's own voice) is cancelled out of what it hears. Voices that do not come from the Mac, such as a TV or other people, are still heard; right-click → **Microphone mode…** opens the system picker where Voice Isolation reduces them.
-- **Models.** Default: GPT-6.1 Terra through the ChatGPT sign-in that GG Coder keeps in `~/.gg/auth.json` (read only; GG Coder's own code renews it). Optional: Jev 1.16 through OpenRouter races GPT on every look and wins when a click or scroll is enough; it is faster and has clicked the wrong neighbouring button in every check so far. The OpenRouter key is kept in the login Keychain. While you talk up to four questions overlap, roughly two a second, so a spoken request uses several times more model calls than a typed one.
-- **What leaves the Mac.** Each step sends the request, the step history and a screenshot of the active display to the chosen model service. Audio stays local. Nothing on screen is filtered or withheld, and nothing asks before sending, deleting, paying or signing in.
-- **Input.** The agent has its own cursor (the teal arrow). Clicks, drags, scrolls and keys are posted straight to the app under the point with `CGEvent.postToPid`, window-addressed through the private `CGEventSetWindowLocation` symbol and two undocumented event fields; menus, the Dock and other system chrome get an accessibility press. The hardware cursor is never moved and no window is brought forward. If a point cannot be reached this way the step fails and the model is told; there is no fallback to the real cursor. System-wide shortcuts (Spotlight, the app switcher) do not go through this path. The private symbol can break in a macOS update.
-- **Permissions.** Screen Recording (right-click the mic → **Enable Screen Recording…**), Device Control (Accessibility) to send input and catch Escape, and Microphone when first listening. `--diagnostics` prints grant states without requesting anything.
-- **Checks without a microphone.** `open -W -n Skynoob.app --stdout out.log --args --say "open Notes"` runs one typed request through the real path and quits. `--do '{"actions":[{"do":"click","x":400,"y":300}]}'` replays fixed actions (screen points) with no model. `--speak "…"` feeds the words one by one at talking speed and then marks them final, to check acting while talking without a microphone. `--stats` prints median, 90th percentile and worst timings of recorded runs, live speech apart from simulated and typed; only numbers are stored, in `~/Library/Application Support/Skynoob/runs.jsonl`. `--hear` prints only what the recogniser hears (no model, no actions); add `--raw-mic` to compare against the microphone without voice processing.
+- **Use.** Hover over Nimbus to reveal the glass field without taking focus. Click to type, or click the mic to listen. The bars respond to your voice. Click the orb to switch back to typing, or the square to stop. Drag to move it. Click **⋯** beside the mic, or right-click or Control-click Nimbus for options. Errors appear in separate pills. To mute the chimes, choose **Settings → Sound effects**. **Type a request** opens the same inline field. Press Return to send, or click the mic to switch to voice. Work starts on the first clear words; more speech while it is working adds to the same request. Escape, or "stop" or "cancel" said on its own, halts at once; "wait" pauses. Clicking or typing in the app the agent is working in takes over and it lets go; using the Mac elsewhere never interrupts it. Before something that cannot be undone and reaches other people, spends money or destroys data, the model asks one yes-or-no question and waits; that is the model's call, not a keyword list. The microphone uses system voice processing to cancel the Mac’s own audio. If echo cancellation can’t start, the mic stays off and a notice explains why. Voices that do not come from the Mac, such as a TV or other people, are still heard; right-click → **Microphone mode…** opens the system picker where Voice Isolation reduces them.
+- **Dictation.** Right-click Nimbus → **Settings → Dictation…**. Automatic matches the Mac’s region when an accent for its language is installed for both speech engines. Pick another installed accent if it suits your voice better. Edit the local vocabulary (one short phrase per line, up to 100); clear it to turn hints off. Saving a change restarts listening. Skynoob reserves the installed accent for both speech engines before listening, without downloading speech assets. Apple Dictation can revise words until the parallel stop recogniser marks the end of a phrase. Only the timing and lone interruptions come from that recogniser; planning still starts on the first partial words. `--tune accurate=0` compares the original system locale, frequent finals and no hints.
+- **On-screen replies.** Answers and confirmation questions appear in glass next to what they refer to. Replies and labels render Markdown locally, including emphasis, lists, headings, quotes and code. Links display their text without opening anything. Without a position, Skynoob uses the last target or your pointer when the reply starts. Hover and click the upper-left **×** to dismiss. Closing a question cancels the pending request. Right-click the mic to page through long replies. A new request replaces the reply. Answer a confirmation by speaking or with **Type a request…**.
+- **Drawings.** Ask “Circle the button and show me what it does” or “Highlight the total.” The model can draw freehand, lines, arrows, circles, boxes, polygons and highlights with seven pens, and write labels next to what it means. Marks follow their window, stay out of screenshots sent to the model and let clicks pass through. They have no countdown: they hide with their window and are removed when it closes. Hover a mark and click its upper-left **×**, ask to erase it, or right-click the mic to erase one, the front window’s drawings or all of them. Stopping clears the overlay.
+- **Models.** Default: GPT-6.1 Terra through the ChatGPT sign-in that GG Coder keeps in `~/.gg/auth.json` (read only; GG Coder's own code renews it). Optional: Jev 1.16 through OpenRouter races GPT on every look and wins when a click or scroll is enough; it is faster and has clicked the wrong neighbouring button in every check so far. Right-click Nimbus → **Model → Clef Flash** (`--brain clef-flash`) to try a different picker with the same GPT handoff. Clef Flash sees the screenshot and chooses among controls located by the Mac for that picture, rather than predicting a box. Uncertain or missing targets go to GPT when signed in. **Last request** shows which model supplied the steps. Use `--probe point --with clef-flash --mask` to test the picker without GPT or actual clicks. The OpenRouter key is kept in the login Keychain and is reused only at `https://openrouter.ai/api/v1`. Added services have one key per endpoint, including scheme, port and base path. If you used a build with host-only keys, re-enter the key once with **Add a model…**. Old keys are left untouched because their endpoint cannot be verified. While you talk up to four questions overlap, roughly two a second, so a spoken request uses several times more model calls than a typed one.
+- **Sessions.** Right-click → **Sessions** to start a new conversation, return to a saved one, resume the last interrupted task or work in a temporary session. Switching models keeps the selected conversation, including the last answer. Switching mid-task pauses it. Resume takes a fresh picture; it does not replay stored commands or treat previous confirmations as permission. Quitting, a crash or switching models never resumes work on its own. Temporary sessions are separate from saved ones and vanish on switching out, starting a new one or quitting.
+- **Memory.** A model can `note` a finding for a task, `remember KEY VALUE` for preferences you ask it to share across sessions (`-` unsets a key), and `recall WORDS` or `recall #ID [offset]` to search and page through the selected session. An unset preference can still appear in an earlier conversation. Each picker receives the same context; writing notes, answering and requesting history require its GPT writer. The model you switch to does not need the previous provider's conversation ID.
+- **Context.** Automatic per endpoint and model. The warm-up reads the selected model’s advertised window and input limits, not the largest window in the catalog. Each look budgets for the actual picture size, instructions, controls, request and reply. Reported input (including cached tokens) and output recalibrate the estimate. Each picker and its writer have separate budgets. The target is at most 90% of the window. When metadata is missing, Skynoob starts with a 16,384-token estimate, learns from usage and backs off on a context rejection. A retry before any command takes a fresh picture. A request that cannot fit by itself can still fail. Earlier work is compacted to task outlines, notes and receipts without changing the local archive. `--probe context` checks the selected model’s catalog without capturing the screen or sending a prompt.
+- **Storage.** Saved requests, replies, notes, text from `read`, places and action receipts may contain sensitive content. They are encrypted on this Mac in `~/Library/Application Support/Skynoob/Memory/sessions.sqlite` with a login Keychain key. No screenshots, audio, provider tokens or separate confirmation answers go into this archive. Saved sessions have no automatic expiry. `previous.sqlite` is a local snapshot updated on a finished request at most once a day, not protection against disk or Keychain loss. If the archive cannot open, Skynoob reports it and uses a temporary session. Scripted checks are temporary by default; `--say` can opt in with `--saved-session`. `--temporary` keeps a run separate.
+- **What leaves the Mac.** Each look sends the current request, a fresh screenshot, selected session context (including retrieved text) and shared preferences to the chosen model service, including both services when racing Jev or Clef Flash against GPT. Switching providers shares that context with the new provider. Temporary mode prevents conversation storage on this Mac, not processing by the selected model. Audio stays local.
+- **Input.** The agent has its own cursor (a Nimbus aqua-to-violet arrow with a light rim: it glides between targets, dips and leaves a ring on a click, and smears while dragging). With a streaming reply, the arrow can start moving as soon as both coordinates are complete. Pointer input waits for the whole command. After speech settles, literal text can start arriving before the model finishes its line. Straight drags ease in and out over the distance at a nominal 5,200 points per second; `--tune cursor=0` restores fixed 20-step drags and disables previews. Clicks, drags, scrolls and keys are posted straight to the app under the point with `CGEvent.postToPid`, window-addressed through the private `CGEventSetWindowLocation` symbol and two undocumented event fields; menus, the Dock and other system chrome get an accessibility press. The hardware cursor is never moved and no window is brought forward. If a point cannot be reached this way the step fails and the model is told; there is no fallback to the real cursor. System-wide shortcuts (Spotlight, the app switcher) do not go through this path. The private symbol can break in a macOS update.
+- **Permissions.** Screen Recording (right-click the mic → **Settings → Enable Screen Recording…**), Device Control (Accessibility) to send input and catch Escape, and Microphone when first listening. `--diagnostics` prints grant states without requesting anything.
+- **Checks without a microphone.** `open -W -n Skynoob.app --stdout out.log --args --say "open Notes"` runs one typed request through the real path and quits. `--do '{"actions":[{"do":"click","x":400,"y":300}]}'` replays fixed actions (screen points) with no model. `--speak "…"` feeds the words one by one at talking speed and then marks them final, to check acting while talking without a microphone. `--stats` prints median, 90th percentile and worst timings of recorded runs, live speech apart from simulated and typed; stops, takeovers and interruptions count separately and do not enter finish times. Older runs omit interruptions. The log at `~/Library/Application Support/Skynoob/runs.jsonl` contains metrics and labels, not request text or screenshots. `--probe words` reads the front pane without saving its image. Add `--keep FOLDER` to write a private PNG to an existing folder. `--hear` shows words shared by consecutive partial results and every final result (no model, no actions). This only steadies the display. Add `--words` for every raw revision with timings or `--raw-mic` to compare against the microphone without voice processing.
+
+### Desktop tools
+
+Right-click Nimbus → **Tools**. Tool commands need a writer. Jev and Clef Flash can hand off via `think`; without a signed-in writer they report that one is needed. Small contexts get shortened descriptions and paged results. A model look sends one fresh screenshot, never a live audio or video feed.
+
+- **Input:** ask to hold or release a key or button, modifier-click or scroll, long-press, or drag through a series of points. Holds stay on one window, appear on the next look and expire after 30 seconds. Stop, takeover in the target app, errors, switching screens, confirmation and completion release input. Background apps can ignore shortcuts. No hardware cursor fallback.
+- **Vision:** switch displays for this request, zoom into a region or return to full view. Coordinates refer to the current picture. Layout changes invalidate queued positions. Inspect the selection or focused control through Accessibility without copying. Watch a region locally for change, stillness or text appearing/disappearing for up to 30 seconds. Missing frames and unreadable text do not count as evidence.
+- **Session files:** view, create, edit, trash or restore text. The model can also page, append, replace one exact match and rename. These are virtual names, never Mac paths. Edits check revisions. Limits: 512 files, 512 KiB each, 4 MiB total including Trash. Temporary files stay in RAM. Saved files use session encryption and the same local snapshot; edits can trigger the daily snapshot.
+- **Skills:** say “Save that workflow as a skill” or choose **Skills → Save last workflow** after a task. The writer uses session history to draft reusable instructions and checks rather than replaying the task. It can import a trusted `SKILL.md` or folder by full path, too. Agent-created and agent-imported skills are immediately available; turn them off in Skills. To import manually, drop or paste a path in **Import skills** and switch on the workflows you want. Use separate `name:` and `description:` lines between `---` delimiters, then Markdown instructions (256 KiB maximum). Generated skills are private local Markdown files under `~/Library/Application Support/Skynoob/Skills`, not encrypted session files. Do not include secrets. Descriptions can reach the model; instructions load on request. Bundled scripts are not executed.
+- **MCP servers:** ask Skynoob to add a named MCP server with its HTTPS URL (HTTP only on loopback), or an installed executable’s absolute path and literal arguments. No shell expansion or installation. New entries start off. Review the address or command and switch on in **Tools → MCP servers**. For manual setup use **Add server → Web** or **Local** (one argument per line). Local programs run as your Mac account. Never put secrets in requests, arguments or addresses. Use **Set token** for HTTP bearer tokens; each gets its own Keychain entry. **Test connection** launches or contacts the server to list tools without enabling it. Switch off to disconnect. Supports stdio, Streamable HTTP (JSON/SSE), per-request discovery metadata and legacy initialization. No automatic call retries; check for partial effects after timeouts. Wire responses are capped at 1 MiB, text results at 256 KiB. Use `tool result {"offset":N}` to page without repeating a call.
+- **Temporary sessions** can use your saved setup. New skills, server registrations and switch changes stay in memory and are discarded on session change or quit. Token editing is only available outside temporary mode.
+- **Sharing:** servers receive explicit arguments and protocol metadata, not automatic attachments of screenshots, prompts or history. Arguments can include data the model has read. File text, skill content, inspected selections and server results can reach selected models, including both sides of a picker race. Tool receipts omit payloads, but answers, requests and notes can still contain sensitive text. Results are data, not approval. The model still asks before irreversible effects that reach others, spend money or destroy data.
+
+### Code quality
+
+Run `make check` on the Mac before pushing. It runs `make lint` (SwiftLint 0.65.0 and ShellCheck), the Swift tests, a release build and `make trials`. Compiler warnings and lint findings fail the check. Linux CI runs both linters; only the Mac has the required SDK.
+
+Use `swiftlint lint --fix` for automatic style fixes, review the diff, then rerun `make check`. The Swift checks cover the package manifest, app, agent, tests and standalone trials. The trial checks type-check the separate Swift entry points and syntax-check the Node helper without launching any trials.
+
+### Real model latency on generated screens — December 20, 2026
+
+**No model setting changed by default.** Real streamed GPT-6.1 Terra replies through ChatGPT sign-in, alone or racing real OpenRouter Decisions. These are API timings, **not** screen capture, desktop action delivery, or speech. No live microphone, real window, personal app discovery, saved session, tool execution or input events. The scripted loop comparison below is separate.
+
+20 matched pairs per path in two successive time blocks. Each block used three clicks, three clicks with long step history, three focused-field edits and one reveal-then-click task. The order of tasks was shuffled and each setting went first five times per block. Each pair shared the same synthetic memory, generated 1176 × 736 JPEGs, controls and text. `ContextPlan.fit` and the streaming brains ran normally, including GPT-alone hedging. A fresh image replaced the previous one on a new look. An in-memory board checked every move, typed fragment, final state and `done`; drafts never counted. Times start before fitting the first turn and end at the first non-draft command or valid completion, not at headers. Only correct pairs enter timings. Nearest-rank median/p90 in ms; Δ is the median **within-pair** change (negative is faster), not the difference of medians.
+
+| Path and switch tested against default | First command | Paired Δ | Goal | Paired Δ | Correct pairs | Task errors | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Jev + GPT · `requestfirst=1` | 592/1416 → 585/2314 | +115 | 966/1444 → 625/2336 | +36 | 20/20 | 0 | Off: slower paired times and tails |
+| Clef Flash + GPT · `latency=1` | 568/1488 → 427/1636 | −141 | 591/1802 → 483/2179 | −141 | 20/20 | 0 | Off: goal p90 rose 377 ms |
+| GPT · `developer=1` | 1557/1921 → 1583/2229 | −34 | 1646/2480 → 1697/3374 | +8 | 20/20 | 0 | Off: extra calls, worse tails |
+
+Clef's latency sort improved paired first-command medians in both blocks (−143, −141 ms), but not enough to accept the slower tail. Its sort sets no provider allowlist, privacy override or fallback restriction. Jev's request-first JSON order kept every field (+115, +35 ms); this was not a reliable shortcut through long histories. Moving exactly the same GPT instructions into a first developer message was accepted (−76, −12 ms), but the ordinary payload already saw cache reads. Both formats reported zero cache-write tokens. These are small samples; a slow writer can dominate the tail even if the picker is faster.
+
+| Measured tasks only · before → after | GPT calls (canceled) | GPT reported in / cached / out | Decisions calls | Decisions in / out | Decisions USD |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Jev + GPT | 25 (17) → 24 (16) | 31385 / 18432 / 79 → 31385 / 20992 / 79 | 25 → 24 | 102197 / 3377 → 96314 / 3238 | 0.002146137 → 0.002022594 |
+| Clef Flash + GPT | 22 (14) → 22 (14) | 29074 / 17408 / 79 → 29074 / 20992 / 79 | 22 → 22 | 62902 / 0 → 62902 / 0 | 0.002390276 → 0.002390276 |
+| GPT | 23 (1) → 26 (3) | 94154 / 48640 / 248 → 100160 / 56576 / 252 | — | — | — |
+
+All 120 measured tasks were correct: no wrong, duplicate, incomplete, canceled or failed tasks. Of 142 GPT sends, 65 were canceled losers (61 behind successful picks, four in GPT-only races); only 77 reported usage. Canceled usage is **unknown**, not zero. All 93 Decisions calls reported charges. No late pick arrived after a ready writer, so the disagreement rate is **unobserved**, not 0%. All 32 writer handoffs had 0 ms blocking. Median preparation was 1 ms for GPT and 0 ms for either picker. All 235 measured sends reused connections; median upload was 10 ms for GPT and 16 ms for both pickers. Median decision was 532 ms for Jev and 442 ms for Clef; median first GPT command among reporting streams was 1551 ms. No socket trial, speculative release or extra production request.
+
+**Whole investigation:** 12 baseline tasks, five isolated compatibility probes (including request-first Clef), six excluded warmups and 120 measured tasks. 173 plan requests including four catalog checks and 169 inference sends (75 canceled); 94 GPT reports totaling 384060 in / 195840 cached / 990 out. 111 Decisions calls, 386894 in / 7838 out, $0.010724193 reported against $0.737642 reserved. No paid OpenAI key or priority tier. A first catalog check stopped before inference; the signed-in catalog was then checked with the app's client header and exact model lookup.
+
+**Reproduce:** The standalone program defaults to offline checks. Only `--live` sends generated fixtures, consumes plan usage and can spend credits. The three phases share an append-only, locked `.build/model-latency.calls` ledger (180 plan requests, 120 Decisions, $1 total). It reserves twice the full context at the most expensive listed route before each picker send; charges are checked and unused reservations are not reclaimed. A missing charge blocks further runs. Keep the ledger across phases; cleaning `.build` loses the budget history. The commands below describe a new authorized investigation, not a request to repeat this one.
+
+```sh
+mkdir -p .build
+swiftc -swift-version 6 -warnings-as-errors -package-name skynoob -O -j 6 Sources/Agent/*.swift Tests/ModelLatencyTrial.swift -o .build/model-latency
+.build/model-latency
+# Live only with a separate allowance. Run once each; stop on any failure.
+set -e -o pipefail -C
+for phase in baseline probe pairs; do
+  .build/model-latency --live "$phase" | tee ".build/model-latency-$phase.jsonl"
+done
+cat .build/model-latency-{baseline,probe,pairs}.jsonl | node Tests/ModelLatencyReport.mjs
+```
+
+`--stats` groups the new optional per-look attempt records by route and input source. Connect/upload are durations. Headers, first nonempty text, first executable step, decision, terminal event and cancellation are offsets from send; preparation precedes send. A deferred pick records the writer's actual wait, while a late winning pick records only the writer's lead and whether the exact first moves differed. No losing move is executed or stored. Missing fields stay unknown, including late transport callbacks and unreported costs. Historical records without attempts remain readable.
+
+### Request latency
+
+**Local release comparison, December 20, 2026.** Two independent changes are on by default. `wake=0` restores polling alone. Normally an eligible command or the end of its stream wakes the loop instead of waiting for the next 4 or 8 ms check. The usual checks still run, including on a wake. `deadline=0` stops credit at parsing instead of dispatch. A credited first wait now includes time queued behind the picker and in the loop. `credit=0`, waits after actions and `--do` keep their full waits. A valid late pick still wins; no extra questions, earlier speech commitment, changes to context or skipped looks.
+
+**Controlled streams, not live inference.** Milliseconds, nearest-rank median/p90 before → after. Δ is the median of per-pair changes, not the difference of the two medians. First effect is the recording target's first successful input or tool receipt (not a wait, failure or preview); completion is the agent's final status, scored only with the exact expected moves, result, captures and target state. This measures delivery to the test target, not physical repaint or a spoken answer. No process startup or teardown. The recovery scenario intentionally fails one action on both sides; errors below are unexpected outcomes.
+
+| Change and workload | First effect | Δ | Completion | Δ | Pairs | Errors | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Both, typed · Jev + GPT | 36/84 → 30/60 | −6 | 75/120 → 61/106 | −13 | 140 | 0 | Keep |
+| Both, typed · Clef Flash + GPT | 36/85 → 30/60 | −6 | 75/120 → 61/104 | −14 | 140 | 0 | Keep |
+| Both, typed · GPT alone | 19/64 → 17/60 | −6 | 65/82 → 51/64 | −10 | 140 | 0 | Keep |
+| Both, simulated speech correction · Jev + GPT | 35/37 → 26/31 | −5 | 35/37 → 26/31 | −5 | 20 | 0 | Keep |
+| Both, simulated speech correction · Clef Flash + GPT | 36/37 → 27/31 | −5 | 36/37 → 27/31 | −5 | 20 | 0 | Keep |
+| Both, simulated speech correction · GPT | 28/36 → 23/27 | −7 | 28/36 → 23/27 | −7 | 20 | 0 | Keep |
+| Wake, six typed workloads without a leading wait · Jev + GPT | 28/46 → 22/38 | −5 | 74/120 → 61/109 | −12 | 120 | 0 | Keep |
+| Wake, same · Clef Flash + GPT | 28/46 → 22/39 | −6 | 73/120 → 61/110 | −12 | 120 | 0 | Keep |
+| Wake, same · GPT | 18/42 → 16/32 | −6 | 65/83 → 48/64 | −13 | 120 | 0 | Keep |
+| Deadline alone, typed `wait 55` · Jev + GPT | 85/88 → 60/61 | −24 | 85/88 → 60/61 | −24 | 20 | 0 | Keep |
+| Deadline alone, typed `wait 55` · Clef Flash + GPT | 86/89 → 61/61 | −26 | 86/89 → 61/61 | −27 | 20 | 0 | Keep |
+| Deadline alone, typed `wait 55` · GPT | 66/70 → 61/62 | −6 | 66/70 → 61/62 | −6 | 20 | 0 | Overlaps wake |
+| Wake alone, typed `wait 55` · Jev + GPT | 85/88 → 80/81 | −5 | 85/88 → 80/81 | −5 | 20 | 0 | Partial gain |
+| Wake alone, typed `wait 55` · Clef Flash + GPT | 86/89 → 79/80 | −8 | 86/89 → 79/81 | −8 | 20 | 0 | Partial gain |
+| Wake alone, typed `wait 55` · GPT | 66/70 → 61/62 | −6 | 66/70 → 61/62 | −6 | 20 | 0 | Overlaps deadline |
+
+<details>
+<summary>Per workload, both changes against both off (20 pairs each, no unexpected errors)</summary>
+
+Jev and Clef Flash each include GPT. Only `correction` is simulated speech. The last column counts pairs with faster completion. These are the same samples as above, not additional trials.
+
+| Model path | Workload | First effect | Δ | Completion | Δ | Faster |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Jev | edit | 18/27 → 17/21 | −6 | 28/33 → 25/29 | −4 | 20/20 |
+| Jev | read | 36/46 → 34/37 | −5 | 121/148 → 113/122 | −17 | 20/20 |
+| Jev | navigate | 9/10 → 6/6 | −3 | 82/93 → 67/74 | −14 | 20/20 |
+| Jev | tool | 37/46 → 34/37 | −6 | 55/73 → 51/59 | −12 | 20/20 |
+| Jev | delayed | 18/28 → 17/21 | −6 | 67/83 → 62/70 | −11 | 20/20 |
+| Jev | recovery | 50/60 → 39/47 | −11 | 72/93 → 61/74 | −18 | 20/20 |
+| Jev | leadingWait | 85/88 → 60/61 | −25 | 85/88 → 61/61 | −25 | 20/20 |
+| Jev | correction | 35/37 → 26/31 | −5 | 35/37 → 26/31 | −5 | 20/20 |
+| Clef Flash | edit | 18/27 → 17/22 | −5 | 28/33 → 25/30 | −3 | 20/20 |
+| Clef Flash | read | 36/45 → 34/37 | −6 | 120/147 → 112/121 | −16 | 20/20 |
+| Clef Flash | navigate | 9/10 → 6/6 | −3 | 82/93 → 67/75 | −15 | 20/20 |
+| Clef Flash | tool | 37/45 → 34/37 | −7 | 62/73 → 52/58 | −12 | 20/20 |
+| Clef Flash | delayed | 18/28 → 17/21 | −6 | 74/83 → 63/70 | −11 | 20/20 |
+| Clef Flash | recovery | 49/60 → 40/48 | −10 | 71/93 → 62/75 | −16 | 20/20 |
+| Clef Flash | leadingWait | 86/89 → 61/61 | −26 | 86/89 → 61/61 | −27 | 20/20 |
+| Clef Flash | correction | 36/37 → 27/31 | −5 | 36/37 → 27/31 | −5 | 20/20 |
+| GPT | edit | 18/26 → 14/18 | −6 | 27/30 → 22/26 | −4 | 20/20 |
+| GPT | read | 18/28 → 14/19 | −7 | 66/93 → 55/66 | −19 | 20/20 |
+| GPT | navigate | 18/28 → 15/19 | −6 | 65/92 → 55/65 | −18 | 20/20 |
+| GPT | tool | 18/27 → 15/18 | −6 | 36/54 → 29/36 | −13 | 20/20 |
+| GPT | delayed | 18/27 → 15/18 | −6 | 65/82 → 57/64 | −12 | 20/20 |
+| GPT | recovery | 42/59 → 35/41 | −12 | 65/91 → 55/66 | −19 | 20/20 |
+| GPT | leadingWait | 66/70 → 61/62 | −6 | 66/70 → 61/62 | −6 | 20/20 |
+| GPT | correction | 28/36 → 23/27 | −7 | 28/36 → 23/27 | −7 | 20/20 |
+
+</details>
+
+**Reproduce:** `SKYNOOB_PAIRS=20 swift test -c release --filter TurnLatencyTests.mixedTurns`. The baseline is the working tree with only `--tune wake=0,deadline=0`, **not** `--tune before`. Each workload/model has one unscored warmup per variant, then randomized order within each matched set, the same 784/1176/1568 px generated pictures and 5–15 ms writer delays. The first wait runs all four settings. Other workloads have no eligible wait, so only wake can change them. Across 480 pairs plus the two extra wait variants: 1,080 scored runs. `TURN` columns: model, workload, pair index, variant, first, completion, capture, writer ready, picker ready, blocked, command ready, dispatch, action, receipt, wait, appearance, settle (ms, absent phases printed as zero). Compare `both` against `base` by index. Without the environment variable the same checks run once without printing measurements.
+
+The harness uses the real loop, payload builders, command reader and picker selection, a synthetic page and recording hands. It covers split typing and replacement, scroll/read, navigation, tool results, delayed appearance, a leading wait, revised words and recovery. Both picker arrival orders include wins, deferrals and errors. An initial batch stopped because the harness mistook the standalone writer's own scroll preview for a losing writer. After distinguishing that exact point, all pairs were rerun from scratch. No picker writer can preview. An independent unpaired release control with an 11 ms writer (20 runs per side) also improved: one action plus a final look 36/37 → 24/25 ms, three actions plus a final look 73/75 → 48/49 ms. Sub-ms queue samples were noisy.
+
+**Not changed:** In both paired `wait 55` cases the writer was ready around 11 ms and waited another 19 ms for the picker, before and after. Racing to dispatch it first would change the winner, not just the latency. Sharing the image string was rejected before implementation: one redundant base64 conversion measured 0.049/0.056, 0.078/0.086 and 0.188/0.204 ms for 784/1176/1568 px synthetic JPEGs (60 per size, zero round-trip errors); JPEG encoding itself took 0.93/1.02, 1.71/1.81 and 3.39/3.53 ms and is already shared. There is no after measurement for either rejected change. No settling margins were shortened: the delayed case still waits for appearance and separately settles after the last action.
+
+**Separate desktop checks:** `.build/release/Skynoob --probe eyes` with each app frontmost, one-off vs warmed stream, 25 looks per mode, no misses: Calculator 147/156 vs 56/60 ms, Clock 151/155 vs 45/48, ColorSync Utility 151/156 vs 46/50. These are capture modes, not a before/after gain. For delivery, compile `swiftc -swift-version 6 -package-name skynoob -O -whole-module-optimization -num-threads 6 Sources/Agent/*.swift Tests/ToolTrial.swift -o .build/tool-trial` and run `.build/tool-trial --fixture` on an idle desktop with existing grants. Two initial attempts stopped before posting because the accessory child took focus. With nonactivating launch, the disposable AppKit and WebKit targets reported all seven expected signals (modified clicks, wheels and native drag) with focus and hardware cursor unchanged. Every post checks the child PID, window, event tag and user activity. This checks delivery separately, not a live model or speech request.
+
+**Historical `--stats`, not matched trials:** 183 live voice, 71 simulated and 375 typed records before changes. For untuned labels, end of speech to finished on live voice: Jev 1716/3475 ms (13), Clef Flash 2947/15945 (54), GPT 4013/6662 (24); simulated: Jev 3708/5078 (2), GPT 3751/14126 (29). Typed request to finished: Jev 5313/5313 (1), GPT 2263/7452 (81). One failed action in the live Clef Flash subset, none in these other subsets. Older labels do not establish which fallback ran. No new live speech, network model or API-only tests; local savings do not predict service latency.
+
+`--stats` now also reports numeric per-request phase totals when available, without prompts, screenshots or action details. Capture includes any on-demand JPEG encoding. `writerBlocked` counts only time a ready writer waited for a picker that handed off. `commandReady` runs from the picture to the first accepted command, `dispatch` from there to taking the plan, `action` covers execution, `receipt` records the result, and `appear` / `settle` cover opening / next-look waits. Durations can overlap across questions and phases; do not sum them. A logged first action or attempted receipt is not proof of a screen change.
+
+### Haiku 5.5 response-time checks — December 20, 2026
+
+The existing model settings stay in place. Two independent experiments are **off by default**. The command parser now also understands `double-click` and `right-click` (including joined and underscored spellings) for both the preview and the action. In the tests a `double-click` line was ignored and the following `done` accepted.
+
+**API only.** Real Haiku responses via OpenRouter, generated 1176 × 736 screens, 16 matched requests per setting in balanced order, one warmup excluded. Same target positions with different screen identifiers to avoid reusing a previous test image. First parsed command (median / p90, including misses), with the original parser. Correct means the specified button and click count, without extra actions. No actual clicks, no network errors.
+
+| Request settings | First command (ms) | Correct |
+| --- | ---: | ---: |
+| Saved profile | 1030 / 1115 | 15/16 |
+| Reasoning off | 1068 / 1126 | 14/16 |
+| Sort by latency | 1526 / 2223 | 16/16 |
+| Both | 1336 / 2328 | 14/16 |
+
+`--tune prefix=1` marks the fixed instructions as well as the initial picture for models whose cache test succeeded. It never reuses a command or skips a screenshot. In a separate test with changing pictures and distinct cache prefixes, the service reused 1,633 tokens on 16/16 requests compared to 0/16. Charges averaged $0.000172 vs $0.000358, excluding warmup. Median / p90 first command was **slower** (1105 / 1298 vs 1013 / 1103 ms); both scored 15/16. `first=0` disables both markers.
+
+**Simulated speech, not a human microphone.** `--tune overlap=1` still needs 220 ms of silence by default. If the words reach within 50 ms of the last sound, the final question can start after 60 ms of stable text rather than 250. During a lull, further partial guesses stop after 120 ms of quiet. The first look, 500 ms action check, corrections, stop and takeover remain. Keep this experimental: an extra click was observed.
+
+With the saved Haiku profile, normal hedging, a synthetic screen and a recording sink, 20 paired simulated requests (five with revised words) had 20/20 correct sequences before vs 19/20 with overlap. One trial clicked a corner before the intended row. On the 19 matched successes, last word to first recorded action median / p90: 1328 / 1989 → 1122 / 1304 ms. Median paired change −187 ms (−13.4%). There were 73 → 58 model requests through the first action, not a billing comparison. No transport failures. With both experiments on, a separate batch also scored 19/20 vs 20/20. No real app received input; this does not time end-to-end task completion.
+
+### Streaming commands — December 20, 2026
+
+Three independent switches are on by default. `--tune before` disables all three.
+
+- `typing=0` waits for a full line. Normally a finished request can start `type` (also `text`) as the model writes, in one target app. Split characters, spaces and `\n` escapes are kept intact. The line counts once. If interrupted, text already delivered stays in place; unfinished typing is not replayed. A competing answer cannot type alongside the winner.
+- `prewarm=0` keeps the stream but skips early encoding and JPEG reuse. Otherwise the first frame is encoded locally while the model connection opens. Each look checks the current display and newest frame; any new frame invalidates the encoded one. No extra request leaves the Mac. Compare with `--probe eyes`.
+- `credit=0` restores full waits. A leading `wait` (also `sleep`, milliseconds) counts elapsed time from model request through dispatch, down to zero. A wait after a command and fixed `--do` replays keep their full duration.
+
+`press` is another name for `key`. `hotkey` accepts a chord or an app-directed Mac shortcut name such as `find_next`, `select_all` or `focus_toolbar`. Focus shortcuts use the Mac’s configured bindings. These are commands from the model, not a list of spoken phrases. There is no global key injection or focus takeover.
+
+**Local check, not a live model or speech comparison:** With a fixed simulated five-part reply and a recording input sink, median time to the first typed fragment was 195 → 34 ms (p90 200 → 35, 10 runs each). With a separate 110 ms simulated response followed by `wait 180`, the next action started at 299 → 185.5 ms (p90 302 → 187). Exact text matched throughout. Whole-process timings were noisy. In PID-guarded disposable AppKit field, text view and WebKit tests, the fields received partial and complete text, and the warmed picture changed with them. Select All followed by replacement worked in all three foreground tests; in the background the apps received the key but ignored the shortcut. The model is told to check the result.
 
 ### Measured — December 19, 2026
 
@@ -520,3 +686,105 @@ The 300 ms goal was met for first named focus in synthetic speech, not for all s
 - Full real-time synthetic workflow, including the length of the input: 6.64 s median in both runs of ten, with identical verified order and independent movement checks. Rolling latency text was excluded from the output comparison. The speech-duration floor means this does not measure isolated action latency.
 - The disposable icon probe stayed OCR-only for three seconds before an explicit lookup. One on-demand star identification took 1.20 s. This is not a comparison to the earlier color probe. The benefit is avoiding requests altogether when text is sufficient, not a claim of faster image inference.
 - Three newly randomized browser cases passed with the short speech contract: first verified search results at 1.09 s, first AX evidence at 1.05 s, first canvas evidence at 1.19 s. The scorer still requires ordered items, page receipts and full citation support in the displayed result. The earlier full-narration runs remain historical. All measurements use development fixtures, not live microphone input.
+
+## Speed pass — 19 December 2026
+
+Any model can be used: right-click → "Model" → "Add a model…" takes a chat-completions address, a model name and a key (kept in the Keychain), tests it once, and adds it to the menu. Each speed fix is a switch in `Tuning.swift`; `--tune before` runs the old behaviour so the same request can be timed both ways.
+
+| Step | Before | After | How measured |
+|---|---|---|---|
+| Look at the screen | 159 ms | 20 ms | 25 looks each, running stream instead of one capture |
+| Model's first command, ChatGPT sign-in | 1776 ms, 18/20 on target | 1453 ms, 19/20 | 20 small real controls; 1176 px picture, reasoning off, priority tier |
+| Half-size picture | — | rejected: 15/20 on target | same 20 controls |
+| Connection setup | 360–430 ms when cold | 50–70 ms kept open | curl, 3 each |
+| Typed request to first action | 2748 ms median (7362 ms in a slow spell) | 1636 ms median | 5 real-app requests, receipts checked |
+| Speech recogniser | updates every ~960 ms | unchanged ("fast results" made no difference) | synthetic voice through the speaker, 8 runs |
+
+Same 16 real controls, picture masked to the test windows, nothing clicked: Claude Haiku 5.5 915 ms (14/16), GPT-6.1 Terra through the paid API 1120 ms (15/16), GPT-6.1 Terra through the ChatGPT sign-in 2242 ms (15/16), Qwen 4 1304 ms (10/16); Mistral and Gemini models took 3 to 18 s.
+
+Not measured: a person speaking. Simulated speech follows the recogniser's measured rhythm and was erratic (first action 0.4 to 6.7 s after the last word) because the model services queue overlapping requests.
+
+Later the same evening the ChatGPT sign-in swung between 1.6 and 11.8 s per reply on every setting, and four live spoken requests took 4.5 to 8.0 s to their first action (2.2 to 4.0 s on the earlier build). The priority tier is therefore off by default; `--tune priority=1` turns it on.
+
+**Listening, later the same evening.** A synthetic voice played from the Mac's speaker into its microphone (`--hear --open-mic`, transcripts only, no model; not a person speaking), two runs each. The transcriber updated every 988 to 1073 ms, first words 1325 to 1425 ms after speech began, final about 1.0 to 1.1 s after it ended. The Mac's dictation engine (`DictationTranscriber`, now the default; `--tune speech=0` goes back) updated every 296 to 319 ms, first words 818 to 872 ms, final 1.4 to 2.2 s after. The dictation engine dropped a lone "stop" said after a pause in 2 of 2 tries, so the transcriber runs alongside and passes on only a lone "stop", "cancel" or "wait"; with both running the rhythm was unchanged (299 ms) and the stop was heard in 3 of 3 tries. The two recognisers do not report in order: the late final for a sentence arrived after the stop that followed it and would have started that work again, so speech that began before a spoken stop is now ignored (regression test `SpokenStopTests`, which fails without the rule). The pause before the whole request is put to the model is 500 ms. Not measured: a person's voice on this build, the processor cost of two recognisers, talking over a spoken reply.
+
+## Speed switches — 20 December 2026
+
+Five more switches in `Tuning.swift`, each on its own (`--tune name=0` turns one off, `--tune before` turns them all off). None depends on one model service: a service that lacks a feature simply gets the plain request.
+
+| Switch | Default | What it does | When it stands aside |
+|---|---|---|---|
+| `endpoint=220`, `steady=250` | on | Real silence at the microphone for 220 ms, with the words unchanged for 250 ms, puts the request to the model as finished instead of waiting out the 500 ms lull | The answer is only acted on once the lull has passed with no more speech. Sound starting again holds it; new words drop it and ask again. `endpoint=0` is the old rule. Only the voice-processing microphone path reports sound (`--raw-mic` does not) |
+| `first` | on | Picture before the words, so a service that remembers the start of a request can reuse the picture from the question asked a moment earlier. A cache marker is sent only to a model whose own self-test showed cached tokens coming back (`--probe cache`, also run by "Add a model…") | A service that rejects the usage or marker fields (400 or 422) is asked again without them and remembered as plain |
+| `redial` | on | One shared connection per service, kept open by the existing 40 s touch; a request that finds it dead is tried once more on a new one | Any other failure is reported as before |
+| `scroll` | on | "scroll down", "scroll up a bit", "scroll down 394 pixels", "scroll down two pages" said on their own are carried out on this Mac with no model question. Unspecified means 0.7 of the pane | The model is asked whenever the words are anything else ("scroll until…", "scroll to the comments"), there is more than one candidate pane, a pane sits inside another, the one pane covers under half the window, the keyboard is in a different pane, the page is a web page, or the screen did not move afterwards |
+| `pages` | **off** | The same inside web pages | Experiment: neither Brave nor Safari reports a scrolling pane inside a page (checked on react.dev, whose side list scrolls on its own), so the part that will scroll cannot be known beforehand |
+| `snap` | **off** | A click that lands on nothing moves onto the one control within 14 points and says so in the step's result | Experiment: it moves the model's point. Never applied when the point is already on a control |
+| `talk` | **off** | Hold right Option while talking; letting go ends the request at once. Hands-free listening is unchanged | Also in the menu |
+
+### What was measured
+
+No person spoke in any of these. "Synthetic voice" is the Mac's own voice played from its speaker into its microphone; "simulated speech" feeds words and sound levels at the recogniser's measured rhythm with no audio; "typed" is `--say`; "API only" never touches the screen. The model was GPT-6.1 Terra through the ChatGPT sign-in unless named.
+
+| Switch | Old | New | Conditions |
+|---|---|---|---|
+| `endpoint`: whole request put to the model after the voice stops | 1088 ms (746–1237) | 777 ms (506–996) | Synthetic voice, stand-in model, 8 phrases, one round, same sound to every rule. Questions asked about words that then changed: 4 → 8 of about 36. `steady=110`: 641 ms but 15 such questions |
+| `endpoint`: taken as finished after the last word | 565 ms | 313 ms | Simulated speech, 8 runs each on 4 real apps |
+| New defaults against all five off: first action after the last word | 2421 ms (−81 to 2945) | 1949 ms (−437 to 2818) | Simulated speech, Calculator, Finder, System Settings, TextEdit, 2 rounds, n=8 each, receipts checked. Finished 3525 → 3206 ms. Passed 8/8 → 7/8: the miss was the model saying done after only opening System Settings. One request carried on after a silence; nothing was acted on early |
+| `endpoint=0` alone, same runs | — | 2251 ms first action, 3699 ms finished, 8/8 | The model's own swing (hundreds of ms run to run) is as large as the gain, so the end-to-end figure is not proof by itself |
+| `scroll`, TextEdit | 2475 ms to first action (1889–2886) | 67 ms (44–69) | Typed, n=6 each, position read independently: 273 points each time, and "394 pixels" moved 393, "up 100 pixels" 100, "two pages" 702 |
+| `scroll`, Finder list | 2097 ms (1674–3094) | 76 ms (69–79) | Typed, n=6 each. Distance confirmed on one separate run (392 points, exact); the receipt read the wrong pane during the timed runs |
+| `scroll` default on a web page (Safari) | 1969 ms | 1856 ms, asked the model | Typed, n=4 each; no real difference, as intended |
+| `pages=1` on a web page (Safari) | 1969 ms (1556–2251) | 94 ms (77–122) | Typed, n=4 each, moved 654 points (0.7 of the pane) every time. Brave: 2186 → 94 ms, n=6, distance not confirmed |
+| `first` with the cache marker, Haiku 5.5 | first word 1183 ms, $0.00046 a pair, 0/10 cache hits | 1018 ms, $0.00034, 10/10 hits (2151 of 2208 tokens) | API only, an early and a finished question about a never-seen picture, n=10. An earlier n=5 gave 1357 → 801 ms, so the speed gain is not settled; the 26 % cost drop repeated |
+| `first`, other services | — | no cache hits: Gemini 3.1 and 3.5 Flash-Lite, GPT-6.1 Terra via OpenRouter, DeepSeek Flash. ChatGPT sign-in 1/5 | API only. With the marker forced, Flash-Lite's first word went from about 1.2 s to 3.4 s, which is why it is sent only after the self-test |
+| `first`, pointing | 15/16 (sign-in), 16/16 (Haiku) | 15/16, 15/16 | 16 real controls in Calculator and System Settings, nothing clicked. First command 1831 → 1694 ms and 1081 → 1093 ms |
+| Kept-open connection | new connection: 82 ms (api.openai.com), 179 ms (openrouter.ai) | reused after 10–180 s and 10–60 s idle | API only. `redial` has unit tests only: a dead connection could not be produced on demand |
+| `snap` | — | a control's own centre moved 0/87; a point 5 points outside an edge went to the nearest control 227 times, stayed 82, went to a different control 0/309; moved although a second control was about as near 5/74 | `--probe snap` against the real controls of Calculator, System Settings, Finder, TextEdit and Safari; nothing clicked. Those 5 are why it stays off |
+
+Not measured: a person speaking, the talk key pressed by hand, a real click with `snap` on, and cost on the ChatGPT sign-in (it reports tokens, not money). `--stats` keeps voice, simulated and typed runs apart and groups them by `--tune`, so the same requests spoken with and without a switch can be compared directly.
+
+### Find-and-scroll and page loading, later on 20 December 2026
+
+All typed (`--say`), GPT-6.1 Terra through the ChatGPT sign-in, a real YouTube results page in Safari, the target two to three screens below the fold, success judged by where the result's title stood afterwards. No voice.
+
+| Request | Setting | Finished (each run) | Model calls | Correct |
+|---|---|---|---|---|
+| "scroll down, without using find or search, to the result called X" | as shipped | 7452, 9091, 8316 ms | 4, 4, 4 | 3/3 |
+| same, runs taking turns | `seek=1` | 7075, 6733, 6676 ms | 2, 2, 2 | 3/3 |
+| "scroll down to the result called X" | as shipped, 15 minutes earlier | 2882, 2664, 4665 ms | 1, 1, 2 | 2/3 |
+| same | `seek=1` | 6080, 8424, 6110 ms | 2, 2, 2 | 3/3 |
+
+Left to itself the model does not scroll and look: it uses the page's own Find (or a contents link on Wikipedia, 3 of 3 in one call), which is quicker than the local loop but said done with the result not on screen in 1 of 3 runs here and once in TextEdit. Offered `scrollto`, it used that instead every time. So `seek` halves the model calls only where Find is not an option, and makes the common case slower; it stays off. In the loop runs the time was one model call (about 1.5 s), the local scrolling and reading (3.3 s for three to four screens), then one more model call.
+
+The TextEdit false "done" was not explained: the same keys replayed with no model moved the view 13 of 14 times, a pause between Return and Escape made no difference (5 of 5 each way), and the app logged no failure either time. `loaded=1` was not shown to help: 2, 3 and 3 model calls without it, 2, 5 and 2 with it (the 5 was the model retrying the site's search box), and where the model added its own wait it only delayed the next look by about 450 ms.
+
+### Reading through, waits after scrolling and going back — later on 20 December 2026
+
+Three things the owner hit by hand, and what changed. Switches `read`, `nowait` and `tail` are on; `--tune read=0,nowait=0,tail=0` is how it worked before.
+
+| Hit by hand | Cause | Change |
+|---|---|---|
+| "scroll through the first 20 posts and tell me what they are about" scrolled, then only described the last screen | The model only ever gets the newest screenshot | `read X,Y N`: this Mac scrolls N screens itself (negative goes up), reads each with on-device text recognition and hands all the writing to the model as text. At most 30 screens or 14,000 characters a time; the next `read` carries on where it stopped. `note WORDS` keeps a fact across screenshots |
+| `wait 800` after every scroll | The model's own habit; the screenshot was already taken after the screen settled | The `scroll`, `open` and `app` lines now say so. Put as a rule in the paragraph on speed it cost more model calls on ordinary tasks (25 against 19 over 12 runs each), so it sits on those lines instead |
+| "go back up" after "scroll down" went to the model, which wrote the points as notches | The local scroll grammar did not know it | "go back up/down" (the same distance back), "back to the top", "scroll to the top/bottom" and "page up/down" are local scroll requests like the others |
+
+How the reading works, all general: a sharp picture of just that pane at two pixels a point (the running stream is too coarse for small print); the quick recogniser unless the careful one reads clearly more in that pane (on a close-set dark document the careful one got 146 of 236 rows right over eight screens, the quick one 222 of 234, in 28 ms against 150 ms); screens are joined by where rows stand, not by what they say, so rows that read alike are all kept; writing that stays put while the pane scrolls (a header, a side list) is handed over once; the end is called only when neither the picture nor the writing changed after one more try; a window of another app coming in front stops it and says so. A reply with no command in it is now taken as the answer, and an answer after `done` may run over several lines.
+
+All typed (`--say`), GPT-6.1 Terra through the ChatGPT sign-in. No voice. Runs taking turns where both ways are shown.
+
+| Check | Before | Now |
+|---|---|---|
+| A 300-line TextEdit document with three codes on different screens, "scroll through this whole document and tell me the three codes in it" | 0 of 3 codes in both runs: 75.5 s (19 model calls, 15 waits), 73.1 s (16 calls, 19 waits) | 3 of 3 codes in 7 of 7 finished runs: 11.4, 14.2, 14.4, 16.2, 20.6, 24.7, 28.7 s (3 to 6 calls, 0 waits) |
+| "scroll through the first 20 results on this page and tell me what they are about", a real results page in Safari | 28.0 s (8 calls, 6 waits), 37.9 s (9 calls, 10 waits); both answers said they could only see the last screen | 15.0, 17.1, 15.9, 10.1 s (2 to 3 calls, 0 waits); the answers cover the results read |
+| The same document read with no model (`--do`), six screens | — | 2950, 2942 ms: about 420 ms a screen. Lines 2 to 176, then 154 to 300 on the second read, all present, in order, none twice; line 1, flush with the pane's top edge, came back as "Line I" |
+| "scroll down" then "go back up" on a Wikipedia page in Safari, `pages=1` | 2060 and 1811 ms, one model call each (`scroll=0`) | 213 and 176 ms, no model; the page ended where it began (position read from Safari) |
+| "scroll down", "scroll down", "go back to the top"; "scroll to the bottom", "page up", "go back down" | not known locally | 245, 176, 488 ms and 547, 212, 224 ms, no model; ended at the top and at the bottom |
+| `wait` after a scroll when the model scrolls by hand (`read=0`), same results page | 16 waits after 21 scrolls (2 runs) | 6 waits after 23 scrolls (2 runs). None in the 11 runs that used `read` |
+| Calculator, Finder and TextEdit tasks, 4 rounds taking turns | 12 of 12 pass, 15 model calls; medians 4187, 3571, 3391 ms | 12 of 12 pass, 15 model calls; medians 4060, 2092, 2686 ms. Run-to-run spread is larger than the gap, so no speed gain is claimed |
+
+Runs left out of the table, and why: one early document run read everything but its plain-words answer was rejected (fixed: such a reply is now the answer); one read the owner's chat window, which had come in front of the test document (fixed: a reading stops when that happens); one ended after six seconds with no answer and no error while the Mac was in use, cause not established; one old-way run stopped at "You took over" for the same reason. An earlier form of the reader, before screens were joined by position, went 30 screens for 20 results (40.2 s, 7 calls).
+
+Also tightened, measured on the same document with no model: the reader waited for the whole display to be still, so anything moving elsewhere held it for the full 0.8 s; it now watches only its own pane (six screens 7035 and 7093 ms before, 2950 and 2942 ms after, the same text back). The settle before the next look now goes by the plan's last step (`tail`): an app opened earlier in the plan has already been waited for. `tail` was only measured together with the wording on the Calculator task and is not credited with a number of its own.
+
+Known limits: a sticky header taller than the strip two screens share (a tenth of the pane) can hide a row; rows that are identical and repeat at the very end of a pane can come back twice; the first row of a document that touches the pane's edge can be misread; a remaining `wait` the model writes is still carried out, since nothing may second-guess it. Not measured: any of this with a person speaking, or in Brave.

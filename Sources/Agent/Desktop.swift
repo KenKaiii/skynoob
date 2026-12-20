@@ -2,17 +2,6 @@ import AppKit
 import ApplicationServices
 
 extension AXUIElement {
-    func attr<T>(_ key: String) -> T? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(self, key as CFString, &value) == .success else { return nil }
-        return value as? T
-    }
-    var bounds: CGRect? {
-        guard let position: AXValue = attr(kAXPositionAttribute), let size: AXValue = attr(kAXSizeAttribute) else { return nil }
-        var point = CGPoint.zero, extent = CGSize.zero
-        guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) else { return nil }
-        return CGRect(origin: point, size: extent)
-    }
     var title: String { attr(kAXTitleAttribute) ?? "" }
     var role: String { attr(kAXRoleAttribute) ?? "" }
     var enabled: Bool { attr(kAXEnabledAttribute) ?? false }
@@ -130,7 +119,7 @@ package actor Desktop {
         }
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.bundleURL)
         var seen: Set<URL> = [Bundle.main.bundleURL]
-        return (running + (installed ?? [])).filter { seen.insert($0).inserted }.prefix(100).map { $0 }
+        return Array((running + (installed ?? [])).filter { seen.insert($0).inserted }.prefix(100))
     }
 
     package func observe() throws -> Screen {
@@ -421,7 +410,11 @@ package actor Desktop {
         // A stream update can install a different AX tree while verification is suspended.
         let pid = transaction.pid, window = transaction.window, focusedElement = transaction.focused
         let originalTitle = transaction.title, app = AXUIElementCreateApplication(pid)
-        let timeout: Int = switch effect { case .visit, .searched, .followed: 12; case .visual: 4; default: 1 }
+        let timeout: Int = switch effect {
+        case .visit, .searched, .followed: 12
+        case .visual: 4
+        default: 1
+        }
         let deadline = ContinuousClock.now + .seconds(timeout)
         while ContinuousClock.now < deadline {
             try Task.checkCancellation()
@@ -449,7 +442,9 @@ package actor Desktop {
                 case .visual(let time):
                     let view = try observe()
                     guard view.key == screen.key else { throw changed }
-                    if let date = view.frameTime, date > time, view.blocks.contains(where: { line in !screen.blocks.contains(where: { $0.text == line.text }) }) { return "Visible content changed" }
+                    if let date = view.frameTime, date > time, view.blocks.contains(where: { line in !screen.blocks.contains(where: { $0.text == line.text }) }) {
+                        return "Visible content changed"
+                    }
                 case .focus(let item): if focus == item { return "Focused" }
                 case .typed(let item, let expected): if item.attr(kAXValueAttribute) == expected { return "Inserted" }
                 case .scrolled(let bar, let old, let down):

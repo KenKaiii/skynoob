@@ -119,7 +119,7 @@ private actor WebTrialDriver: Driving {
         let title = UUID().uuidString
         let names = ["Maple", "Birch", "Aspen", "Cedar", "Pine", "Alder", "Spruce", "Elm"].shuffled()
         let cards = names.prefix(count + 1).map { "\($0) \(Int.random(in: 100...999))" }
-        let query = ["garden", "woodland", "forest"].randomElement()!
+        guard let query = ["garden", "woodland", "forest"].randomElement() else { throw Issue("No trial queries") }
         let child = Process(), receipt = Pipe()
         child.executableURL = Bundle.main.executableURL
         child.arguments = ["--page", kind, title, cards.joined(separator: ",")]
@@ -175,10 +175,11 @@ private actor WebTrialDriver: Driving {
             && (snapshot.4?.split(whereSeparator: \.isWhitespace).count ?? 0) <= 10
         let pixelSeen = await driver.observedPixels
         let success = page && ordered && supported && spoken && failure == nil && approvals == 0 && (!pixels || pixelSeen)
-        print(kind, count, success ? "PASS" : "FAIL", failure ?? (spoken ? "complete" : "timeout"), "page",page,"order",ordered,"grounded",supported,"voice",spoken,"approvals",approvals)
-        print("web origin",await driver.observedPage,"search field",await driver.observedSearch,"pixel evidence",pixelSeen,"collected",snapshot.2.count)
-        print(snapshot.0, "steps ms",stats(snapshot.1),"capture processing ms",stats(snapshot.5))
-        print(String(format:"actionable %.3f lastWord %.3f tail %.3f",actionable-start,lastWord-start,end-lastWord))
+        print(kind, count, success ? "PASS" : "FAIL", failure ?? (spoken ? "complete" : "timeout"),
+              "page", page, "order", ordered, "grounded", supported, "voice", spoken, "approvals", approvals)
+        print("web origin", await driver.observedPage, "search field", await driver.observedSearch, "pixel evidence", pixelSeen, "collected", snapshot.2.count)
+        print(snapshot.0, "steps ms", stats(snapshot.1), "capture processing ms", stats(snapshot.5))
+        print(String(format: "actionable %.3f lastWord %.3f tail %.3f", actionable-start, lastWord-start, end-lastWord))
         return success
     }
 }

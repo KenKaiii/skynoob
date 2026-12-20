@@ -96,14 +96,14 @@ extension AgentContext {
     func marked(_ binding: DirectBinding) throws -> [CGImage] {
         guard let image else { throw PlanningFailure.grounding }
         return try [binding.selection.source, binding.selection.drop].compactMap { $0 }.map { p in
-            let box = CGRect(x:p.x-64, y:p.y-64, width:129, height:129).intersection(CGRect(x:0,y:0,width:image.width,height:image.height))
-            guard let crop = image.cropping(to:box), let ctx = CGContext(data:nil,width:crop.width,height:crop.height,bitsPerComponent:8,
-                    bytesPerRow:0,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue) else { throw PlanningFailure.grounding }
-            ctx.draw(crop, in:CGRect(origin:.zero,size:box.size))
-            let center = CGPoint(x:CGFloat(p.x)+0.5-box.minX, y:box.maxY-CGFloat(p.y)-0.5)
-            ctx.setStrokeColor(red:1,green:0,blue:0.7,alpha:1)
+            let box = CGRect(x: p.x-64, y: p.y-64, width: 129, height: 129).intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            guard let crop = image.cropping(to: box), let ctx = CGContext(data: nil, width: crop.width, height: crop.height, bitsPerComponent: 8,
+                    bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw PlanningFailure.grounding }
+            ctx.draw(crop, in: CGRect(origin: .zero, size: box.size))
+            let center = CGPoint(x: CGFloat(p.x)+0.5-box.minX, y: box.maxY-CGFloat(p.y)-0.5)
+            ctx.setStrokeColor(red: 1, green: 0, blue: 0.7, alpha: 1)
             ctx.setLineWidth(2)
-            ctx.strokeEllipse(in:CGRect(origin:center,size:.zero).insetBy(dx:-7,dy:-7))
+            ctx.strokeEllipse(in: CGRect(origin: center, size: .zero).insetBy(dx: -7, dy: -7))
             guard let patch = ctx.makeImage(), let detail = IconLabel.enlarged(patch) else { throw PlanningFailure.grounding }
             return detail
         }
@@ -113,14 +113,14 @@ extension AgentContext {
         func matches(_ point: CGPoint, _ id: Int, _ group: Int) -> Bool {
             guard let item = scene.items.first(where: { $0.bounds.contains(point) }) else { return id == 0 && group == 0 }
             guard let entry = entries.first(where: { if case .item(let other) = $0.source { return item == other }; return false }), entry.id == id else { return false }
-            if let card = item.card { return scene.orderedCards()?.firstIndex(of:card) == group - 1 }
+            if let card = item.card { return scene.orderedCards()?.firstIndex(of: card) == group - 1 }
             return group == 0
         }
-        guard let kind = EffectKind(rawValue:audit.kind) else { return .unclear }
+        guard let kind = EffectKind(rawValue: audit.kind) else { return .unclear }
         guard audit.necessary, audit.directionMatches, audit.sourceMatches,
-              audit.sourceGroup >= 0, audit.dropGroup >= 0, matches(binding.point,audit.sourceID,audit.sourceGroup) else { return .unclear }
+              audit.sourceGroup >= 0, audit.dropGroup >= 0, matches(binding.point, audit.sourceID, audit.sourceGroup) else { return .unclear }
         if let end = binding.end {
-            guard kind == .drag, audit.dropMatches, matches(end,audit.dropID,audit.dropGroup) else { return .unclear }
+            guard kind == .drag, audit.dropMatches, matches(end, audit.dropID, audit.dropGroup) else { return .unclear }
         } else if audit.dropID != 0 || audit.dropGroup != 0 || audit.dropMatches { return .unclear }
         return kind
     }
@@ -131,31 +131,31 @@ extension Sight {
         guard key == old.key, display == old.display, scale == old.scale, generation == old.generation,
               frontWindow == old.frontWindow, title == old.title, !obstructed, activeRegion == old.activeRegion,
               let a = old.crop(activeRegion), let b = crop(activeRegion) else { return false }
-        if Perception.samePixels(a,b) { return true }
+        if Perception.samePixels(a, b) { return true }
         // Only a thin border on a still-identical AX control may react to hover.
         guard let hover, !hover.target.visual, hover.target.card == nil else { return false }
-        let r = hover.target.bounds.integral, inner = r.insetBy(dx:2,dy:2), area = activeRegion
+        let r = hover.target.bounds.integral, inner = r.insetBy(dx: 2, dy: 2), area = activeRegion
         guard area.contains(r), inner.contains(hover.point), !inner.isEmpty else { return false }
-        let strips = [inner, CGRect(x:area.minX,y:area.minY,width:area.width,height:r.minY-area.minY),
-                      CGRect(x:area.minX,y:r.maxY,width:area.width,height:area.maxY-r.maxY),
-                      CGRect(x:area.minX,y:r.minY,width:r.minX-area.minX,height:r.height),
-                      CGRect(x:r.maxX,y:r.minY,width:area.maxX-r.maxX,height:r.height)]
+        let strips = [inner, CGRect(x: area.minX, y: area.minY, width: area.width, height: r.minY-area.minY),
+                      CGRect(x: area.minX, y: r.maxY, width: area.width, height: area.maxY-r.maxY),
+                      CGRect(x: area.minX, y: r.minY, width: r.minX-area.minX, height: r.height),
+                      CGRect(x: r.maxX, y: r.minY, width: area.maxX-r.maxX, height: r.height)]
         return strips.allSatisfy { box in
             if box.isEmpty { return true }
             guard let prior = old.crop(box), let live = crop(box) else { return false }
-            return Perception.samePixels(prior,live)
+            return Perception.samePixels(prior, live)
         }
     }
 }
 
 extension Sight {
     func changedAtTarget(_ step: VisualStep, after old: Sight) -> Bool {
-        guard let direct = step.direct, direct.frame.matches(self), owner(at:step.point) == frontWindow else { return false }
+        guard let direct = step.direct, direct.frame.matches(self), owner(at: step.point) == frontWindow else { return false }
         if step.expected == .selected, let previous = old.title, title != previous,
            let name = step.referenceHit?.target.name, !name.isEmpty, title?.tokens != name.tokens { return false }
-        let box = (step.referenceHit?.target.bounds ?? region(step.point,radius:step.assessed == .canvas ? 6 : 56)).intersection(activeRegion)
+        let box = (step.referenceHit?.target.bounds ?? region(step.point, radius: step.assessed == .canvas ? 6 : 56)).intersection(activeRegion)
         guard let before = old.crop(box), let after = crop(box) else { return false }
-        return !Perception.samePixels(before,after)
+        return !Perception.samePixels(before, after)
     }
 }
 
@@ -183,17 +183,17 @@ extension VisualStep {
 
 extension Sight {
     func clearPath(from start: CGPoint, to end: CGPoint, in owner: WindowKey) -> Bool {
-        guard let index = windows.firstIndex(of:owner), owner.bounds.contains(start), owner.bounds.contains(end) else { return false }
+        guard let index = windows.firstIndex(of: owner), owner.bounds.contains(start), owner.bounds.contains(end) else { return false }
         // Intersect parameter intervals on each axis so even sub-sample-width overlays veto the drag.
         for overlay in windows[..<index] {
             let box = overlay.bounds
             var lo: CGFloat = 0, hi: CGFloat = 1
-            for (origin,delta,minEdge,maxEdge) in [(start.x,end.x-start.x,box.minX,box.maxX), (start.y,end.y-start.y,box.minY,box.maxY)] {
+            for (origin, delta, minEdge, maxEdge) in [(start.x, end.x-start.x, box.minX, box.maxX), (start.y, end.y-start.y, box.minY, box.maxY)] {
                 if delta == 0 {
                     if origin < minEdge || origin > maxEdge { lo = 2 }
                 } else {
                     let a = (minEdge-origin)/delta, b = (maxEdge-origin)/delta
-                    lo = max(lo,min(a,b)); hi = min(hi,max(a,b))
+                    lo = max(lo, min(a, b)); hi = min(hi, max(a, b))
                 }
             }
             if lo <= hi { return false }

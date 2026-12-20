@@ -20,16 +20,17 @@ struct VisibleReferenceTests {
 extension VisibleReferenceTests {
     @Test func redirectNeedsIdentityAndNewMatchingTitle() throws {
         let source = try #require(URL(string: "https://media.example/view?item=1029384756&list=482&extra=9"))
-        func confirmed(_ query: String, _ title: String = "Explore the Great Lakes – Film") -> Bool {
-            let page = URL(string: "https://media.example/view?" + query)!
+        func confirmed(_ query: String, _ title: String = "Explore the Great Lakes – Film") throws -> Bool {
+            let page = try #require(URL(string: "https://media.example/view?" + query))
             return VisibleControls.confirmedRedirect(from: source, to: page, name: "Explore the Great Lakes 12 minutes", oldTitle: "Films", title: title)
         }
-        #expect(confirmed("item=1029384756&list=482"))
-        #expect(!confirmed("item=1029384757&list=482"))
-        #expect(!confirmed("list=482"))
-        #expect(!confirmed("item=1029384756", "Films"))
-        #expect(!confirmed("item=1029384756", "Different media"))
-        #expect(!VisibleControls.reachedLink(source, page: URL(string: source.absoluteString + "&item=9999")!))
+        #expect(try confirmed("item=1029384756&list=482"))
+        #expect(try !confirmed("item=1029384757&list=482"))
+        #expect(try !confirmed("list=482"))
+        #expect(try !confirmed("item=1029384756", "Films"))
+        #expect(try !confirmed("item=1029384756", "Different media"))
+        let changed = try #require(URL(string: source.absoluteString + "&item=9999"))
+        #expect(!VisibleControls.reachedLink(source, page: changed))
         #expect(!VisibleControls.reachedLink(source, page: URL(string: "https://media.example.invalid/view?item=1029384756&list=482&extra=9")!))
     }
 
@@ -85,7 +86,7 @@ extension VisibleReferenceTests {
         let sight = Sight(key: window, scale: 2, time: 1, blocks: items, tiles: [1], windows: [window])
         var scene = ControlScene()
         scene.addLabels(from: sight)
-        #expect(scene.items.filter { $0.name == "Guides" }.first?.center == CGPoint(x: -579, y: 88))
+        #expect(scene.items.first(where: { $0.name == "Guides" })?.center == CGPoint(x: -579, y: 88))
     }
     @Test func opposingSymbolsAndRanksNeedIndependentEvidence() throws {
         let f = ControlSceneTests()

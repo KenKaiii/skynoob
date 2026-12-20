@@ -177,8 +177,11 @@ extension Sight {
         case .scrolled:
             guard case .scroll(let down) = step.input, let window = old.owner(at: point), owner(at: point) == window else { return false }
             var shifts = [CGFloat]()
-            for line in old.blocks where window.bounds.contains(line.bounds) && old.owner(at: line.center) == window && line.bounds.insetBy(dx: -180, dy: 0).contains(CGPoint(x: point.x, y: line.center.y)) {
-                let matches = blocks.filter { $0.text == line.text && abs($0.bounds.minX - line.bounds.minX) < 5 && window.bounds.contains($0.bounds) && owner(at: $0.center) == window }
+            for line in old.blocks where window.bounds.contains(line.bounds) && old.owner(at: line.center) == window &&
+                line.bounds.insetBy(dx: -180, dy: 0).contains(CGPoint(x: point.x, y: line.center.y)) {
+                let matches = blocks.filter {
+                    $0.text == line.text && abs($0.bounds.minX - line.bounds.minX) < 5 && window.bounds.contains($0.bounds) && owner(at: $0.center) == window
+                }
                 guard matches.count == 1, old.blocks.filter({ $0.text == line.text }).count == 1 else { continue }
                 let dy = (line.bounds.midY - matches[0].bounds.midY) * (down ? 1 : -1)
                 if dy > 8 {
@@ -327,17 +330,17 @@ package actor VisualDesktop: Driving {
         var scene = try io.inventory(live)
         try scene.augment(live)
         if let direct = step.direct {
-            guard direct.frame.matches(live), live.sameContext(as:before, hover:hovering ? step.referenceHit : nil),
-                  try scene.endpoint(step.point,in:live) == step.referenceHit else { throw InputNotSent() }
+            guard direct.frame.matches(live), live.sameContext(as: before, hover: hovering ? step.referenceHit : nil),
+                  try scene.endpoint(step.point, in: live) == step.referenceHit else { throw InputNotSent() }
             if let end = direct.end {
-                guard try scene.endpoint(end,in:live) == step.destinationHit else { throw InputNotSent() }
+                guard try scene.endpoint(end, in: live) == step.destinationHit else { throw InputNotSent() }
             }
         }
         for hit in hits {
             let item = hit.target
             guard scene.cards == hit.groups, hit.peers.isEmpty || scene.peers(of: item) == hit.peers, scene.exposes(item, in: live),
                   item.visual || io.current(hit), scene.sourcePage(hit.point) == hit.sourcePage else { throw InputNotSent() }
-            if hovering && hit == step.referenceHit && !item.visual && live.sameContext(as:before,hover:hit) { continue }
+            if hovering && hit == step.referenceHit && !item.visual && live.sameContext(as: before, hover: hit) { continue }
             let box = item.card ?? item.bounds
             guard let a = before.crop(box), let b = live.crop(box), Perception.samePixels(a, b) else { throw InputNotSent() }
         }
@@ -348,15 +351,15 @@ package actor VisualDesktop: Driving {
             try await Task.sleep(for: .milliseconds(40))
             io.requestFrame(start, before.key)
             guard let next = try io.read(), next.time > start else { continue }
-            try revalidate(step, before: before, live: next, hovering:true)
+            try revalidate(step, before: before, live: next, hovering: true)
             let points = [step.point, step.direct?.end ?? step.destinationHit?.point].compactMap { $0 }
             for point in points {
                 guard try await io.matches(next, point, nil), await io.safe(next, point) else { throw InputNotSent() }
             }
             guard let live = try io.read() else { throw InputNotSent() }
-            try revalidate(step, before: before, live: live, hovering:true)
+            try revalidate(step, before: before, live: live, hovering: true)
             for point in points {
-                guard await io.safe(live,point) else { throw InputNotSent() }
+                guard await io.safe(live, point) else { throw InputNotSent() }
             }
             try Task.checkCancellation()
             return live
@@ -399,7 +402,7 @@ package actor VisualDesktop: Driving {
         guard case .interact(let step) = action else { throw changed }
         let point = step.point
         if let binding = step.direct {
-            guard binding.frame.observation == screen.observation, binding.frame.matches(old,original:true) else { throw InputNotSent() }
+            guard binding.frame.observation == screen.observation, binding.frame.matches(old, original: true) else { throw InputNotSent() }
         }
         let label = step.direct == nil && [VisualStep.Input.click, .doubleClick, .secondaryClick, .hover].contains(step.input) ? step.label : nil
         var targets = [point]
@@ -412,13 +415,13 @@ package actor VisualDesktop: Driving {
         let path: [CGPoint] = if case .drag(let end) = step.input {
             (1...20).map { i in
                 let fraction = CGFloat(i)/20
-                return CGPoint(x:point.x+(end.x-point.x)*fraction,y:point.y+(end.y-point.y)*fraction)
+                return CGPoint(x: point.x+(end.x-point.x)*fraction, y: point.y+(end.y-point.y)*fraction)
             }
         } else { [] }
-        if let end = path.last, !view.clearPath(from:point,to:end,in:owner) { throw InputNotSent() }
+        if let end = path.last, !view.clearPath(from: point, to: end, in: owner) { throw InputNotSent() }
         for next in path {
             try Task.checkCancellation()
-            guard view.owner(at:next) == owner, await io.safe(view,next) else { throw InputNotSent() }
+            guard view.owner(at: next) == owner, await io.safe(view, next) else { throw InputNotSent() }
         }
         for target in targets {
             guard await io.safe(view, target), try await io.matches(view, target, label) else { throw InputNotSent() }
@@ -430,7 +433,7 @@ package actor VisualDesktop: Driving {
         try Task.checkCancellation()
         guard view.fresh(old.key, now: clock) else { throw changed }
         func mouse(_ type: CGEventType, _ at: CGPoint) throws -> CGEvent {
-            guard let event = WindowInput.mouse(type, point: at, window: owner) else { throw InputNotSent(moved:type != .mouseMoved) }
+            guard let event = WindowInput.mouse(type, point: at, window: owner) else { throw InputNotSent(moved: type != .mouseMoved) }
             return event
         }
         func post(_ event: CGEvent) { send(event, to: owner.pid) }
@@ -440,12 +443,12 @@ package actor VisualDesktop: Driving {
             if step.input != .hover { focus = nil }
             if step.direct != nil {
                 guard let live = try io.read() else { throw InputNotSent() }
-                try revalidate(step, before:old,live:live)
+                try revalidate(step, before: old, live: live)
             }
             try Task.checkCancellation()
-            await io.pointer?.show(at:point)
+            await io.pointer?.show(at: point)
             try Task.checkCancellation()
-            guard await io.safe(view,point) else { throw changed }
+            guard await io.safe(view, point) else { throw changed }
             try Task.checkCancellation()
             if step.input == .hover { inputTime = clock }
             post(try mouse(.mouseMoved, point))
@@ -459,19 +462,19 @@ package actor VisualDesktop: Driving {
                     try revalidate(step, before: view, live: live)
                     baseline = live
                 }
-                if let end = path.last, !baseline.clearPath(from:point,to:end,in:owner) { throw changed }
+                if let end = path.last, !baseline.clearPath(from: point, to: end, in: owner) { throw changed }
                 for next in path {
-                    guard baseline.owner(at:next) == owner, await io.safe(baseline,next) else { throw changed }
+                    guard baseline.owner(at: next) == owner, await io.safe(baseline, next) else { throw changed }
                 }
                 if step.direct != nil {
-                    guard let current = try io.read(), current.sameContext(as:baseline) else { throw changed }
-                    try revalidate(step,before:baseline,live:current)
+                    guard let current = try io.read(), current.sameContext(as: baseline) else { throw changed }
+                    try revalidate(step, before: baseline, live: current)
                     for target in targets {
-                        guard try await io.matches(current,target,nil), await io.safe(current,target) else { throw changed }
+                        guard try await io.matches(current, target, nil), await io.safe(current, target) else { throw changed }
                     }
                     baseline = current
                 }
-            } catch is InputNotSent { throw InputNotSent(moved:true) }
+            } catch is InputNotSent { throw InputNotSent(moved: true) }
             try Task.checkCancellation()
             if case .scroll(let down) = step.input {
                 guard let wheel = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: down ? -180 : 180, wheel2: 0, wheel3: 0) else { throw changed }
@@ -493,8 +496,8 @@ package actor VisualDesktop: Driving {
                         await io.pointer?.show(at: next)
                         guard let current = try io.read(), current.frontWindow == owner, !current.obstructed,
                               current.generation == baseline.generation, current.display == baseline.display, current.scale == baseline.scale,
-                              current.fresh(baseline.key, now:clock), current.owner(at:next) == owner,
-                              current.clearPath(from:point,to:path.last ?? next,in:owner), await io.safe(current,next) else { throw changed }
+                              current.fresh(baseline.key, now: clock), current.owner(at: next) == owner,
+                              current.clearPath(from: point, to: path.last ?? next, in: owner), await io.safe(current, next) else { throw changed }
                         try Task.checkCancellation()
                         post(drag)
                         release = up
@@ -623,26 +626,26 @@ package actor VisualDesktop: Driving {
             if step.expected == .cursor {
                 guard step.input == .hover, view.frontWindow == old.frontWindow, view.unchanged(from: old, at: step.point),
                       await io.pointer?.visible(at: step.point) == true,
-                      step.direct == nil || view.sameContext(as:old,hover:step.referenceHit) else { return .uncertain }
+                      step.direct == nil || view.sameContext(as: old, hover: step.referenceHit) else { return .uncertain }
                 return step.finishes ? .achieved(step.summary) : .progress(step.summary)
             }
             if step.referenceHit?.target.url != nil { try await Task.sleep(for: .milliseconds(40)); continue }
             if let binding = step.direct, [.selected, .semantic, .moved].contains(step.expected) {
-                guard binding.frame.matches(view), view.owner(at:step.point) == view.frontWindow else { return .uncertain }
-                guard view.time - sent >= max(settleTime,0.18) else { try await Task.sleep(for:.milliseconds(35)); continue }
+                guard binding.frame.matches(view), view.owner(at: step.point) == view.frontWindow else { return .uncertain }
+                guard view.time - sent >= max(settleTime, 0.18) else { try await Task.sleep(for: .milliseconds(35)); continue }
                 if step.expected == .moved {
-                    guard view.proves(step,after:old,sent:sent) else { try await Task.sleep(for:.milliseconds(35)); continue }
-                } else if !view.changedAtTarget(step,after:old) {
-                    try await Task.sleep(for:.milliseconds(35)); continue
+                    guard view.proves(step, after: old, sent: sent) else { try await Task.sleep(for: .milliseconds(35)); continue }
+                } else if !view.changedAtTarget(step, after: old) {
+                    try await Task.sleep(for: .milliseconds(35)); continue
                 }
                 guard let before = old.crop(old.activeRegion), let after = view.crop(view.activeRegion),
-                      !Perception.samePixels(before,after) else { return .uncertain }
-                let answer = try await model.compare(before:before,after:after,step:step)
+                      !Perception.samePixels(before, after) else { return .uncertain }
+                let answer = try await model.compare(before: before, after: after, step: step)
                 try Task.checkCancellation()
-                guard case .achieved(let evidence) = answer, !evidence.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
-                      let live = try io.read(), live.time >= view.time, live.fresh(view.key, now:clock), live.sameContext(as:view),
-                      live.owner(at:step.point) == live.frontWindow else { return .uncertain }
-                if let end = binding.end, live.owner(at:end) != live.frontWindow { return .uncertain }
+                guard case .achieved(let evidence) = answer, !evidence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      let live = try io.read(), live.time >= view.time, live.fresh(view.key, now: clock), live.sameContext(as: view),
+                      live.owner(at: step.point) == live.frontWindow else { return .uncertain }
+                if let end = binding.end, live.owner(at: end) != live.frontWindow { return .uncertain }
                 return .progress(evidence)
             }
             if view.proves(step, after: old, sent: sent) {
@@ -678,7 +681,8 @@ package actor VisualDesktop: Driving {
                   let window = old.frontWindow, view.frontWindow?.id == window.id,
                   let before = old.crop(window.bounds.intersection(old.key.bounds)),
                   let current = view.frontWindow, let after = view.crop(current.bounds.intersection(view.key.bounds)),
-                  current.bounds != window.bounds || old.fingerprint(for: window.bounds.intersection(old.key.bounds)) != view.fingerprint(for: current.bounds.intersection(view.key.bounds)),
+                  current.bounds != window.bounds ||
+                      old.fingerprint(for: window.bounds.intersection(old.key.bounds)) != view.fingerprint(for: current.bounds.intersection(view.key.bounds)),
                   !Perception.samePixels(before, after) else { continue }
             if let row = old.label(at: step.point, named: step.label), old.navigationTab(row),
                let title = view.title, old.title != title, title.tokens != step.label.tokens { return .uncertain }

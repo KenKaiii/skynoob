@@ -36,7 +36,10 @@ package struct Screen: Equatable, Sendable {
     var frameTime: Double?
     var scale: CGFloat?
     package static func == (lhs: Screen, rhs: Screen) -> Bool {
-        lhs.atBottom == rhs.atBottom && lhs.page == rhs.page && lhs.links == rhs.links && lhs.viewport == rhs.viewport && lhs.revision == rhs.revision && lhs.window == rhs.window && lhs.key == rhs.key && lhs.controls == rhs.controls && lhs.blocks == rhs.blocks && lhs.pixels == rhs.pixels
+        lhs.atBottom == rhs.atBottom && lhs.page == rhs.page && lhs.links == rhs.links &&
+            lhs.viewport == rhs.viewport && lhs.revision == rhs.revision && lhs.window == rhs.window &&
+            lhs.key == rhs.key && lhs.controls == rhs.controls && lhs.blocks == rhs.blocks &&
+            lhs.pixels == rhs.pixels
     }
     let revision: UInt64
     package let window: String

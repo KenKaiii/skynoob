@@ -48,7 +48,8 @@ import WebKit
         try await score(request, image: image, size: size, expected: target)
     }
 
-    static func website(_ url: URL, text: String, width: CGFloat) async throws {
+    static func website(_ address: String, text: String, width: CGFloat) async throws {
+        guard let url = URL(string: address) else { throw Issue("Invalid trial address") }
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: 810), configuration: config)
@@ -65,7 +66,7 @@ import WebKit
         guard let r = result as? [Double], r.count == 4 else { print(text, "no visible oracle"); return }
         let snap = try await web.takeSnapshot(configuration: nil)
         guard let image = snap.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Issue("no website snapshot") }
-        try await score("Click on " + text, image: image, size: web.bounds.size, expected: CGRect(x:r[0], y:r[1], width:r[2], height:r[3]))
+        try await score("Click on " + text, image: image, size: web.bounds.size, expected: CGRect(x: r[0], y: r[1], width: r[2], height: r[3]))
     }
 
     static func main() {
@@ -85,7 +86,7 @@ import WebKit
             try await native(["pencil", "car.fill", "fork.knife", "umbrella.fill", "link", "bag.fill"], request: "Tap the pencil icon", symbols: true)
             try await native(["magnifyingglass", "globe", "bus", "speaker.fill", "headphones", "leaf.fill"], request: "Press the magnifying glass icon", symbols: true)
             for (address, text, width) in [("https://www.postgresql.org/", "Documentation", 1140.0), ("https://www.djangoproject.com/", "Community", 1340.0)] {
-                do { try await website(URL(string: address)!, text: text, width: width) }
+                do { try await website(address, text: text, width: width) }
                 catch { print(text, "capture failed", type(of: error)) }
             }
             return
@@ -98,7 +99,7 @@ import WebKit
         try await native(["bell.fill", "cart.fill", "gift.fill", "airplane", "bookmark.fill", "globe"], request: "Click the bell icon", symbols: true)
         for (address, text, width) in [("https://example.org/", "Learn more", 800.0), ("https://www.python.org/", "Downloads", 1280.0),
                                       ("https://www.rust-lang.org/", "Learn", 1180.0), ("https://www.sqlite.org/", "Support", 1000.0)] {
-            do { try await website(URL(string: address)!, text: text, width: width) }
+            do { try await website(address, text: text, width: width) }
             catch { print(text, "capture failed", type(of: error)) }
         }
     }

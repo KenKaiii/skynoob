@@ -1,9 +1,21 @@
+import ApplicationServices
 import AVFoundation
 import Foundation
 import Testing
 @testable import Agent
 
 struct PermissionTests {
+    @Test func accessibilityValuesMustMatchTheRequestedType() throws {
+        let element = AXUIElementCreateSystemWide()
+        var point = CGPoint(x: 8, y: 13)
+        let position = try #require(AXValueCreate(.cgPoint, &point))
+        #expect(AXUIElement.checkedAttribute(element, as: AXUIElement.self) == element)
+        #expect(AXUIElement.checkedAttribute(position, as: AXValue.self) != nil)
+        #expect(AXUIElement.checkedAttribute(position, as: AXUIElement.self) == nil)
+        #expect(AXUIElement.checkedAttribute(element, as: AXValue.self) == nil)
+        #expect(AXUIElement.checkedAttribute("title" as CFString, as: AXUIElement.self) == nil)
+    }
+
     @Test func controlChecksNeverPromptAndPickUpSettingsChanges() {
         var prompted = [Bool]()
         var allowed = false

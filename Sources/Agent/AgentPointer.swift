@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 
 @MainActor protocol CursorSurface: Sendable {
     var position: CGPoint? { get }
@@ -6,72 +7,104 @@ import AppKit
     func visible(at point: CGPoint) -> Bool
 }
 
+/// The agent's own cursor: a small click-through window that follows the drawn cursor, so the hardware cursor stays where the owner left it.
 @MainActor package final class AgentPointer: CursorSurface {
+    private static let side: CGFloat = 240
     private var panel: NSPanel?
+    private var cursor: CursorView?
     private var expiry: Task<Void, Never>?
     private(set) var position: CGPoint?
     private var stopped = false
     package init() {}
 
-    private func overlay() -> NSPanel {
-        if let panel { return panel }
-        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 36, height: 40), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private func overlay() -> (NSPanel, CursorView) {
+        if let panel, let cursor { return (panel, cursor) }
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: Self.side, height: Self.side), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.ignoresMouseEvents = true
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.animationBehavior = .none
-        panel.contentView = Arrow(frame: CGRect(origin: .zero, size: panel.frame.size))
+        let cursor = CursorView(frame: CGRect(origin: .zero, size: panel.frame.size))
+        cursor.place = { [weak panel] spot in
+            // Whole points for the window, the remainder for the layer, so a slow glide stays smooth.
+            let half = Self.side / 2, x = spot.x - half, y = CGDisplayBounds(CGMainDisplayID()).height - spot.y - half
+            let origin = CGPoint(x: x.rounded(.down), y: y.rounded(.down))
+            if let panel, panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+            return CGPoint(x: half + x - origin.x, y: half + y - origin.y)
+        }
+        panel.contentView = cursor
         self.panel = panel
-        return panel
+        self.cursor = cursor
+        return (panel, cursor)
     }
-
-    func show(at point: CGPoint) {
-        guard !stopped, !Task.isCancelled else { return }
-        let window = overlay()
-        let origin = CGPoint(x: point.x - 3, y: CGDisplayBounds(CGMainDisplayID()).height - point.y - 37)
-        window.setFrameOrigin(origin)
-        if !window.isVisible { window.orderFrontRegardless() }
-        position = point
+    private var showing: Bool { panel?.isVisible == true }
+    private func linger() {
         expiry?.cancel()
+        // Long enough to still be there, and glide on, when the next step comes.
         expiry = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(1300)) } catch { return }
+            do { try await Task.sleep(for: .seconds(6)) } catch { return }
             self?.hide()
         }
     }
+
+    /// Glides to a point; the first time, or after hiding, it appears there.
+    func show(at point: CGPoint) {
+        guard !stopped, !Task.isCancelled else { return }
+        let (window, cursor) = overlay()
+        if !window.isVisible {
+            cursor.restart(at: point)
+            window.orderFrontRegardless()
+            if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion { cursor.reveal() }
+        } else if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            cursor.restart(at: point)
+        } else {
+            let from = cursor.motion.location(at: CACurrentMediaTime()) ?? point
+            cursor.feed(.move, at: point, duration: CursorMotion.travel(hypot(point.x - from.x, point.y - from.y)))
+        }
+        position = point
+        linger()
+    }
+    /// Seconds until the cursor reaches where it was last sent.
+    package var arrival: TimeInterval { showing ? max((cursor?.motion.arrival ?? 0) - CACurrentMediaTime(), 0) : 0 }
+    /// The button going down where the cursor is.
+    package func press() {
+        guard showing, let position else { return }
+        cursor?.feed(.down, at: position)
+        linger()
+    }
+    /// The button coming up; a press and release in one place leaves a ring.
+    package func release() {
+        guard showing, let position else { return }
+        cursor?.feed(.up, at: position)
+        linger()
+    }
+    /// Carries what is held to a point.
+    package func drag(to point: CGPoint) {
+        guard showing, !stopped else { return }
+        cursor?.feed(.drag, at: point)
+        position = point
+        linger()
+    }
     func visible(at point: CGPoint) -> Bool {
-        guard let panel, panel.isVisible, panel.ignoresMouseEvents, position == point else { return false }
-        return abs(panel.frame.minX + 3 - point.x) <= 1 && abs(CGDisplayBounds(CGMainDisplayID()).height - panel.frame.maxY + 3 - point.y) <= 1
+        guard let panel, panel.isVisible, panel.ignoresMouseEvents else { return false }
+        return position == point
     }
     package func hide() {
         expiry?.cancel()
+        cursor?.halt()
         panel?.orderOut(nil)
         position = nil
     }
     package func stop() { stopped = true; hide() }
-
-    private final class Arrow: NSView {
-        override func draw(_ dirtyRect: NSRect) {
-            let path = NSBezierPath()
-            path.move(to: CGPoint(x: 3, y: 37))
-            for (x,y) in [(5,10),(12,17),(19,4),(25,7),(18,20),(29,21)] {
-                path.line(to: NSPoint(x: x, y: y))
-            }
-            path.close()
-            path.lineJoinStyle = .round
-            NSColor.white.setStroke(); path.lineWidth = 4; path.stroke()
-            NSColor(srgbRed: 0.22, green: 0.92, blue: 0.76, alpha: 1).setFill(); path.fill()
-            NSColor(srgbRed: 0.03, green: 0.15, blue: 0.18, alpha: 1).setStroke(); path.lineWidth = 1.8; path.stroke()
-        }
-    }
 }
 
 enum WindowInput {
     static var userBusy: Bool {
-        !CGEventSource.flagsState(.hidSystemState).intersection([.maskCommand, .maskControl, .maskAlternate, .maskShift]).isEmpty ||
+        !CGEventSource.flagsState(.hidSystemState).isDisjoint(with: [.maskCommand, .maskControl, .maskAlternate, .maskShift]) ||
             [CGMouseButton.left, .right, .center].contains { CGEventSource.buttonState(.hidSystemState, button: $0) }
     }
 

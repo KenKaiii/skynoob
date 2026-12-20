@@ -51,7 +51,7 @@ extension ChoiceTests {
         let context = try AgentContext(goal: "click", screen: Screen("Test", controls), scene: ControlScene(), completed: [])
         #expect(context.truncated)
         #expect(Set(context.entries.map(\.id)).count == 72)
-        let payload = try JSONDecoder().decode([String:[String]].self, from: Data(context.payload().utf8))
+        let payload = try JSONDecoder().decode([String: [String]].self, from: Data(context.payload().utf8))
         #expect(payload["targets"]?.count == 72)
     }
 }

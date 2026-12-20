@@ -27,19 +27,19 @@ enum Authorization: Equatable {
               view.owner(at: step.point) == window, window.pid == view.key.pid else { reason = .window; return .blocked }
         guard step.binding == screen.observation, step.goal == request else { return .blocked }
         if let direct = step.direct {
-            guard direct.frame.observation == step.binding, direct.frame.matches(view, original:true),
+            guard direct.frame.observation == step.binding, direct.frame.matches(view, original: true),
                   step.targetID == 0, step.point == direct.point, step.destinationHit == nil || direct.end == step.destinationHit?.point,
                   !step.purpose.isEmpty else { return .blocked }
             if case .drag(let end) = step.input {
                 guard end == direct.end else { return .blocked }
             } else if direct.end != nil { return .blocked }
             for point in [direct.point, direct.end].compactMap({ $0 }) {
-                guard view.owner(at:point) == window else { reason = .window; return .blocked }
+                guard view.owner(at: point) == window else { reason = .window; return .blocked }
             }
         }
         for hit in [step.referenceHit, step.destinationHit].compactMap({ $0 }) {
             let item = hit.target
-            guard hit.window == window, (step.direct == nil ? hit.point == item.center : item.bounds.contains(hit.point)), item.enabled, item.state != .unknown,
+            guard hit.window == window, step.direct == nil ? hit.point == item.center : item.bounds.contains(hit.point), item.enabled, item.state != .unknown,
                   view.owner(at: hit.point) == window, window.exposed(item.bounds, in: view.windows),
                   view.key.bounds.contains(item.bounds) else { return .blocked }
         }
@@ -85,7 +85,9 @@ enum Authorization: Equatable {
                 guard let source = hit, let target = step.destinationHit, target.point == end,
                       !source.target.bounds.intersects(target.target.bounds) else { return .blocked }
             } else {
-                guard [hit, step.destinationHit].compactMap({ $0 }).allSatisfy({ $0.target.state == .momentary && $0.target.url == nil && !$0.target.toolbar }) else { return .blocked }
+                guard [hit, step.destinationHit].compactMap({ $0 }).allSatisfy({
+                    $0.target.state == .momentary && $0.target.url == nil && !$0.target.toolbar
+                }) else { return .blocked }
             }
             return .automatic
         case .type(let text):
@@ -130,7 +132,8 @@ struct InstalledApp: Sendable, Equatable {
     static let catalog: [InstalledApp] = {
         let roots = ["/System/Applications", "/System/Applications/Utilities", "/Applications"]
         return roots.flatMap { root in
-            ((try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: root), includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []).compactMap { file -> InstalledApp? in
+            let entries = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: root), includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+            return (entries ?? []).compactMap { file -> InstalledApp? in
                 guard file.pathExtension == "app", file != Bundle.main.bundleURL, file.resolvingSymlinksInPath().deletingLastPathComponent().path == root else { return nil }
                 return InstalledApp(name: file.deletingPathExtension().lastPathComponent, url: file)
             }

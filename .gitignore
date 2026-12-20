@@ -12,6 +12,7 @@ Skynoob.app/
 
 # Local tool state: screenshots, pasted images, backups, benchmark runs
 .gg/backups/
+.gg/browser/
 .gg/device/
 .gg/uploads/
 .bench/

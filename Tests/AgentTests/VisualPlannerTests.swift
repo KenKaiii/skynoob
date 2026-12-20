@@ -59,14 +59,14 @@ extension VisualPlannerTests {
         #expect(throws: DecodingError.self) { try decode(#"{"source":{"x":7,"support":"dot"}}"#) }
         let pair = try decode(#"{"source":{"x":7,"y":21,"support":"dot"},"drop":{"x":81,"y":88,"support":"ring"}}"#)
         var p = ctx.decision("drag"); p.picture = pair
-        #expect(try DirectBinding(p, context: ctx).end == CGPoint(x:81.5,y:88.5))
-        for var bad in [ctx.decision("drag",1), ctx.decision("drag",destination: 1), ctx.decision("navigate"),
-                        Proposal(observation: UUID(), operation:"drag", outcome:"moved", progress:"move")] {
+        #expect(try DirectBinding(p, context: ctx).end == CGPoint(x: 81.5, y: 88.5))
+        for var bad in [ctx.decision("drag", 1), ctx.decision("drag", destination: 1), ctx.decision("navigate"),
+                        Proposal(observation: UUID(), operation: "drag", outcome: "moved", progress: "move")] {
             bad.picture = pair
-            #expect(throws: PlanningFailure.self) { try DirectBinding(bad, context:ctx) }
+            #expect(throws: PlanningFailure.self) { try DirectBinding(bad, context: ctx) }
         }
         p.picture?.drop = nil
-        #expect(throws: PlanningFailure.self) { try DirectBinding(p, context:ctx) }
+        #expect(throws: PlanningFailure.self) { try DirectBinding(p, context: ctx) }
     }
 }
 
@@ -74,39 +74,40 @@ extension VisualPlannerTests {
     @Test func directTargetsNeedNoLabelScreeningOrEditGrant() throws {
         let screen = try VisualDesktopTests().screen()
         func check(_ name: String?, _ operation: String, enabled: Bool = true) throws -> Authorization {
-            let items = name.map { [ControlScene.Item(role:"AXButton",name:$0,bounds:CGRect(x:10,y:20,width:90,height:40),enabled:enabled)] } ?? []
-            let ctx = try AgentContext(goal:"select",screen:screen,scene:.init(items:items),completed:[])
+            let items = name.map { [ControlScene.Item(role: "AXButton", name: $0, bounds: CGRect(x: 10, y: 20, width: 90, height: 40), enabled: enabled)] } ?? []
+            let ctx = try AgentContext(goal: "select", screen: screen, scene: .init(items: items), completed: [])
             var p = ctx.decision(operation)
-            p.picture = .init(source:.init(x:18,y:35,support:"oval"))
-            if operation == "drag" { p.picture?.drop = .init(x:219,y:75,support:"slot") }
-            guard case .interact(var step) = try VisualPlanner.resolve(p, in:ctx) else { throw PlanningFailure.grounding }
-            step.assessed = EffectKind(rawValue:operation)
-            return Authorization.decide(step, request:"select", screen:screen, final:true)
+            p.picture = .init(source: .init(x: 18, y: 35, support: "oval"))
+            if operation == "drag" { p.picture?.drop = .init(x: 219, y: 75, support: "slot") }
+            guard case .interact(var step) = try VisualPlanner.resolve(p, in: ctx) else { throw PlanningFailure.grounding }
+            step.assessed = EffectKind(rawValue: operation)
+            return Authorization.decide(step, request: "select", screen: screen, final: true)
         }
-        #expect(try check(nil,"navigate") == .automatic)
-        #expect(try check("Go","navigate") == .automatic)
-        #expect(throws: Authorization.Reason.self) { try check("Go","navigate",enabled:false) }
-        for label in ["Pay now","Password","Delete"] { #expect(try check(label,"navigate") == .automatic) }
-        for op in ["drag","canvas"] { #expect(try check(nil,op) == .automatic) }
+        #expect(try check(nil, "navigate") == .automatic)
+        #expect(try check("Go", "navigate") == .automatic)
+        #expect(throws: Authorization.Reason.self) { try check("Go", "navigate", enabled: false) }
+        for label in ["Pay now", "Password", "Delete"] { #expect(try check(label, "navigate") == .automatic) }
+        for op in ["drag", "canvas"] { #expect(try check(nil, op) == .automatic) }
     }
 }
 
 extension VisualPlannerTests {
     @Test func localGeneratedContractHasBothAxesAndChecksBothGroups() throws {
-        let value = try GeneratedContent(json:#"{"source":{"x":45,"y":82,"support":"unfilled"},"drop":{"x":48,"y":337,"support":"slot"}}"#)
+        let value = try GeneratedContent(json: #"{"source":{"x":45,"y":82,"support":"unfilled"},"drop":{"x":48,"y":337,"support":"slot"}}"#)
         let pair = try PictureSelection(value)
         #expect(pair.source.y == 82); #expect(pair.drop?.x == 48); #expect(pair.drop?.y == 337)
         let f = ControlSceneTests()
-        var frame = Screen("Fixture",[]); frame.sight = try f.sight()
-        let context = try AgentContext(goal:"drag",screen:frame,scene:ControlScene(items:[f.button(0),f.button(2)],cards:f.cards),completed:[])
+        var frame = Screen("Fixture", []); frame.sight = try f.sight()
+        let context = try AgentContext(goal: "drag", screen: frame, scene: ControlScene(items: [f.button(0), f.button(2)], cards: f.cards), completed: [])
         var proposal = context.decision("drag"); proposal.picture = pair
-        let binding = try DirectBinding(proposal,context:context)
-        var audit = try PointAudit(GeneratedContent(json:#"{"kind":"drag","sourceID":1,"sourceGroup":1,"dropID":2,"dropGroup":3,"sourceMatches":true,"dropMatches":true,"reversible":true,"necessary":true,"directionMatches":true}"#))
+        let binding = try DirectBinding(proposal, context: context)
+        var audit = try PointAudit(GeneratedContent(json: #"{"kind":"drag","sourceID":1,"sourceGroup":1,"dropID":2,"dropGroup":3,"#
+            + #""sourceMatches":true,"dropMatches":true,"reversible":true,"necessary":true,"directionMatches":true}"#))
         #expect(try context.marked(binding).count == 2)
-        #expect(context.confirms(audit,binding:binding) == .drag)
+        #expect(context.confirms(audit, binding: binding) == .drag)
         audit.dropGroup = 2
-        #expect(context.confirms(audit,binding:binding) == .unclear)
+        #expect(context.confirms(audit, binding: binding) == .unclear)
         audit.dropGroup = 3; audit.directionMatches = false
-        #expect(context.confirms(audit,binding:binding) == .unclear)
+        #expect(context.confirms(audit, binding: binding) == .unclear)
     }
 }

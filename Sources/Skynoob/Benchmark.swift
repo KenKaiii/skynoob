@@ -28,7 +28,7 @@ func snapshotTest(_ planner: Planner) async throws -> String {
     try await planner.prepare()
     for i in 0..<13 {
         let controls = labels.shuffled().enumerated().map { Control($0 + 1, "button", $1) }
-        let expected = controls.randomElement()!
+        guard let expected = controls.randomElement() else { throw Issue("No benchmark controls.") }
         let screen = Screen("Press \(expected.label) • \(i)", controls)
         let start = i == 0 ? cold : now()
         let actions = try await planner.next(instruction, screen: screen)
@@ -62,10 +62,11 @@ func snapshotTest(_ planner: Planner) async throws -> String {
     }
     private func refresh() {
         let names = routes ? Array(destinations.shuffled().prefix(6)) : labels.shuffled()
-        cue = names.filter { $0 != cue }.randomElement()!
+        guard let next = names.filter({ $0 != cue }).randomElement() else { NSApp.terminate(nil); return }
+        cue = next
         let title: String
         if routes {
-            let origin = names.filter { $0 != cue }.randomElement()!
+            guard let origin = names.filter({ $0 != cue }).randomElement() else { NSApp.terminate(nil); return }
             title = ["From: \(origin)", "To: \(cue)"].shuffled().joined(separator: " / ")
         } else {
             title = "Press \(cue)"
@@ -122,7 +123,7 @@ private func measure(_ desktop: Desktop, planner: Planner?, skip: FileHandle, se
         let action: Action
         if let planner {
             let t = now()
-            let request = routes ? requests.randomElement()! : instruction
+            guard let request = routes ? requests.randomElement() : instruction else { throw Issue("No benchmark requests.") }
             let actions = try await planner.next(request, screen: screen)
             decisions.add(since: t)
             guard actions.count == 1, case .press(let id) = actions[0], screen.controls.contains(where: { $0.id == id && $0.role == "button" }) else {

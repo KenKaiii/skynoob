@@ -36,8 +36,8 @@ enum Navigation {
         // Speech recognition can leave a dictated separator as a word.
         for i in parts.indices where i > 0 && i + 1 < parts.count && parts[i].lowercased() == "dot" {
             let host = parts[i-1] + "." + parts[i+1]
-            guard (i < 2 || parts[i-2].lowercased() != "dot"),
-                  (i+2 >= parts.count || parts[i+2].lowercased() != "dot"),
+            guard i < 2 || parts[i-2].lowercased() != "dot",
+                  i+2 >= parts.count || parts[i+2].lowercased() != "dot",
                   destination(host, from: host) != nil else { continue }
             explicit.insert(host)
         }

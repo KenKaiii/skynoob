@@ -1,0 +1,63 @@
+import AppKit
+import Testing
+@testable import Agent
+
+@Suite @MainActor struct InputTests {
+    let window = Aim(pid: 500, window: 9, bounds: CGRect(x: -100, y: 0, width: 100, height: 100))
+    @Test func balancedAndModified() async throws {
+        var flags = [CGEventFlags](), points = [CGPoint](), codes = [CGKeyCode]()
+        let state = HeldInput(valid: { _ in true }, post: { event, target, mods in
+            #expect(target == window)
+            flags.append(mods)
+            switch event {
+            case .mouse(_, let point, _, _): points.append(point)
+            case .key(let key, _, _): codes.append(key)
+            case .wheel: break
+            }
+        })
+        try state.begin(window)
+        try state.key("shift", down: true)
+        try state.key("a", down: true)
+        try state.down(.zero, right: true, modifiers: KeyCombo.flags("alt+cmd"))
+        let path = [CGPoint(x: -30, y: 30), CGPoint(x: -25, y: 10)]
+        try await state.path(path)
+        state.releaseAll()
+        #expect(codes == [56, 0, 0, 56])
+        #expect(points.contains(path[0]) && points.suffix(2).allSatisfy { $0 == path[1] })
+        #expect(flags[2] == [.maskAlternate, .maskCommand, .maskShift])
+        #expect(flags.last?.isEmpty == true && state.status.isEmpty)
+    }
+    @Test func cancelledDragCannotReleaseNewerHold() async throws {
+        var last = CGPoint.zero, ups = [CGPoint]()
+        let state = HeldInput(valid: { _ in true }, post: { event, _, _ in
+            if case .mouse(let kind, let point, _, _) = event {
+                if kind == .leftMouseUp { ups.append(point) } else { last = point }
+            }
+        })
+        try state.begin(window)
+        try state.down(.zero, right: false, modifiers: [])
+        let token = state.epoch
+        let drag = Task { try await state.path([CGPoint(x: 9000, y: 0)]) }
+        try await Task.sleep(for: .milliseconds(30))
+        let stop = last
+        drag.cancel(); state.releaseAll()
+        try state.begin(window)
+        try state.down(.zero, right: false, modifiers: [])
+        _ = await drag.result
+        #expect(throws: Agent.Issue.self) { try state.check(token) }
+        #expect(ups == [stop] && state.dragging)
+        state.releaseAll()
+    }
+    @Test func timeoutAndTargetLoss() async throws {
+        for timeout in [true, false] {
+            var valid = true, sent = 0
+            let state = HeldInput(valid: { _ in valid }, post: { _, _, _ in sent += 1 })
+            if timeout { state.lifetime = .milliseconds(20) }
+            try state.begin(window); try state.key("control", down: true)
+            valid = timeout
+            // The release task and this test share the main actor; both may wake on the same turn.
+            for _ in 0..<32 where state.aim != nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(sent == 2 && state.aim == nil && !state.reason.isEmpty)
+        }
+    }
+}

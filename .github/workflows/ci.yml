@@ -19,7 +19,11 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      # swift build and swift test need the macOS 27 SDK (AppKit, ScreenCaptureKit),
-      # which Linux runners lack, so only the shell lint runs here.
+      # SwiftLint parses the sources on Linux; tests and builds need the macOS 27 SDK.
+      - name: Lint Swift
+        run: >-
+          docker run --rm --network none -v "$PWD:/repo:ro" -w /repo
+          ghcr.io/realm/swiftlint:0.65.0@sha256:a482729f4b58741875af1566f23397f3f6db300372756fc31606d0a4527fab9e
+          lint --strict --no-cache --reporter github-actions-logging
       - name: Lint shell scripts
         run: git ls-files -z -- '*.sh' '*.bash' | xargs -0 -r shellcheck

@@ -1,0 +1,155 @@
+import Foundation
+import Synchronization
+
+/// The connections to whatever model is in use, the same for every service. They are kept open between requests; when one has died
+/// underneath a request, that request is sent once more on a new one. What the system reports about each connection is kept for measuring.
+package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
+    package static let shared = Link()
+    package struct Tally: Sendable, Equatable {
+        /// Requests that went out on a connection that was already open, and on a new one.
+        package var reused = 0, fresh = 0
+        /// Time spent setting up those new connections, in ms.
+        package var setup = 0
+        /// Requests sent a second time because the connection had died.
+        package var redials = 0
+        package var transport = ""
+    }
+    private let tally = Mutex(Tally())
+    private let session = Mutex<URLSession?>(nil)
+    package var count: Tally { tally.withLock { $0 } }
+
+    private var pool: URLSession {
+        session.withLock { current in
+            if let current { return current }
+            let made = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+            current = made
+            return made
+        }
+    }
+    package func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        guard let last = metrics.transactionMetrics.last else { return }
+        tally.withLock { tally in
+            tally.transport = last.networkProtocolName ?? tally.transport
+            if last.isReusedConnection { tally.reused += 1 } else {
+                tally.fresh += 1
+                if let start = last.connectStartDate, let end = last.secureConnectionEndDate ?? last.connectEndDate { tally.setup += Int(end.timeIntervalSince(start) * 1000) }
+            }
+        }
+    }
+
+    /// Errors that mean the connection itself went away, not that the service refused or the request was wrong.
+    static func dropped(_ error: any Error) -> Bool {
+        guard let code = (error as? URLError)?.code else { return false }
+        return [.networkConnectionLost, .cannotConnectToHost, .secureConnectionFailed, .cannotFindHost, .dnsLookupFailed, .notConnectedToInternet].contains(code)
+    }
+    /// Runs `send`; when the connection died before the service answered, and `redial` is on, runs it once more.
+    static func attempt<Value>(redial: Bool, note: @Sendable () -> Void = {}, _ send: () async throws -> Value) async throws -> Value {
+        do { return try await send() }
+        catch {
+            guard redial, !Task.isCancelled, dropped(error) else { throw error }
+            note()
+            return try await send()
+        }
+    }
+    package func bytes(for request: URLRequest, redial: Bool = true) async throws -> (URLSession.AsyncBytes, URLResponse) {
+        let (bytes, response, _) = try await open(request, redial: redial)
+        return (bytes, response)
+    }
+
+    // Only opening the stream can redial, never a failure after headers or an emitted step.
+    func open(_ request: URLRequest, redial: Bool, preparing: Double? = nil,
+              beforeSend: () throws -> Void = {}) async throws -> (URLSession.AsyncBytes, URLResponse, ModelAttempt?) {
+        let pool = pool
+        var start = preparing
+        return try await Self.attempt(redial: redial, note: {
+            self.tally.withLock { $0.redials += 1 }
+            Marks.remark("connection had died, sent again")
+        }, {
+            try Task.checkCancellation()
+            try beforeSend()
+            let attempt = start.flatMap { Marks.current?.begin(.gpt, at: $0) }
+            attempt?.sent()
+            do {
+                let (bytes, response) = try await withTaskCancellationHandler {
+                    try await pool.bytes(for: request, delegate: attempt)
+                } onCancel: { attempt?.end(.canceled) }
+                attempt?.headers(response)
+                return (bytes, response, attempt)
+            } catch {
+                attempt?.fail(error)
+                if start != nil { start = Marks.now }
+                throw error
+            }
+        })
+    }
+    func catalog(_ request: URLRequest) async -> Data? {
+        guard let (data, response) = try? await pool.data(for: request), !Task.isCancelled,
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
+}
+
+// One physical request. The delegate retains only timings and fixed categories, never request or response data.
+final class ModelAttempt: NSObject, URLSessionTaskDelegate {
+    enum Route: String, Codable, CaseIterable { case gpt, jev, clef }
+    enum Terminal: String, Codable { case completed, deferred, failed, incomplete, canceled, rejected }
+    struct Sample: Codable, Sendable {
+        let route: Route
+        var prepareMs: Int?, connectMs: Int?, uploadMs: Int?, headersMs: Int?, textMs: Int?, stepMs: Int?, endMs: Int?, cancelMs: Int?
+        var decisionMs: Int?, blockedMs: Int?, leadMs: Int?, disagreed: Bool?
+        var reused: Bool?, http: Int?, won: Bool?, terminal: Terminal?
+        var input: Int?, cached: Int?, written: Int?, output: Int?, cost: Double?
+        static var times: [(String, KeyPath<Self, Int?>)] {
+            [("prepare", \.prepareMs), ("connect", \.connectMs), ("upload", \.uploadMs), ("headers", \.headersMs), ("first text", \.textMs),
+             ("first command", \.stepMs), ("decision", \.decisionMs), ("writer blocked", \.blockedMs), ("writer lead before late pick", \.leadMs),
+             ("canceled", \.cancelMs), ("end", \.endMs)]
+        }
+    }
+    private let start: Double
+    private let state: Mutex<Sample>
+    init(_ route: Route, start: Double) {
+        self.start = start
+        state = Mutex(Sample(route: route))
+    }
+    var sample: Sample { state.withLock { $0 } }
+    func update(_ body: (inout Sample) -> Void) { state.withLock { body(&$0) } }
+    func sent() { update { $0.prepareMs = Marks.ms(Marks.now - start) } }
+    // Text, headers, first step and end are offsets from send, not additive phases.
+    func mark(_ field: WritableKeyPath<Sample, Int?>) {
+        update { sample in
+            if sample[keyPath: field] == nil { sample[keyPath: field] = max(0, Marks.ms(Marks.now - start) - (sample.prepareMs ?? 0)) }
+        }
+    }
+    func headers(_ response: URLResponse) {
+        mark(\.headersMs)
+        update { $0.http = (response as? HTTPURLResponse)?.statusCode }
+    }
+    func end(_ status: Terminal) {
+        update { sample in
+            guard sample.terminal == nil else { return }
+            sample.terminal = status
+            sample.endMs = max(0, Marks.ms(Marks.now - start) - (sample.prepareMs ?? 0))
+            if status == .canceled { sample.cancelMs = sample.endMs }
+        }
+    }
+    func fail(_ error: any Error) {
+        end(Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled ? .canceled : .failed)
+    }
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        // Implementing the per-task callback intercepts the shared connection tally.
+        (session.delegate as? Link)?.urlSession(session, task: task, didFinishCollecting: metrics)
+        guard let transaction = metrics.transactionMetrics.last else { return }
+        func ms(_ from: Date?, _ to: Date?) -> Int? {
+            guard let from, let to, to >= from else { return nil }
+            return Marks.ms(to.timeIntervalSince(from))
+        }
+        update {
+            $0.reused = transaction.isReusedConnection
+            $0.connectMs = ms(transaction.connectStartDate, transaction.connectEndDate)
+            $0.uploadMs = ms(transaction.requestStartDate, transaction.requestEndDate)
+            if $0.headersMs == nil { $0.headersMs = ms(transaction.fetchStartDate, transaction.responseStartDate) }
+        }
+    }
+}

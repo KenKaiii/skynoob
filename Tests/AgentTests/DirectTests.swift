@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import CoreGraphics
 import Testing
 @testable import Agent
@@ -7,6 +8,8 @@ private let shot = Shot(jpeg: Data(), width: 960, height: 600, bounds: CGRect(x:
 
 @MainActor private final class RecordingHands: Acting {
     var moves = [Move]()
+    var previews = [CGPoint?]()
+    func preview(_ point: CGPoint?) { previews.append(point) }
     var failing: Move?
     func perform(_ move: Move) async throws -> String {
         if move == failing { throw Issue("no app named “Nope”") }
@@ -56,7 +59,7 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
 }
 
 @MainActor private func agent(_ brain: any Brain, _ hands: RecordingHands, _ log: Log) -> DirectAgent {
-    DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .seconds(30)) { log.states.append($0) }
+    DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .seconds(30), status: { log.states.append($0) })
 }
 
 @MainActor private func wait(_ done: () async -> Bool) async {
@@ -106,6 +109,73 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         #expect(hands.moves == [.openApp("Notes")])
         #expect(await brain.turns.last?.done.first?.contains("FAILED: no app named “Nope”") == true)
         #expect(log.states.last == .finished("Opened Notes"))
+    }
+
+    @Test func failureDiscardsTheRestOfTheBatchAndRechecksOnlyOnce() async throws {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1)
+        let brain = ScriptedBrain([
+            [Step(click), Step(.wait(0)), Step(.openApp("Nope")), Step(.type("stale")), Step(.done("wrong"))],
+            [Step(.type("corrected"))], [Step(.done("checked"))]
+        ])
+        let hands = RecordingHands(), log = Log(), captures = Mutex([String]())
+        hands.failing = .openApp("Nope")
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: {
+            captures.withLock { $0.append("normal") }; return shot
+        }, calm: { _, _ in }, status: { log.states.append($0) })
+        agent.recoveryEyes = { captures.withLock { $0.append("fresh") }; return shot }
+        agent.submit("complete the task")
+        await wait { log.ended }
+        #expect(hands.moves == [click, .wait(0), .type("corrected")])
+        #expect(captures.withLock { $0 } == ["normal", "fresh", "normal"])
+        let turns = await brain.turns
+        let next = try #require(turns.dropFirst().first)
+        #expect(next.recovering && next.text.contains(Briefing.recovery))
+        #expect(next.done == ["1. click → ATTEMPTED: sent", "2. wait 0ms → CONFIRMED: sent", "3. open_app Nope → FAILED: no app named “Nope”"])
+        #expect(!next.text.contains("Already done") && !next.text.contains("stale"))
+        #expect(turns.last?.recovering == false && turns.last?.text.contains(Briefing.recovery) == false)
+        #expect(log.states.last == .finished("checked"))
+        let archive = try #require(agent.memory.recent.first)
+        #expect(archive.steps.last == "4. type text → ATTEMPTED: sent" && !archive.transcript.contains("corrected"))
+    }
+
+    @Test func failedNonInputCommandsAlsoDiscardQueuedActions() async throws {
+        for move in [Move.remember("invalid"), .ink(.erase("all"))] {
+            let brain = ScriptedBrain([[Step(move), Step(.key("return")), Step(.done("wrong"))], [Step(.done("checked"))]])
+            let hands = RecordingHands(), log = Log(), agent = agent(brain, hands, log)
+            agent.submit("try it")
+            await wait { log.ended }
+            let turn = try #require(await brain.turns.last)
+            #expect(turn.recovering && turn.done.first?.contains("FAILED:") == true)
+            #expect(hands.moves.isEmpty && log.states.last == .finished("checked"))
+        }
+    }
+
+    @Test func visibleTargetsAndRecoveryAreExplainedToWritersAndPicker() async throws {
+        for coordinates in [Briefing.Coordinates.pixels, .thousand] {
+            let prompt = Briefing.instructions(coordinates)
+            #expect(prompt.contains(Briefing.visibility) && prompt.contains("without done"))
+            #expect(prompt.contains(Briefing.receipts) && !prompt.contains("Already done"))
+        }
+        let sent = Mutex(Data())
+        var turn = Turn(request: "show the result", earlier: [], done: ["1. scroll → FAILED: no pane"], app: "")
+        turn.recovering = true
+        for coordinates in [Briefing.Coordinates.pixels, .thousand] {
+            #expect(Briefing.request(turn, shot: shot, coordinates).contains("10% of the full picture height"))
+        }
+        let picker = JevBrain(send: { body in
+            sent.withLock { $0 = body }
+            return Data(#"{"answers":{"action":{"choice":"scroll_down","confidence":1},"last":{"noul":0}}}"#.utf8)
+        }, fallback: nil)
+        let steps = try await picker.next(turn, shot: shot)
+        #expect(steps.count == 1)
+        let body = try #require(try JSONSerialization.jsonObject(with: sent.withLock { $0 }) as? [String: Any])
+        let questions = try #require(body["questions"] as? [String: [String: Any]])
+        let action = try #require(questions["action"]?["instructions"] as? String)
+        #expect(action.contains(Briefing.visibility) && action.contains(Briefing.receipts))
+        #expect((questions["last"]?["instructions"] as? String)?.contains("check the next screenshot first") == true)
+        let state = try #require((body["state"] as? [Any])?.first as? String)
+        #expect(state.contains(Briefing.recovery) && state.contains("stepResults") && !state.contains("alreadyDone"))
+        #expect(state.contains("10% of the full picture height"))
     }
 
     @Test func standaloneStopEndsListeningButStopInsideARequestIsJustAWord() async {
@@ -163,7 +233,8 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
     @Test func wordsThatStopChangingCountAsFinishedWithoutWaitingForTheRecogniser() async {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log()
-        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(30)) { log.states.append($0) }
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(30),
+                                status: { log.states.append($0) })
         agent.ingest(said("open notes", final: false))
         await wait { log.ended }
         #expect(hands.moves == [.openApp("Notes")])
@@ -171,10 +242,26 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         #expect(await brain.turns.last?.speaking == false)
     }
 
+    @Test func expiredLeadingWaitReachesHandsOnceAndLaterWaitIsUnchanged() async {
+        var first = Step(.wait(0.25))
+        first.waitUntil = Marks.now - 1
+        for enabled in [true, false] {
+            let brain = ScriptedBrain([[first, Step(.key("tab")), Step(.wait(0.4)), Step(.done("ok"))]])
+            let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+            run.creditsQueuedWait = enabled
+            run.submit("wait then tab")
+            await wait { log.ended }
+            #expect(log.states.last == .finished("ok"))
+            #expect(hands.moves == [.wait(enabled ? 0 : 0.25), .key("tab"), .wait(0.4)])
+        }
+    }
+
     @Test func aLoneStopHaltsRunningWorkAndTakingOverLetsGo() async {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]], hold: true)
         let hands = RecordingHands(), log = Log()
         let first = agent(brain, hands, log)
+        var runs = [RunRecord]()
+        first.record = { runs.append($0) }
         first.ingest(said("open notes"))
         await wait { await brain.turns.contains { !$0.speaking } }
         first.ingest(said("stop", at: 3))
@@ -186,7 +273,9 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
 
         let second = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]], hold: true)
         let other = RecordingHands(), record = Log()
+        first.cancel()
         let next = agent(second, other, record)
+        next.record = { runs.append($0) }
         next.submit("open notes")
         await wait { await second.turns.count == 1 }
         #expect(next.busy)
@@ -195,6 +284,49 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         try? await Task.sleep(for: .milliseconds(60))
         #expect(record.states.last == .yielded)
         #expect(other.moves.isEmpty && !next.busy)
+        next.cancel()
+        #expect(runs.map(\.source) == ["voice", "typed"])
+        #expect(runs.map(\.outcome) == ["stopped by the user", "the user took over"])
+        #expect(runs.allSatisfy { $0.looks == 1 && $0.firstActionMs == nil && $0.actions == 0 })
+    }
+
+    @Test func immediateStopAndSupersededRequestsAreRecordedExactlyOnce() async {
+        let log = Log(), hands = RecordingHands()
+        let agent = agent(ScriptedBrain([[Step(.done("done"))]]), hands, log)
+        var runs = [RunRecord]()
+        agent.record = { runs.append($0) }
+        agent.hear("first", from: Marks.now - 1, to: Marks.now, final: true)
+        agent.submit("second")
+        await wait { log.ended }
+        agent.submit("third")
+        agent.cancel()
+        agent.cancel()
+        #expect(runs.map(\.source) == ["simulated", "typed", "typed"])
+        #expect(runs.map(\.outcome) == ["interrupted", "finished", "stopped by the user"])
+        #expect(runs.map(\.looks) == [0, 1, 0])
+        #expect(agent.timings?.contains("stopped by the user") == true)
+        let summary = RunLog.summary(runs)
+        #expect(summary.contains("1 finished, 1 stopped by the user"))
+        #expect(summary.contains("end of speech to finished: no data"))
+        #expect(summary.contains("request to finished:") && summary.contains("(n=1)"))
+    }
+
+    @Test func takeoverPreservesCompletedActionsAndTiming() async throws {
+        let brain = StreamingBrain(), hands = RecordingHands(), log = Log()
+        let agent = agent(brain, hands, log)
+        var runs = [RunRecord]()
+        agent.record = { runs.append($0) }
+        agent.submit("start")
+        await wait { !hands.moves.isEmpty }
+        agent.yield()
+        await brain.release()
+        let run = try #require(runs.first)
+        #expect(run.outcome == "the user took over" && run.actions == 1 && run.looks == 1)
+        #expect(run.firstActionMs != nil && run.decisionMs != nil && run.failed == 0)
+        agent.resumeLast()
+        agent.cancel(interrupted: true)
+        #expect(runs.map(\.outcome) == ["the user took over", "interrupted"])
+        #expect(runs.last?.actions == 0)
     }
 
     @Test func theModelsQuestionWaitsForAnAnswerAndTheAnswerGoesBackToIt() async {
@@ -216,7 +348,8 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
 
     @Test func runNumbersKeepLiveSpeechApartAndGiveMedianAndTail() {
         func run(_ source: String, _ first: Int, outcome: String = "finished") -> RunRecord {
-            var record = RunRecord(source: source, outcome: outcome, talkingMs: 2000, endAfterSpeechMs: first + 500, endMs: first + 2500, looks: 2, dropped: 1, actions: 2, failed: 0)
+            var record = RunRecord(source: source, outcome: outcome, talkingMs: 2000,
+                                   endAfterSpeechMs: first + 500, endMs: first + 2500, looks: 2, dropped: 1, actions: 2, failed: 0)
             record.brain = "GPT"; record.firstActionMs = first; record.firstActionAfterSpeechMs = first - 2000; record.decisionMs = first / 2; record.finalLagMs = 400
             return record
         }
@@ -229,6 +362,19 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         #expect(text.contains("first word to first action: median 2000 ms · 90th percentile 3000 ms · worst 3000 ms (n=3)"))
         #expect(text.contains("1 failed, 2 finished"))
         #expect(RunLog.summary([]) == "No runs recorded yet.")
+    }
+
+    @Test func phaseTotalsStayNumericAndOlderRecordsStillDecode() throws {
+        let old = RunRecord(source: "typed", outcome: "finished", talkingMs: 0, endAfterSpeechMs: 15, endMs: 15, looks: 2, dropped: 0, actions: 1, failed: 0)
+        var run = try JSONDecoder().decode(RunRecord.self, from: JSONEncoder().encode(old))
+        #expect(run.phasesMs == nil)
+        let a = Marks(), b = Marks()
+        a.measure(.capture, since: 0, until: 0.0014)
+        b.measure(.capture, since: 0, until: 0.0014)
+        b.measure(.writerBlocked, since: 1, until: 0)
+        run.phasesMs = Marks.totals([a, b])
+        #expect(run.phasesMs == ["capture": 3, "writerBlocked": 0])
+        #expect(RunLog.summary([old, run]).contains("total capture: median 3 ms · 90th percentile 3 ms · worst 3 ms (n=1)"))
     }
 
     @Test func oneLineCommandsAreReadTheWayTheModelWritesThem() {
@@ -275,7 +421,8 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
     @Test func jevPointsFastAndHandsWritingToTheOtherModel() async throws {
         func jev(_ json: String, fallback: (any Brain)?) -> JevBrain { JevBrain(send: { _ in Data(json.utf8) }, fallback: fallback) }
         let turn = Turn(request: "click Subscribe", earlier: [], done: [], app: "Safari")
-        let click = #"{"answers":{"action":{"type":"choice","choice":"click","confidence":0.97},"source":{"type":"box","box":{"left":0.4,"top":0.4,"right":0.6,"bottom":0.6},"confidence":0.9},"last":{"type":"noul","noul":0.95}}}"#
+        let click = #"{"answers":{"action":{"type":"choice","choice":"click","confidence":0.97},"#
+            + #""source":{"type":"box","box":{"left":0.4,"top":0.4,"right":0.6,"bottom":0.6},"confidence":0.9},"last":{"type":"noul","noul":0.95}}}"#
         let steps = try await jev(click, fallback: nil).next(turn, shot: shot)
         #expect(steps == [Step(.click(CGPoint(x: 1061, y: 651), right: false, count: 1), note: "Clicking"), Step(.done(""))])
         let written = [Step(.type("hello")), Step(.done(""))]
@@ -302,5 +449,2157 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         #expect(GGLogin.parse(Data(#"{"openrouter":{"accessToken":"x"}}"#.utf8)) == nil)
         #expect(OpenRouterKey.valid("sk-or-v1-" + String(repeating: "a", count: 64)))
         #expect(!OpenRouterKey.valid("sk-or-v1-short"))
+    }
+}
+
+private func lines(_ text: [String]) -> AsyncThrowingStream<String, any Error> {
+    AsyncThrowingStream { continuation in
+        for line in text { continuation.yield(line) }
+        continuation.finish()
+    }
+}
+
+@Suite struct AnyModelTests {
+    let shot = Shot(jpeg: Data(), width: 1000, height: 500, bounds: CGRect(x: 0, y: 0, width: 2000, height: 1000))
+
+    @Test func switchesParse() {
+        #expect(Tuning("before") == Tuning.before)
+        let tuning = Tuning("live=0,side=784,effort=none,priority=1")
+        #expect(!tuning.live && tuning.side == 784 && tuning.effort == "none" && tuning.priority && tuning.settle)
+    }
+
+    @Test func linesTolerateOtherModelsHabits() {
+        #expect(Reply.line("- click (500, 250) Search box", shot: shot) == Step(.click(CGPoint(x: 1001, y: 501), right: false, count: 1), note: "Search box"))
+        #expect(Reply.line("`key cmd+l`", shot: shot)?.move == .key("cmd+l`") || Reply.line("`key cmd+l`", shot: shot)?.move == .key("cmd+l"))
+        #expect(Reply.line("Sure, here are the commands:", shot: shot) == nil)
+    }
+
+    @Test func clickAliasesShareTheCommandAndPreviewParser() {
+        for (name, canonical) in [("double-click", "double"), ("double_click", "double"), ("doubleclick", "double"),
+                                  ("right-click", "right"), ("right_click", "right"), ("rightclick", "right")] {
+            let line = "  - \(name.uppercased()) 102,207 Item"
+            #expect(Reply.line(line, shot: shot) == Reply.line("\(canonical) 102,207 Item", shot: shot))
+            #expect(Reply.preview(line, shot: shot) == shot.point(102, 207))
+            #expect(Reply.preview("\(name) 102,20", shot: shot) == nil)
+            #expect(Reply.line("\(name) item", shot: shot) == nil)
+        }
+    }
+
+    @Test func aStreamedDoubleClickIsNotLostBeforeDone() async throws {
+        let brain = try #require(ChatBrain(ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m"), key: nil) { _ in
+            (200, lines([#"data: {"choices":[{"delta":{"content":"double-"}}]}"#,
+                         #"data: {"choices":[{"delta":{"content":"click 500,250 Item\ndone"}}]}"#, "data: [DONE]"]))
+        })
+        let response = try await brain.next(Turn(request: "open the item", earlier: [], done: [], app: ""), shot: shot)
+        #expect(response == [Step(.click(shot.point(500, 250), right: false, count: 2), note: "Item"), Step(.done(""))])
+    }
+
+    @Test func thousandScaleIsIndependentOfPictureSize() throws {
+        let frame = Briefing.frame(shot, .thousand)
+        // 750 of 1000 across a 2000-point-wide screen.
+        let point = try #require(Reply.line("click 750,500 x", shot: frame)?.move.clickPoint)
+        #expect(abs(point.x - 1501) < 2)
+        #expect(Briefing.instructions(.thousand).contains("0 to 1000") && !Briefing.instructions(.pixels).contains("0 to 1000"))
+    }
+
+    @Test func previewWaitsForBothNumbersAndUsesTheSameFrameAsTheCommand() {
+        for frame in [shot, Briefing.frame(shot, .thousand)] {
+            let expected = frame.point(123, 45.5)
+            for verb in ["click", "right", "double", "hover", "drag", "scroll"] {
+                #expect(Reply.preview("\(verb) 123,4", shot: frame) == nil)
+                #expect(Reply.preview("\(verb) 123,45.", shot: frame) == nil)
+                #expect(Reply.preview("\(verb) 123,45.5 ", shot: frame) == expected)
+                #expect(Reply.preview("- \(verb) (123, 45.5) rest", shot: frame) == expected)
+            }
+            #expect(Reply.preview("drag 123,45.5 321,999", shot: frame) == expected)
+            #expect(Reply.preview("type 123,45.5 text", shot: frame) == nil)
+            #expect(Reply.preview("click 123, ", shot: frame) == nil)
+        }
+    }
+
+    @Test @MainActor func streamedCoordinatesSteerOnlyTheOverlayUntilTheLineCompletes() async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+        defer { writer.finish() }
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m", coordinates: .thousand)
+        let brain = try #require(ChatBrain(choice, key: nil) { _ in (200, stream) })
+        let hands = RecordingHands(), log = Log(), frame = Briefing.frame(shot, .thousand)
+        let agent = DirectAgent(brain: HedgedBrain(brain), hands: hands, eyes: { [shot] in shot }, status: { log.states.append($0) })
+        agent.submit("go")
+        writer.yield(#"data: {"choices":[{"delta":{"content":"click 100,5"}}]}"#)
+        writer.yield(#"data: {"choices":[{"delta":{"content":"00 Ta"}}]}"#)
+        let point = frame.point(100, 500)
+        await wait { !hands.previews.isEmpty }
+        #expect(hands.previews == [point] && hands.moves.isEmpty)
+        writer.yield(#"data: {"choices":[{"delta":{"content":"rget\ndrag 700,300 "}}]}"#)
+        await wait { hands.previews.last == frame.point(700, 300) }
+        #expect(hands.moves == [.click(point, right: false, count: 1)])
+        agent.cancel()
+        writer.yield(#"data: {"choices":[{"delta":{"content":"900,800\ndone\n"}}]}"#)
+        await Task.yield()
+        #expect(hands.previews.last == .some(nil) && hands.moves.count == 1)
+    }
+
+    @Test @MainActor func aLatePartialDragCannotWinOrMoveOverTheWinningCommand() async throws {
+        let (slow, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+        defer { writer.finish() }
+        let calls = Mutex(0)
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+        let brain = try #require(ChatBrain(choice, key: nil) { _ in
+            let call = calls.withLock { $0 += 1; return $0 }
+            if call == 1 {
+                writer.yield(#"data: {"choices":[{"delta":{"content":"drag 10,20 "}}]}"#)
+                return (200, slow)
+            }
+            return (200, lines([#"data: {"choices":[{"delta":{"content":"click 400,200 Go\ndone\n"}}]}"#, "data: [DONE]"]))
+        })
+        let hedged = HedgedBrain(brain, floor: 0.08)
+        for _ in 0..<4 { hedged.learn(0.04) }
+        let hands = RecordingHands(), log = Log()
+        let agent = DirectAgent(brain: hedged, hands: hands, eyes: { [shot] in shot }, status: { log.states.append($0) })
+        agent.submit("go")
+        await wait { log.ended }
+        #expect(log.ended && calls.withLock { $0 } == 2)
+        #expect(hands.moves == [.click(shot.point(400, 200), right: false, count: 1)])
+        #expect(hands.previews.isEmpty || hands.previews.last == .some(nil))
+    }
+
+    @Test func chatFormatStreamsCommandsAndSendsThePicture() async throws {
+        let seen = Mutex<URLRequest?>(nil)
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "any-vision", extra: #"{"temperature":0}"#)
+        let brain = try #require(ChatBrain(choice, key: nil) { request in
+            seen.withLock { $0 = request }
+            return (200, lines([
+                #"data: {"choices":[{"delta":{"role":"assistant","content":"click 100,"}}]}"#,
+                #"data: {"choices":[{"delta":{"content":"50 Go\ntype hi"}}]}"#,
+                #"data: {"choices":[{"delta":{"content":"\ndone"}}]}"#,
+                "data: [DONE]"
+            ]))
+        })
+        let steps = try await brain.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot)
+        #expect(steps.map(\.summary) == ["click “Go”", "type “hi”", "done"])
+        let request = try #require(seen.withLock { $0 })
+        #expect(request.url?.absoluteString == "http://localhost:11434/v1/chat/completions")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+        let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any])
+        #expect(body["model"] as? String == "any-vision" && body["temperature"] as? Int == 0 && body["stream"] as? Bool == true)
+    }
+
+    @Test func chatFormatReportsARejectedKeyAsText() async throws {
+        let choice = ModelChoice(name: "Mine", address: "https://example.invalid/v1", model: "m")
+        let brain = try #require(ChatBrain(choice, key: "k") { _ in (401, lines([#"{"error":{"message":"bad key"}}"#])) })
+        await #expect(throws: Issue.self) { _ = try await brain.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot) }
+    }
+
+    @Test func credentialsBelongToOneServiceEndpoint() throws {
+        func account(_ address: String) -> String? { ModelStore.account(for: ModelChoice(name: "Test", address: address, model: "m")) }
+        let saved = try #require(account("https://example.invalid/v1"))
+        #expect(account("https://EXAMPLE.invalid:443/v1/") == saved)
+        for address in ["http://example.invalid/v1", "https://example.invalid:8443/v1", "https://example.invalid/V1", "https://example.invalid/v1?tenant=b"] {
+            #expect(account(address) != saved)
+        }
+        #expect(account("http://localhost:1234/v1") != account("http://localhost:11434/v1"))
+        #expect(account("https://openrouter.ai:443/api/v1/") == "openrouter")
+        for address in ["http://openrouter.ai/api/v1", "https://openrouter.ai:1234/api/v1", "https://openrouter.ai/other", "https://openrouter.ai/api/v1?tenant=b"] {
+            #expect(account(address) != "openrouter")
+        }
+    }
+
+    @Test @MainActor func failedCalibrationLeavesTheWorkingKeyAlone() async {
+        let choice = ModelChoice(name: "Test", address: "https://example.invalid/v1", model: "")
+        let writes = Mutex(0)
+        await #expect(throws: Agent.Issue.self) {
+            _ = try await ModelStore.add(choice, suppliedKey: UUID().uuidString, width: 100, height: 100) { _, _ in
+                writes.withLock { $0 += 1 }
+                return true
+            }
+        }
+        #expect(writes.withLock { $0 } == 0)
+    }
+
+    @Test func unfinishedRepliesNeverDispatchThePendingLine() async throws {
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+        let turn = Turn(request: "go", earlier: [], done: [], app: "")
+        let pending = #"data: {"choices":[{"delta":{"content":"key return"}}]}"#
+        let stop = #"data: {"choices":[{"finish_reason":"stop"}]}"#
+        let length = #"data: {"choices":[{"finish_reason":"length"}]}"#
+        for events in [[pending], [pending, length, "data: [DONE]"], [pending, "data: {", "data: [DONE]"]] {
+            let chat = try #require(ChatBrain(choice, key: nil) { _ in (200, lines(events)) })
+            let sent = Mutex([Step]())
+            await #expect(throws: Agent.Issue.self) {
+                try await chat.stream(turn, shot: shot) { step in sent.withLock { $0.append(step) } }
+            }
+            #expect(sent.withLock { $0.isEmpty })
+        }
+        let chat = try #require(ChatBrain(choice, key: nil) { _ in (200, lines([pending, stop])) })
+        #expect(try await chat.next(turn, shot: shot) == [Step(.key("return"))])
+    }
+
+    @Test func modelListRoundTripsAndOlderEntriesStillLoad() throws {
+        let old = try JSONDecoder().decode([ModelChoice].self, from: Data(#"[{"name":"A","address":"http://localhost:1234/v1","model":"m"}]"#.utf8))
+        #expect(old[0].coordinates == .pixels && old[0].local && old[0].host == "localhost")
+        let choice = ModelChoice(name: "B", address: "https://openrouter.ai/api/v1", model: "x/y", coordinates: .thousand, side: 1024)
+        #expect(try JSONDecoder().decode(ModelChoice.self, from: JSONEncoder().encode(choice)) == choice)
+    }
+
+    @Test func lateAnswerIsAskedAgainAndTheFirstCommandWins() async throws {
+        let calls = Mutex(0)
+        let slowThenFast = CountingBrain { number in
+            calls.withLock { $0 += 1 }
+            if number == 1 { try await Task.sleep(for: .seconds(5)) }
+            return [Step(.key(number == 1 ? "a" : "b"))]
+        }
+        let hedged = HedgedBrain(slowThenFast, floor: 0.05)
+        // Four quick answers teach it this model's usual pace.
+        let quick = HedgedBrain(CountingBrain { _ in [Step(.key("q"))] }, floor: 0.05)
+        for _ in 0..<4 { _ = try await quick.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot) }
+        #expect(quick.patience < 1)
+        for _ in 0..<4 { hedged.learn(0.04) }
+        let began = ProcessInfo.processInfo.systemUptime
+        let steps = try await hedged.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot)
+        #expect(steps == [Step(.key("b"))] && calls.withLock { $0 } == 2)
+        #expect(ProcessInfo.processInfo.systemUptime - began < 2)
+    }
+
+    @Test func promptAnswerIsNotAskedTwice() async throws {
+        let calls = Mutex(0)
+        let hedged = HedgedBrain(CountingBrain { _ in calls.withLock { $0 += 1 }; return [Step(.done(""))] })
+        #expect(try await hedged.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot) == [Step(.done(""))])
+        #expect(calls.withLock { $0 } == 1)
+    }
+}
+
+private final class CountingBrain: Brain {
+    private let count = Mutex(0)
+    private let reply: @Sendable (Int) async throws -> [Step]
+    init(_ reply: @escaping @Sendable (Int) async throws -> [Step]) { self.reply = reply }
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        let number = count.withLock { $0 += 1; return $0 }
+        return try await reply(number)
+    }
+}
+
+private extension Move {
+    var clickPoint: CGPoint? { if case .click(let point, _, _) = self { return point } else { return nil } }
+}
+
+@Suite @MainActor struct PacingTests {
+    @Test func waitsForAnOpenedAppToAppearBeforeTheNextStep() async throws {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.type("hello")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let waits = Mutex<[Bool]>([])
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, calm: { _, slow in waits.withLock { $0.append(slow) } },
+                                quiet: .milliseconds(5), lull: .seconds(30), status: { log.states.append($0) })
+        agent.submit("open notes and type hello")
+        for _ in 0..<400 where !log.ended { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(hands.moves == [.openApp("Notes"), .type("hello")])
+        #expect(waits.withLock { $0 } == [true])
+    }
+
+    @Test func aPauseInSpeechIsAskedAboutAtOnceButOnlyBelievedOnceTheWordsHaveStopped() async throws {
+        let brain = ScriptedBrain([[Step(.key("return")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(10), sure: .milliseconds(1500),
+                                status: { log.states.append($0) })
+        agent.ingest(said("press return", final: false))
+        var asked = false
+        for _ in 0..<200 where !asked {
+            try await Task.sleep(for: .milliseconds(5))
+            asked = await brain.turns.contains { !$0.speaking }
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        // The answer is back, but the words have not yet stood still long enough to be sure they are finished.
+        #expect(asked && hands.moves.isEmpty)
+        for _ in 0..<800 where !log.ended { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(hands.moves == [.key("return")])
+    }
+}
+
+@MainActor @Suite struct SpokenStopTests {
+    private func heard(_ text: String, _ from: Double, _ to: Double, final: Bool = false) -> Revision {
+        Revision(range: from..<to, words: [], transcript: Fragment(start: from, end: to, text: text, final: final))
+    }
+
+    /// The order and audio times measured with two recognisers listening: the stop word is reported before the late final for the sentence before it.
+    @Test func wordsFromBeforeASpokenStopCannotUndoItOrStartTheWorkAgain() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]], hold: true)
+        let hands = RecordingHands(), log = Log()
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(40),
+                                status: { log.states.append($0) })
+        agent.ingest(heard("Open the calculator and work out 12×4", 260.212, 265.252))
+        agent.ingest(heard(" Stop", 265.132, 266.997))
+        agent.ingest(heard("Open the calculator and work out 12×4 stop", 260.212, 267.172))
+        await wait { log.states.contains(.stopped) }
+        #expect(log.states.contains(.stopped))
+        agent.ingest(heard(" Stop.", 266.392, 267.952, final: true))
+        agent.ingest(heard("Open the calculator and work out 12×4", 261.952, 268.852, final: true))
+        await brain.release()
+        try? await Task.sleep(for: .milliseconds(80))
+        #expect(log.states.last == .stopped)
+        #expect(hands.moves.isEmpty)
+        #expect(await brain.turns.allSatisfy(\.speaking))
+
+        agent.ingest(heard(" now open the Notes app", 268.852, 269.812, final: true))
+        await wait { !hands.moves.isEmpty }
+        #expect(!hands.moves.isEmpty)
+        #expect(await brain.turns.last?.request.lowercased().contains("notes app") == true)
+    }
+
+    @Test func aStopThatGrowsIntoARequestIsStillARequest() async {
+        let brain = ScriptedBrain([[Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .seconds(30), status: { log.states.append($0) })
+        agent.ingest(heard(" Stop", 10, 10.6))
+        agent.ingest(heard(" Stop the music", 10, 11.4, final: true))
+        await wait { await brain.turns.contains { !$0.speaking } }
+        #expect(await brain.turns.last?.request.lowercased() == "stop the music")
+        #expect(!log.states.contains(.stopped))
+    }
+}
+
+/// Feeds the agent's ear the way a microphone would: loud while `speaking`, the room otherwise.
+private final class FakeMic: Sendable {
+    let hearing = Hearing()
+    private let loud = Mutex(false)
+    private let task = Mutex<Task<Void, Never>?>(nil)
+    init() {
+        hearing.begin(at: 0)
+        let now = ProcessInfo.processInfo.systemUptime
+        hearing.feed(level: 0.0005, audioEnd: now - 0.02, length: 0.01, now: now - 0.02)
+        task.withLock { $0 = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let now = ProcessInfo.processInfo.systemUptime
+                self.hearing.feed(level: self.loud.withLock { $0 } ? 0.1 : 0.0005, audioEnd: now, length: 0.005, now: now)
+                try? await Task.sleep(for: .milliseconds(5))
+            }
+        } }
+    }
+    func speak(_ on: Bool) { loud.withLock { $0 = on } }
+    deinit { task.withLock { $0?.cancel() } }
+}
+
+@MainActor @Suite struct EndpointTests {
+    private var now: Double { ProcessInfo.processInfo.systemUptime }
+    private func heard(_ text: String, from: Double, final: Bool = false) -> Revision {
+        let end = ProcessInfo.processInfo.systemUptime
+        return Revision(range: from..<end, words: [], transcript: Fragment(start: from, end: end, text: text, final: final))
+    }
+    private func make(_ brain: any Brain, _ hands: RecordingHands, _ log: Log, lull: Int, pause: Int?) -> DirectAgent {
+        DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(lull), sure: .milliseconds(lull),
+                    pause: pause.map { .milliseconds($0) }, status: { log.states.append($0) })
+    }
+    /// Says the words aloud to the fake microphone for a moment, hands over the transcript, and goes quiet.
+    private func say(_ text: String, to agent: DirectAgent, mic: FakeMic, from: Double? = nil) async -> Double {
+        let began = from ?? now
+        mic.speak(true)
+        try? await Task.sleep(for: .milliseconds(60))
+        agent.ingest(heard(text, from: began))
+        mic.speak(false)
+        return began
+    }
+
+    @Test func onlyCaughtUpWordsGetAHeadStartAndCorrectionsReplaceThePlan() async {
+        let brain = ScriptedBrain([[Step(.key("a"))], [Step(.key("b")), Step(.done(""))]])
+        let hands = RecordingHands(), mic = FakeMic()
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, lull: .milliseconds(750), sure: .milliseconds(750),
+                                pause: .milliseconds(90), steady: .milliseconds(500), status: { _ in })
+        agent.overlap = true
+        agent.hearing = mic.hearing
+        let start = now - 1
+        mic.speak(true)
+        try? await Task.sleep(for: .milliseconds(80))
+        mic.speak(false)
+        let end = now
+        agent.hear("press", from: start, to: end - 0.3, final: false)
+        try? await Task.sleep(for: .milliseconds(330))
+        #expect(await brain.turns.map(\.speaking) == [true])
+        agent.hear("press a", from: start, to: end, final: false)
+        await wait { await brain.turns.contains { !$0.speaking } }
+        #expect(now - end < 0.75)
+        #expect(await brain.turns.map(\.speaking) == [true, false])
+        #expect(hands.moves.isEmpty)
+        agent.hear("press b", from: start, to: end, final: true)
+        await wait { !agent.busy }
+        #expect(hands.moves == [.key("b")])
+        #expect(!Tuning().overlap && !Tuning.before.overlap && Tuning("overlap=1").overlap)
+    }
+
+    @Test func silenceAtTheMicrophoneAsksBeforeTheLullButTheAnswerWaitsForIt() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), mic = FakeMic()
+        let agent = make(brain, hands, log, lull: 700, pause: 60)
+        agent.hearing = mic.hearing
+        _ = await say("open notes", to: agent, mic: mic)
+        let quiet = now
+        await wait { await brain.turns.contains { !$0.speaking } }
+        let asked = now - quiet
+        #expect(asked < 0.4, "asked \(Int(asked * 1000)) ms after the sound stopped, lull is 700 ms")
+        // The plan is back at once, but nothing is done on the strength of a silence alone.
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(hands.moves.isEmpty)
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves.first == .openApp("Notes"))
+        #expect(now - quiet >= 0.6)
+    }
+
+    @Test func carryingOnAfterASilenceDropsThatQuestionAndNothingFromItRuns() async {
+        let brain = ScriptedBrain([[Step(.openApp("Too early")), Step(.done(""))], [Step(.openApp("Notes")), Step(.type("hello")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), mic = FakeMic()
+        let agent = make(brain, hands, log, lull: 600, pause: 60)
+        agent.hearing = mic.hearing
+        let began = await say("open notes", to: agent, mic: mic)
+        await wait { await brain.turns.contains { !$0.speaking } }
+        // A natural pause, then the rest of the sentence.
+        _ = await say("open notes and write hello", to: agent, mic: mic, from: began)
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves.first == .openApp("Notes"))
+        #expect(!hands.moves.contains(.openApp("Too early")))
+        #expect(await brain.turns.last { !$0.speaking }?.request == "open notes and write hello")
+    }
+
+    @Test func soundAfterTheEndpointHoldsTheAnswerUntilItGoesQuietAgain() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]], hold: true)
+        let hands = RecordingHands(), log = Log(), mic = FakeMic()
+        let agent = make(brain, hands, log, lull: 150, pause: 60)
+        agent.hearing = mic.hearing
+        _ = await say("open notes", to: agent, mic: mic)
+        await wait { await brain.turns.contains { !$0.speaking } }
+        // Deliver the answer during actual microphone frames, not before a busy test runner starts the mic.
+        let resumed = now
+        mic.speak(true)
+        await wait { mic.hearing.heard(after: resumed) != nil }
+        #expect(mic.hearing.heard(after: resumed) != nil)
+        await brain.release()
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(hands.moves.isEmpty)
+        mic.speak(false)
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves.first == .openApp("Notes"))
+    }
+
+    @Test func aRoomThatNeverGoesQuietDoesNotHoldTheAnswerForEver() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), mic = FakeMic()
+        let agent = make(brain, hands, log, lull: 150, pause: 60)
+        agent.hearing = mic.hearing
+        _ = await say("open notes", to: agent, mic: mic)
+        await wait { await brain.turns.contains { !$0.speaking } }
+        mic.speak(true)
+        let began = now
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves.first == .openApp("Notes"))
+        #expect(now - began < 2.5)
+    }
+
+    @Test func withNoSoundSignalTheLullDecidesAsBefore() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let agent = make(brain, hands, log, lull: 250, pause: 40)
+        agent.ingest(heard("open notes", from: now - 0.5))
+        try? await Task.sleep(for: .milliseconds(120))
+        #expect(await brain.turns.allSatisfy(\.speaking))
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves.first == .openApp("Notes"))
+    }
+
+    @Test func lettingGoOfTheTalkKeyEndsTheRequestAtOnce() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let agent = make(brain, hands, log, lull: 30_000, pause: nil)
+        agent.talk(true)
+        agent.ingest(heard("open notes", from: now - 0.5))
+        try? await Task.sleep(for: .milliseconds(60))
+        #expect(hands.moves.isEmpty)
+        agent.talk(false)
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves.first == .openApp("Notes"))
+    }
+
+    @Test func aReleaseBeforeTheFirstTranscriptEndsOnlyThatUtterance() async throws {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))], [Step(.key("tab")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let agent = make(brain, hands, log, lull: 30_000, pause: nil)
+        defer { agent.cancel() }
+        agent.talk(true)
+        let first = heard("open notes", from: now - 0.2)
+        agent.talk(false)
+        agent.ingest(first)
+        await wait { log.ended }
+        #expect(hands.moves == [.openApp("Notes")])
+        let later = now
+        agent.ingest(heard("press tab", from: later))
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(hands.moves == [.openApp("Notes")])
+        agent.ingest(heard("press tab", from: later, final: true))
+        await wait { !agent.busy }
+        #expect(hands.moves == [.openApp("Notes"), .key("tab")])
+    }
+
+    @Test func steadyNoiseIsTheRoomAndAVoiceStandsClearOfIt() {
+        let hearing = Hearing()
+        hearing.begin(at: 100)
+        var clock = 10.0, audio = 0.0
+        func feed(_ level: Float, for seconds: Double) {
+            var left = seconds
+            while left > 0 { clock += 0.02; audio += 0.02; left -= 0.02; hearing.feed(level: level, audioEnd: audio, length: 0.02, now: clock) }
+        }
+        feed(0.02, for: 4)
+        #expect(hearing.sound(now: clock) == nil, "a steady hum is not a voice")
+        feed(0.2, for: 0.5)
+        let voice = hearing.sound(now: clock)
+        #expect(voice != nil)
+        #expect(abs((voice?.end ?? 0) - (100 + audio)) < 0.001, "on the recogniser's clock")
+        #expect(abs((voice?.end ?? 0) - (voice?.start ?? 0) - 0.5) < 0.05)
+        feed(0.02, for: 0.3)
+        #expect(hearing.sound(now: clock)?.at ?? 0 < clock - 0.25, "the voice has stopped")
+        #expect(hearing.sound(now: clock + 1) == nil, "a microphone that stopped reporting is not trusted")
+    }
+}
+
+@Suite struct RequestTests {
+    private func parts(_ body: [String: Any]) -> [String] {
+        let messages = body["messages"] as? [[String: Any]] ?? []
+        return ((messages.last?["content"] as? [[String: Any]]) ?? []).compactMap { $0["type"] as? String }
+    }
+    private let turn = Turn(request: "go", earlier: [], done: [], app: "")
+
+    @Test func thePictureGoesBeforeTheWordsUnlessSwitchedOff() throws {
+        let choice = ModelChoice(name: "Any", address: "http://localhost:11434/v1", model: "order-test")
+        let now = try #require(ChatBrain(choice, key: nil) { _ in (200, lines([])) })
+        #expect(parts(now.body(turn, shot: shot, plain: false)) == ["image_url", "text"])
+        let before = try #require(ChatBrain(choice, key: nil, tuning: Tuning("first=0")) { _ in (200, lines([])) })
+        #expect(parts(before.body(turn, shot: shot, plain: false)) == ["text", "image_url"])
+        #expect(now.body(turn, shot: shot, plain: false)["stream_options"] != nil)
+        #expect(now.body(turn, shot: shot, plain: true)["stream_options"] == nil)
+    }
+
+    @Test func onlyCalibratedModelsReuseInstructionsAcrossFreshPictures() throws {
+        func messages(_ tuning: Tuning, marked: Bool = true, plain: Bool = false, after: Bool = false) throws -> [[String: Any]] {
+            let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m", marks: marked)
+            let brain = try #require(ChatBrain(choice, key: nil, tuning: tuning))
+            var request = turn
+            if after { request.done = ["scrolled"] }
+            let frame = Shot(jpeg: Data([after ? 2 : 1]), width: 1, height: 1, bounds: .zero)
+            return try #require(brain.body(request, shot: frame, plain: plain)["messages"] as? [[String: Any]])
+        }
+        let text = Briefing.instructions(.pixels)
+        let reuse = Tuning("prefix=1")
+        #expect(!Tuning().prefix && !Tuning.before.prefix && reuse.prefix)
+        for result in try [messages(reuse, marked: false), messages(reuse, plain: true), messages(Tuning("prefix=1,first=0")), messages(Tuning.before)] {
+            #expect(result[0]["content"] is String)
+            #expect(!String(describing: result).contains("cache_control"))
+        }
+        let old = try messages(Tuning())
+        #expect(old[0]["content"] as? String == text)
+        #expect((old[1]["content"] as? [[String: Any]])?.first?["cache_control"] != nil)
+        for after in [false, true] {
+            let result = try messages(reuse, after: after)
+            let system = try #require((result[0]["content"] as? [[String: Any]])?.first)
+            #expect(system["text"] as? String == text)
+            #expect((system["cache_control"] as? [String: String])?["type"] == "ephemeral")
+            let image = try #require((result[1]["content"] as? [[String: Any]])?.first)
+            #expect((image["cache_control"] == nil) == after)
+            #expect((image["image_url"] as? [String: String])?["url"] == "data:image/jpeg;base64," + (after ? "Ag==" : "AQ=="))
+        }
+    }
+
+    @Test func aServiceThatTurnsDownTheExtrasIsAskedAgainPlainlyAndRemembered() async throws {
+        /// For each request sent: whether it carried the extras, and the order of its parts.
+        let sent = Mutex<[String]>([])
+        let choice = ModelChoice(name: "Strict", address: "http://localhost:11434/v1", model: "strict-\(UInt64.random(in: 0..<UInt64.max))")
+        let brain = try #require(ChatBrain(choice, key: nil) { request in
+            let text = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+            let extras = text.contains("stream_options")
+            let pictureFirst = (text.range(of: "image_url")?.lowerBound ?? text.endIndex) < (text.range(of: "\"type\":\"text\"")?.lowerBound ?? text.startIndex)
+            sent.withLock { $0.append("\(extras ? "extras" : "plain")\(pictureFirst ? "" : ", words first")") }
+            if extras { return (400, lines([#"{"error":{"message":"unknown field stream_options"}}"#])) }
+            return (200, lines([#"data: {"choices":[{"delta":{"content":"click 10,10 Go\ndone"}}]}"#, "data: [DONE]"]))
+        })
+        #expect(try await brain.next(turn, shot: shot).map(\.summary) == ["click “Go”", "done"])
+        _ = try await brain.next(turn, shot: shot)
+        // Asked again without the extras, picture still sent first, and the extras are not tried a second time.
+        #expect(sent.withLock { $0 }.count == 3)
+        #expect(sent.withLock { $0 }.first == "extras")
+        #expect(sent.withLock { $0 }.dropFirst().allSatisfy { $0.hasPrefix("plain") })
+    }
+
+    @Test func whatTheServiceSaysItUsedIsKeptWithTheQuestion() async throws {
+        let choice = ModelChoice(name: "Counts", address: "http://localhost:11434/v1", model: "usage-test")
+        let brain = try #require(ChatBrain(choice, key: nil) { _ in
+            (200, lines([
+                #"data: {"choices":[{"delta":{"content":"done"}}]}"#,
+                #"data: {"choices":[],"usage":{"prompt_tokens":2406,"completion_tokens":21,"prompt_tokens_details":{"cached_tokens":2349},"cost":0.00004}}"#,
+                "data: [DONE]"
+            ]))
+        })
+        let marks = Marks()
+        _ = try await Marks.$current.withValue(marks) { try await brain.next(turn, shot: shot) }
+        #expect(marks.use == Marks.Use(input: 2406, cached: 2349, output: 21, cost: 0.00004, reported: true))
+        #expect(marks.detail.contains("2349 of them from the service's cache"))
+    }
+
+    @Test func aDeadConnectionIsRedialledOnceAndOnlyThat() async throws {
+        let calls = Mutex(0)
+        func send(failing error: (any Error)?, times: Int) -> () async throws -> String {
+            { let n = calls.withLock { $0 += 1; return $0 }; if let error, n <= times { throw error }; return "ok" }
+        }
+        #expect(try await Link.attempt(redial: true, send(failing: URLError(.networkConnectionLost), times: 1)) == "ok")
+        #expect(calls.withLock { $0 } == 2)
+        calls.withLock { $0 = 0 }
+        await #expect(throws: URLError.self) { _ = try await Link.attempt(redial: true, send(failing: URLError(.networkConnectionLost), times: 2)) }
+        #expect(calls.withLock { $0 } == 2, "one more try, not a loop")
+        calls.withLock { $0 = 0 }
+        await #expect(throws: URLError.self) { _ = try await Link.attempt(redial: false, send(failing: URLError(.networkConnectionLost), times: 1)) }
+        #expect(calls.withLock { $0 } == 1, "switched off: the old behaviour")
+        calls.withLock { $0 = 0 }
+        await #expect(throws: URLError.self) { _ = try await Link.attempt(redial: true, send(failing: URLError(.badServerResponse), times: 1)) }
+        #expect(calls.withLock { $0 } == 1, "a refusal from the service is not a dead connection")
+        // A request the agent has already cancelled is not sent again.
+        calls.withLock { $0 = 0 }
+        let cancelled = Task { () -> String? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try? await Link.attempt(redial: true, send(failing: URLError(.networkConnectionLost), times: 1))
+        }
+        #expect(await cancelled.value == nil)
+        #expect(calls.withLock { $0 } == 1)
+    }
+}
+
+@MainActor private final class FakeShortcuts: Shortcuts {
+    var step: Step?
+    var asked = [String]()
+    var moved = true
+    init(_ step: Step?) { self.step = step }
+    func watch(_ step: Step) async -> @Sendable () async -> Bool { let moved = moved; return { moved } }
+    func fits(_ request: String) -> Bool { ScrollWords.parse(request) != nil }
+    func step(for request: String) async -> Step? { asked.append(request); return step }
+}
+
+@MainActor @Suite struct LocalScrollTests {
+    @Test func plainScrollRequestsAreReadAndEverythingElseIsNot() {
+        func ask(_ text: String) -> ScrollAsk? { ScrollWords.parse(text) }
+        #expect(ask("scroll down") == ScrollAsk(dx: 0, dy: 1, amount: .usual))
+        #expect(ask("Scroll down.") == ScrollAsk(dx: 0, dy: 1, amount: .usual))
+        #expect(ask("please scroll up a bit") == ScrollAsk(dx: 0, dy: -1, amount: .little))
+        #expect(ask("can you scroll down the page") == ScrollAsk(dx: 0, dy: 1, amount: .usual))
+        #expect(ask("scroll back up") == ScrollAsk(dx: 0, dy: -1, amount: .usual, back: true))
+        #expect(ask("scroll to the bottom") == ScrollAsk(dx: 0, dy: 1, amount: .end))
+        #expect(ask("scroll right") == ScrollAsk(dx: 1, dy: 0, amount: .usual))
+        #expect(ask("scroll down 394 pixels") == ScrollAsk(dx: 0, dy: 1, amount: .pixels(394)))
+        #expect(ask("scroll down by 200 px") == ScrollAsk(dx: 0, dy: 1, amount: .pixels(200)))
+        #expect(ask("scroll down two pages") == ScrollAsk(dx: 0, dy: 1, amount: .pages(2)))
+        #expect(ask("scroll up half a page") == ScrollAsk(dx: 0, dy: -1, amount: .pages(0.5)))
+        #expect(ask("scroll down twice") == ScrollAsk(dx: 0, dy: 1, amount: .times(2)))
+        #expect(ask("scroll down 3 times please") == ScrollAsk(dx: 0, dy: 1, amount: .times(3)))
+        // Anything that needs to see the screen or names a place is not for it.
+        for other in ["scroll down until you see pricing", "scroll to the bottom of the comments",
+                      "scroll down to the comments", "scroll the sidebar down", "scroll down in the left panel",
+                      "scroll", "scroll down and click sign in", "open safari", "scroll down the list",
+                      "scroll down 0 pixels", "scroll down 40 pages", "stop scrolling", "scroll down a few lines"] {
+            #expect(ask(other) == nil, "“\(other)” goes to the model")
+        }
+    }
+
+    @Test func localScrollLimitsApplyToEverySpelling() {
+        for unit in ["page", "pages", "time", "times"] {
+            #expect(ScrollWords.parse("scroll down 10 \(unit)") != nil)
+            #expect(ScrollWords.parse("scroll down 11 \(unit)") == nil)
+        }
+        for unit in ["pixel", "pixels", "px", "point", "points"] {
+            #expect(ScrollWords.parse("scroll up 20000 \(unit)")?.amount == .pixels(20_000))
+            #expect(ScrollWords.parse("scroll up 20001 \(unit)") == nil)
+        }
+    }
+
+    @Test func anAmountTheyNamedIsKeptAndTheUsualOneFollowsThePane() {
+        #expect(ScrollAsk(dx: 0, dy: 1, amount: .pixels(394)).distance(in: 900) == 394)
+        #expect(ScrollAsk(dx: 0, dy: 1, amount: .pixels(394)).distance(in: 200) == 394)
+        #expect(ScrollAsk(dx: 0, dy: 1, amount: .usual).distance(in: 1000) == 700)
+        #expect(ScrollAsk(dx: 0, dy: 1, amount: .usual).distance(in: 400) == 280)
+        #expect(ScrollAsk(dx: 0, dy: 1, amount: .little).distance(in: 1000) == 250)
+        #expect(ScrollAsk(dx: 0, dy: 1, amount: .pages(2)).distance(in: 1000) == 1800)
+    }
+
+    @Test func onlyAPaneThatCannotBeMistakenIsChosen() {
+        let window = CGRect(x: 0, y: 0, width: 1000, height: 800)
+        let page = CGRect(x: 0, y: 60, width: 1000, height: 740), side = CGRect(x: 0, y: 60, width: 240, height: 740), list = CGRect(x: 240, y: 60, width: 760, height: 740)
+        func sample(_ x: CGFloat, _ y: CGFloat, _ panes: [CGRect], unread: Bool = false) -> Panes.Sample { .init(point: CGPoint(x: x, y: y), panes: panes, unread: unread) }
+        // One pane: chosen, at the sample nearest its middle.
+        let one = Panes.choose([sample(250, 240, [page]), sample(500, 400, [page]), sample(750, 560, [page]), sample(500, 20, [])], focus: nil, window: window)
+        #expect(one?.point == CGPoint(x: 500, y: 400) && one?.size == page.size)
+        // Two panes side by side and the keyboard in neither: not certain.
+        let two = [sample(120, 400, [side]), sample(500, 400, [list]), sample(750, 400, [list])]
+        #expect(Panes.choose(two, focus: nil, window: window) == nil)
+        #expect(Panes.choose(two, focus: [], window: window) == nil)
+        // The keyboard is in the list and the list is much the larger: the list.
+        #expect(Panes.choose(two, focus: [list], window: window)?.point == CGPoint(x: 500, y: 400))
+        // The keyboard is in the narrow side pane, where an app may simply have left it: not certain.
+        #expect(Panes.choose(two, focus: [side], window: window) == nil)
+        // Two panes of much the same size: the keyboard alone does not settle it.
+        let left = CGRect(x: 0, y: 60, width: 480, height: 740), right = CGRect(x: 480, y: 60, width: 520, height: 740)
+        #expect(Panes.choose([sample(250, 400, [left]), sample(750, 400, [right])], focus: [right], window: window) == nil)
+        // A pane inside the page, anywhere in it: not certain, even with the keyboard there.
+        let inner = CGRect(x: 600, y: 300, width: 300, height: 300)
+        let nested = [sample(250, 240, [page]), sample(500, 400, [page]), sample(750, 400, [inner, page])]
+        #expect(Panes.choose(nested, focus: nil, window: window) == nil)
+        #expect(Panes.choose(nested, focus: [page], window: window) == nil)
+        // A page whose contents are not being reported could hide panes: not certain.
+        #expect(Panes.choose([sample(500, 400, [page], unread: true)], focus: nil, window: window) == nil)
+        // A web page may hold a pane the browser does not report: not certain, unless that experiment is switched on.
+        let site = [Panes.Sample(point: CGPoint(x: 500, y: 400), panes: [page], web: true)]
+        #expect(Panes.choose(site, focus: [page], window: window) == nil)
+        #expect(Panes.choose(site, focus: [page], window: window, pages: true)?.point == CGPoint(x: 500, y: 400))
+        // One pane found, but the keyboard is in another one too narrow to have been sampled: not certain.
+        #expect(Panes.choose([sample(500, 400, [list]), sample(750, 400, [list])], focus: [CGRect(x: 0, y: 60, width: 150, height: 740)], window: window) == nil)
+        // The one pane there is covers only a corner of the window: not certain.
+        #expect(Panes.choose([sample(120, 400, [side]), sample(500, 400, []), sample(750, 400, []), sample(500, 600, [])], focus: nil, window: window) == nil)
+        // A scroll area and the page inside it share a frame: one pane.
+        let wrapper = CGRect(x: 0, y: 60, width: 1000, height: 756)
+        #expect(Panes.same(page, wrapper))
+        // Nothing scrolls: nothing to choose.
+        #expect(Panes.choose([sample(500, 400, [])], focus: nil, window: window) == nil)
+    }
+
+    private func make(_ brain: any Brain, _ hands: RecordingHands, _ log: Log, _ shortcuts: FakeShortcuts, moved: Bool = true) -> DirectAgent {
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(120), sure: .milliseconds(120),
+                                status: { log.states.append($0) })
+        shortcuts.moved = moved
+        agent.shortcuts = shortcuts
+        return agent
+    }
+    private func heard(_ text: String, final: Bool = false) -> Revision {
+        let now = ProcessInfo.processInfo.systemUptime
+        return Revision(range: (now - 0.4)..<now, words: [], transcript: Fragment(start: now - 0.4, end: now, text: text, final: final))
+    }
+    private let glide = Step(.glide(CGPoint(x: 500, y: 400), dx: 0, dy: 560), note: "the only scrolling pane in the window")
+
+    @Test func aCertainScrollRunsHereAndTheModelIsNotAskedTheFinishedRequest() async {
+        let brain = ScriptedBrain([[Step(.scroll(CGPoint(x: 1, y: 1), dx: 0, dy: 5)), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), shortcuts = FakeShortcuts(glide)
+        let agent = make(brain, hands, log, shortcuts)
+        agent.submit("scroll down")
+        await wait { log.states.contains { if case .finished = $0 { true } else { false } } }
+        #expect(hands.moves == [glide.move])
+        #expect(await brain.turns.isEmpty)
+        #expect(agent.memory.recent.first?.steps.first?.contains("CONFIRMED:") == true)
+        #expect(agent.timings?.contains("no model") == true)
+    }
+
+    @Test func anUncertainScrollGoesToTheModelUntouched() async {
+        let model = Step(.scroll(CGPoint(x: 300, y: 300), dx: 0, dy: 5))
+        let brain = ScriptedBrain([[model, Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), shortcuts = FakeShortcuts(nil)
+        let agent = make(brain, hands, log, shortcuts)
+        agent.submit("scroll down")
+        await wait { log.states.contains { if case .finished = $0 { true } else { false } } }
+        #expect(hands.moves == [model.move])
+        #expect(await brain.turns.count == 1)
+        #expect(shortcuts.asked == ["scroll down"])
+    }
+
+    @Test func whenNothingMovedTheModelIsToldAndCarriesOn() async {
+        let brain = ScriptedBrain([[Step(.done("already at the end"))]])
+        let hands = RecordingHands(), log = Log(), shortcuts = FakeShortcuts(glide)
+        let agent = make(brain, hands, log, shortcuts, moved: false)
+        agent.submit("scroll down")
+        await wait { log.states.contains { if case .finished = $0 { true } else { false } } }
+        #expect(hands.moves == [glide.move])
+        #expect(await brain.turns.last?.done.first?.contains("ATTEMPTED:") == true)
+        #expect(await brain.turns.last?.done.first?.contains("nothing on the screen moved") == true)
+    }
+
+    @Test func aSpokenScrollWaitsUntilTheyHaveReallyFinishedSoALaterAmountIsHeard() async {
+        let brain = ScriptedBrain([[Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), shortcuts = FakeShortcuts(glide)
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(60), sure: .milliseconds(400),
+                                status: { log.states.append($0) })
+        agent.shortcuts = shortcuts
+        // Both transcripts revise the same audio, even if other AppKit tests hold the main thread.
+        let start = ProcessInfo.processInfo.systemUptime - 1
+        agent.ingest(said("scroll down", at: start, final: false))
+        // The words have paused, but not for long enough to be sure: nothing is scrolled yet.
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(hands.moves.isEmpty)
+        shortcuts.step = Step(.glide(CGPoint(x: 500, y: 400), dx: 0, dy: 394), note: "the only scrolling pane in the window")
+        agent.ingest(said("scroll down 394 pixels", at: start + 0.2, final: false))
+        await wait { !hands.moves.isEmpty }
+        #expect(hands.moves == [.glide(CGPoint(x: 500, y: 400), dx: 0, dy: 394)])
+        #expect(shortcuts.asked.last == "scroll down 394 pixels")
+    }
+
+    @Test func aRequestThatIsNotAPlainScrollNeverTouchesTheShortcut() async {
+        let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
+        let hands = RecordingHands(), log = Log(), shortcuts = FakeShortcuts(glide)
+        let agent = make(brain, hands, log, shortcuts)
+        agent.submit("scroll down until you see the pricing table")
+        await wait { log.states.contains { if case .finished = $0 { true } else { false } } }
+        #expect(shortcuts.asked.isEmpty)
+        #expect(hands.moves == [.openApp("Notes")])
+    }
+}
+
+@Suite struct SnapTests {
+    private let left = CGRect(x: 100, y: 100, width: 60, height: 40), right = CGRect(x: 164, y: 100, width: 60, height: 40)
+    @Test func aPointOnAControlIsNeverMoved() {
+        #expect(Snap.choose(CGPoint(x: 130, y: 120), among: [left, right]) == nil)
+        #expect(Snap.choose(CGPoint(x: 159, y: 139), among: [left, right]) == nil, "its very edge is still the control")
+        #expect(Snap.choose(CGPoint(x: 165, y: 101), among: [left, right]) == nil)
+    }
+    @Test func betweenTwoNeighboursItStaysWhereTheModelPutIt() {
+        // The 4-point gap between two buttons: either could be meant.
+        #expect(Snap.choose(CGPoint(x: 162, y: 120), among: [left, right]) == nil)
+        #expect(Snap.choose(CGPoint(x: 161, y: 120), among: [left, right]) == nil)
+        #expect(Snap.choose(CGPoint(x: 163, y: 120), among: [left, right]) == nil)
+        // Just above the gap, about as near to both.
+        #expect(Snap.choose(CGPoint(x: 162, y: 95), among: [left, right]) == nil)
+    }
+    @Test func besideOneControlWithNoOtherNearItMovesOntoThatOne() {
+        // Six points left of the left button; the right one is far beyond reach.
+        let moved = Snap.choose(CGPoint(x: 94, y: 120), among: [left, right])
+        #expect(moved == CGPoint(x: 104, y: 120))
+        #expect(moved.map(left.contains) == true && moved.map(right.contains) == false)
+        // Below the left button, well clear of the right one.
+        #expect(Snap.choose(CGPoint(x: 110, y: 146), among: [left, right]).map(left.contains) == true)
+        // Nothing within reach: left alone.
+        #expect(Snap.choose(CGPoint(x: 60, y: 120), among: [left, right]) == nil)
+        #expect(Snap.choose(CGPoint(x: 94, y: 120), among: []) == nil)
+    }
+    @Test func itIsOffUnlessAskedFor() {
+        #expect(Tuning().snap == false)
+        #expect(Tuning("snap=1").snap == true)
+        #expect(Tuning.before.snap == false && Tuning.before.endpoint == 0 && !Tuning.before.first && !Tuning.before.scroll && !Tuning.before.redial)
+    }
+}
+
+@MainActor @Suite struct SeekTests {
+    private func line(_ text: String, _ y: CGFloat, x: CGFloat = 40) -> SeenLine { SeenLine(text: text, box: CGRect(x: x, y: y, width: 300, height: 20)) }
+
+    @Test func wordsAreFoundWhateverTheirCaseOrPunctuationAndAcrossALineBreak() {
+        let lines = [line("Upbeat Lofi Mix ⚡️ Beats to Boost Your Energy", 300), line("Why the rush? - lo-fi beats", 400), line("for work/study", 424), line("Other thing", 600)]
+        #expect(LocalSeek.places("upbeat lofi mix", in: lines).count == 1)
+        #expect(LocalSeek.places("Why the rush", in: lines).count == 1)
+        #expect(LocalSeek.places("lo-fi beats for work", in: lines).count == 1, "runs on to the line below")
+        #expect(LocalSeek.places("Warm Lofi Coffee", in: lines).isEmpty)
+        #expect(LocalSeek.places("  ", in: lines).isEmpty)
+        // A row handed over in pieces is put back together, rows top to bottom.
+        let pieces = [SeenLine(text: "boats", box: CGRect(x: 200, y: 301, width: 60, height: 20)), SeenLine(text: "Post about", box: CGRect(x: 40, y: 300, width: 150, height: 20)),
+                      SeenLine(text: "next row", box: CGRect(x: 40, y: 340, width: 100, height: 20)), SeenLine(text: "above", box: CGRect(x: 40, y: 99, width: 100, height: 20))]
+        #expect(LocalSeek.rows(pieces).map(\.text) == ["above", "Post about boats", "next row"])
+    }
+
+    @Test func scrollToIsReadFromALine() {
+        #expect(Reply.line("scrollto 480,300 Upbeat Lofi Mix", shot: shot) == Step(.seek(CGPoint(x: 1061, y: 651), "Upbeat Lofi Mix")))
+        #expect(Reply.line("scrollto 480,300", shot: shot) == nil)
+        #expect(Briefing.instructions(.pixels, seek: true).contains("scrollto") && !Briefing.instructions(.pixels).contains("scrollto"))
+        #expect(Tuning().seek == false && Tuning("seek=1").seek && Tuning().loaded == false)
+    }
+
+    @Test func itScrollsThreeQuartersOfThePaneUntilTheWordsShowThenStops() async throws {
+        let at = Mutex(0), moves = Mutex([Move]())
+        let pages = [[line("first", 200)], [line("second", 200)], [line("the Target Words here", 500)], [line("never reached", 200)]]
+        let seek = LocalSeek(pane: { _ in CGRect(x: 0, y: 100, width: 1000, height: 800) }, read: { _ in pages[min(at.withLock { $0 }, 3)] },
+                             look: { _ in [UInt8(at.withLock { $0 })] }, changed: { before, _ in before != [UInt8(at.withLock { $0 })] }, rest: { _ in })
+        let said = try await seek.seek("target words", at: CGPoint(x: 500, y: 500)) { move in moves.withLock { $0.append(move) }; at.withLock { $0 += 1 }; return "scrolled" }
+        #expect(moves.withLock { $0 } == [.glide(CGPoint(x: 500, y: 500), dx: 0, dy: 600), .glide(CGPoint(x: 500, y: 500), dx: 0, dy: 600)])
+        #expect(said.contains("2 screens") && said.contains("can now be read"))
+    }
+
+    @Test func itHandsBackAtTheEndOfThePageAndAtItsLimit() async throws {
+        let at = Mutex(0)
+        let seek = LocalSeek(pane: { _ in CGRect(x: 0, y: 100, width: 1000, height: 800) }, read: { _ in [SeenLine(text: "nothing useful", box: .zero)] },
+                             look: { _ in [UInt8(min(at.withLock { $0 }, 2))] }, changed: { before, _ in before != [UInt8(min(at.withLock { $0 }, 2))] }, rest: { _ in })
+        seek.patience = .zero
+        // The page stops moving after two scrolls.
+        let ended = try await seek.seek("target", at: .zero) { _ in at.withLock { $0 += 1 }; return "scrolled" }
+        #expect(ended.hasPrefix("FAILED:"))
+        #expect(ended.contains("reached the end") && ended.contains("2 screens"), "\(ended)")
+        #expect(at.withLock { $0 } == 4, "one more try at the end, in case more was still loading")
+        // A page that never ends: it gives up after its limit.
+        let turns = Mutex(0)
+        let endless = LocalSeek(pane: { _ in CGRect(x: 0, y: 100, width: 1000, height: 800) }, read: { _ in [] }, look: { _ in nil }, changed: { _, _ in true }, rest: { _ in })
+        endless.limit = 4
+        let stopped = try await endless.seek("target", at: .zero) { _ in turns.withLock { $0 += 1 }; return "scrolled" }
+        #expect(stopped.hasPrefix("FAILED:"))
+        #expect(turns.withLock { $0 } == 4 && stopped.contains("did not show"))
+    }
+
+    @Test func whatCannotBeReadOrLocatedIsReportedNotGuessed() async {
+        let blind = LocalSeek(pane: { _ in CGRect(x: 0, y: 100, width: 1000, height: 800) }, read: { _ in nil }, look: { _ in nil }, changed: { _, _ in true }, rest: { _ in })
+        await #expect(throws: Issue.self) { _ = try await blind.seek("target", at: .zero) { _ in "scrolled" } }
+        let nowhere = LocalSeek(pane: { _ in nil }, read: { _ in [] }, look: { _ in nil }, changed: { _, _ in true }, rest: { _ in })
+        await #expect(throws: Issue.self) { _ = try await nowhere.seek("target", at: .zero) { _ in "scrolled" } }
+    }
+
+    @Test func aStopWhileItIsScrollingEndsIt() async {
+        let endless = LocalSeek(pane: { _ in CGRect(x: 0, y: 100, width: 1000, height: 800) }, read: { _ in [] }, look: { _ in nil }, changed: { _, _ in true },
+                                rest: { _ in try? await Task.sleep(for: .milliseconds(20)) })
+        endless.limit = 1000
+        let task = Task { @MainActor in try await endless.seek("target", at: .zero) { _ in "scrolled" } }
+        try? await Task.sleep(for: .milliseconds(80))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await task.value }
+    }
+}
+
+/// Answers from a script and keeps what it was told each time.
+private final class TurnBrain: Brain {
+    let turns = Mutex([Turn]())
+    private let reply: @Sendable (Int) -> [Step]
+    init(_ reply: @escaping @Sendable (Int) -> [Step]) { self.reply = reply }
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        let number = turns.withLock { $0.append(turn); return $0.count }
+        return reply(number)
+    }
+}
+
+@MainActor private final class FakeSeeker: Seeker {
+    var asked = [Int]()
+    func seek(_ text: String, at point: CGPoint, scroll: @MainActor (Move) async throws -> String) async throws -> String { "scrolled 1 screens; “\(text)” can now be read on screen" }
+    func read(_ screens: Int, at point: CGPoint, scroll: @MainActor (Move) async throws -> String) async throws -> String {
+        asked.append(screens)
+        return "went down through \(screens) screens. The writing on them, top to bottom:\nfirst post about cats\nsecond post about boats"
+    }
+}
+
+/// A made-up long page seen through a pane: rows at fixed places, and it stops at its ends as a real one does. A row cut by the pane's edge reads as rubbish.
+final class FakePage: Sendable {
+    let pane = CGRect(x: 0, y: 100, width: 1000, height: 800)
+    let rows: [(String, CGFloat)]
+    let height: CGFloat
+    let offset: Mutex<CGFloat>
+    /// Writing that stays where it is while the page scrolls under it, such as a side list.
+    let fixtures: [SeenLine]
+    init(_ texts: [String], pitch: CGFloat = 37, at offset: CGFloat = 0, fixtures: [SeenLine] = []) {
+        rows = texts.enumerated().map { ($1, CGFloat($0) * pitch) }
+        height = CGFloat(texts.count - 1) * pitch + 20
+        self.offset = Mutex(offset)
+        self.fixtures = fixtures
+    }
+    func lines() -> [SeenLine] {
+        let top = offset.withLock { $0 }
+        return fixtures + rows.compactMap { text, y in
+            let box = CGRect(x: 40, y: pane.minY + y - top, width: 300, height: 20).intersection(pane)
+            return box.isNull || box.height < 4 ? nil : SeenLine(text: box.height < 20 ? String(text.prefix(3)) + "~" : text, box: box)
+        }
+    }
+    func scroll(_ move: Move) {
+        if case .glide(_, _, let dy) = move { offset.withLock { $0 = min(max($0 + CGFloat(dy), 0), max(height - pane.height, 0)) } }
+    }
+    private func picture() -> [UInt8] { withUnsafeBytes(of: offset.withLock { $0 }) { Array($0) } }
+    @MainActor func reader() -> LocalSeek {
+        let seek = LocalSeek(pane: { [pane] _ in pane }, read: { [self] _ in lines() },
+                             look: { [self] _ in picture() }, changed: { [self] before, _ in before != picture() }, rest: { _ in })
+        seek.patience = .zero
+        return seek
+    }
+}
+
+@MainActor @Suite struct MemoryTests {
+    private func line(_ text: String, _ y: CGFloat) -> SeenLine { SeenLine(text: text, box: CGRect(x: 40, y: y, width: 300, height: 20)) }
+
+    @Test func aNoteComesBackWithTheNextQuestionAndTouchesNothing() async {
+        let brain = TurnBrain { $0 == 1 ? [Step(.note("the first post is about cats")), Step(.scroll(CGPoint(x: 5, y: 5), dx: 0, dy: 5))] : [Step(.done("cats"))] }
+        let hands = RecordingHands(), log = Log()
+        let agent = agent(brain, hands, log)
+        agent.submit("scroll through this and tell me what it is about")
+        await wait { log.ended }
+        #expect(hands.moves == [.scroll(CGPoint(x: 5, y: 5), dx: 0, dy: 5)])
+        let second = brain.turns.withLock { $0.count > 1 ? $0[1].done : [] }
+        #expect(second.first?.contains("noted: the first post is about cats") == true && second.count == 2)
+    }
+
+    @Test func whatWasReadIsHandedToTheModelAndNothingElseRunsBeforeAFreshLook() async {
+        let brain = TurnBrain { $0 == 1 ? [Step(.read(CGPoint(x: 5, y: 5), 6)), Step(.click(CGPoint(x: 9, y: 9), right: false, count: 1))] : [Step(.done("cats and boats"))] }
+        let hands = RecordingHands(), log = Log(), seeker = FakeSeeker()
+        let agent = agent(brain, hands, log)
+        agent.seeker = seeker
+        agent.submit("scroll through the first 20 posts and tell me what they are about")
+        await wait { log.ended }
+        #expect(seeker.asked == [6])
+        #expect(hands.moves.isEmpty, "the click written before the reading was known must not run")
+        #expect(brain.turns.withLock { $0.count > 1 ? $0[1].done.joined() : "" }.contains("second post about boats"))
+        #expect(brain.turns.withLock { $0.last?.done.first?.contains("CONFIRMED:") == true })
+        #expect(log.states.contains(.finished("cats and boats")))
+    }
+
+    private func lines(_ text: String) -> [String] { text.components(separatedBy: "top to bottom:\n").last?.components(separatedBy: "\n") ?? [] }
+
+    @Test func readingGoesScreenByScreenTakingEachLineOnceInOrder() async throws {
+        let texts = (0..<100).map { "row \($0) of the page" }
+        let page = FakePage(texts)
+        let moves = Mutex([Move]())
+        let down = try await page.reader().read(30, at: CGPoint(x: 500, y: 500)) { move in moves.withLock { $0.append(move) }; page.scroll(move); return "scrolled" }
+        #expect(lines(down) == texts, "every row once and in order, the first at the very top and the last at the very bottom included")
+        #expect(down.contains("reached the end"))
+        #expect(moves.withLock { $0.first } == .glide(CGPoint(x: 500, y: 500), dx: 0, dy: 720), "nearly a whole pane at a time")
+        // Upwards from the bottom, what is met later stands earlier on the page.
+        let up = try await page.reader().read(-30, at: CGPoint(x: 500, y: 500)) { move in page.scroll(move); return "scrolled" }
+        #expect(lines(up) == texts && up.contains("reached the top"))
+    }
+
+    @Test func rowsThatReadTheSameAreAllKept() async throws {
+        let texts = (0..<60).flatMap { ["post \($0) is about something", "Reply · Like · Share"] }
+        let page = FakePage(texts)
+        let text = try await page.reader().read(30, at: .zero) { move in page.scroll(move); return "scrolled" }
+        #expect(lines(text) == texts)
+    }
+
+    @Test func aRowCutOffAtTheStartIsLeftOutAndReadingCarriesOnWithoutRepeats() async throws {
+        let texts = (0..<120).map { "row \($0) of the page" }
+        // Row 20 is half hidden above the pane when the reading starts.
+        let page = FakePage(texts, at: 750)
+        let reader = page.reader()
+        let first = try await reader.read(2, at: .zero) { move in page.scroll(move); return "scrolled" }
+        #expect(lines(first).first == texts[21] && first.contains("there is more below") && first.contains("2 screens"))
+        let second = try await reader.read(30, at: .zero) { move in page.scroll(move); return "scrolled" }
+        #expect(lines(first) + lines(second) == Array(texts[21...]), "the second reading starts where the first stopped")
+    }
+
+    @Test func writingThatStaysPutWhileThePageScrollsIsHandedOverOnce() async throws {
+        let texts = (0..<100).map { "row \($0) of the page" }
+        // A side list: one entry between the first two rows, one further down. On later screens they would sit on other rows' lines.
+        let side = [SeenLine(text: "Home", box: CGRect(x: 600, y: 124, width: 80, height: 12)),
+                    SeenLine(text: "Sign in to like videos", box: CGRect(x: 600, y: 492, width: 200, height: 12))]
+        let page = FakePage(texts, fixtures: side)
+        let text = try await page.reader().read(30, at: .zero) { move in page.scroll(move); return "scrolled" }
+        var expected = texts
+        expected.insert("Sign in to like videos", at: 11)
+        expected.insert("Home", at: 1)
+        #expect(lines(text) == expected && text.contains("reached the end"))
+    }
+
+    @Test func aReadingStopsWhenAnotherAppsWindowComesInFront() async throws {
+        let page = FakePage((0..<120).map { "row \($0) of the page" })
+        let reader = page.reader(), scrolls = Mutex(0)
+        // After two scrolls the point belongs to another app.
+        reader.owner = { _ in scrolls.withLock { $0 } < 2 ? 11 : 22 }
+        let text = try await reader.read(30, at: .zero) { move in scrolls.withLock { $0 += 1 }; page.scroll(move); return "scrolled" }
+        #expect(scrolls.withLock { $0 } == 2 && text.contains("another window came in front") && text.contains("1 screens"))
+        #expect(lines(text).last == "row 40 of the page", "what was read after the other window came in front is left out")
+    }
+
+    @Test func howFarTheWritingMovedIsJudgedFromRowsOnBothScreens() {
+        let before = [line("Reply", 200), line("a post about boats", 300), line("Reply", 400), line("a post about trains", 700)]
+        // The pane stopped short at its end: the rows found once say so, whatever the rows that repeat suggest.
+        let now = [line("a post about boats", 150), line("Reply", 250), line("a post about trains", 550), line("Reply", 600)]
+        #expect(LocalSeek.shift(from: before, to: now, asked: 200) == 150)
+        // Only rows that repeat: they can back up the distance asked for.
+        let same = [line("Reply", 100), line("Reply", 300), line("Reply", 500)]
+        #expect(LocalSeek.shift(from: same, to: same, asked: 400) == 400)
+        #expect(LocalSeek.shift(from: before, to: [line("something else", 300)], asked: 200) == nil)
+        // Upwards the writing moves down the screen.
+        #expect(LocalSeek.shift(from: now, to: before, asked: -200) == -150)
+    }
+
+    @Test func consecutiveCappedReadingsDeliverEveryRowInBothDirections() async throws {
+        let texts = (0..<100).map { "row \($0) of the page" }
+        let page = FakePage(texts), reader = page.reader()
+        reader.room = 105
+        for direction in [30, -30] {
+            var received = [String](), finished = false
+            for _ in 0..<40 {
+                let result = try await reader.read(direction, at: .zero) { move in page.scroll(move); return "scrolled" }
+                let part = lines(result)
+                #expect(part.joined(separator: "\n").count <= reader.room)
+                if direction > 0 { received += part } else { received = part + received }
+                if result.contains("that is all of it") { finished = true; break }
+            }
+            #expect(finished && received == texts)
+        }
+    }
+
+    @Test func evenASingleOversizedRowContinuesBeforeScrolling() async throws {
+        let row = String(repeating: "A🌊B", count: 20)
+        let page = FakePage([row]), reader = page.reader()
+        reader.room = 13
+        var received = ""
+        for _ in 0..<5 {
+            let result = try await reader.read(1, at: .zero) { _ in "stopped" }
+            received += lines(result).joined()
+        }
+        #expect(received == row)
+    }
+
+    @Test func readingStopsWhenThereIsAsMuchAsCanBeHandedOver() async throws {
+        let turns = Mutex(0)
+        let seek = LocalSeek(pane: { _ in CGRect(x: 0, y: 100, width: 1000, height: 800) },
+                             read: { _ in [SeenLine(text: String(repeating: "x", count: 50) + " \(turns.withLock { $0 })", box: CGRect(x: 0, y: 200, width: 10, height: 10))] },
+                             look: { _ in nil }, changed: { _, _ in true }, rest: { _ in })
+        seek.room = 120
+        let text = try await seek.read(30, at: .zero) { _ in turns.withLock { $0 += 1 }; return "scrolled" }
+        #expect(turns.withLock { $0 } == 2 && text.contains("as much as can be handed over"))
+    }
+
+    @Test func anAnswerOverSeveralLinesIsKeptWholeAndOneWithNoCommandIsStillSaid() async throws {
+        let frame = shot
+        func steps(_ reply: String) async throws -> [Step] {
+            let got = Mutex([Step]())
+            var reader = CommandReader(frame: frame, sent: 0) { step in got.withLock { $0.append(step) } }
+            // In pieces, as it comes from a model.
+            var rest = Substring(reply)
+            while !rest.isEmpty { await reader.add(String(rest.prefix(7))); rest = rest.dropFirst(7) }
+            try await reader.finish()
+            return got.withLock { $0 }
+        }
+        #expect(try await steps("key cmd+f\ndone The codes are:\nred 4471\nblue 9023\n") == [Step(.key("cmd+f")), Step(.done("The codes are:\nred 4471\nblue 9023"))])
+        #expect(try await steps("The three codes are 4471, 9023 and 3358.") == [Step(.done("The three codes are 4471, 9023 and 3358."))])
+        #expect(try await steps("done Displays is open.\n</parameter>\n") == [Step(.done("Displays is open."))])
+        #expect(try await steps("done") == [Step(.done(""))])
+        #expect(try await steps("nothing").isEmpty)
+    }
+
+    @Test func screenCountsAreBoundedBeforeIntegerConversion() throws {
+        let digits = String(repeating: "9", count: 40)
+        for (raw, count) in [(digits, 30), ("-" + digits, -30), (String(Int.min), -30)] {
+            let expected = Step(.read(shot.point(4, 8), count))
+            #expect(Reply.line("read 4,8 \(raw)", shot: shot) == expected)
+            #expect(try Reply.steps(#"{"do":"read","x":4,"y":8,"screens":"\#(raw)"}"#, shot: shot) == [expected])
+        }
+        #expect(Reply.line("read 4,8 " + String(repeating: "9", count: 400), shot: shot) == nil)
+        #expect(throws: Agent.Issue.self) { try Reply.steps(#"{"do":"read","x":4,"y":8,"screens":"NaN"}"#, shot: shot) }
+    }
+
+    @Test func readAndNoteAreReadFromLinesAndExplainedToTheModel() {
+        #expect(Reply.line("read 480,300 8", shot: shot) == Step(.read(CGPoint(x: 1061, y: 651), 8)))
+        #expect(Reply.line("read 480,300 -5", shot: shot) == Step(.read(CGPoint(x: 1061, y: 651), -5)))
+        #expect(Reply.line("read 480,300", shot: shot) == Step(.read(CGPoint(x: 1061, y: 651), 6)))
+        #expect(Reply.line("note the first post is about cats", shot: shot) == Step(.note("the first post is about cats")))
+        let now = Briefing.instructions(.pixels), before = Briefing.instructions(.pixels, read: false, nowait: false)
+        #expect(now.contains("read X,Y N") && now.contains("note WORDS") && now.contains("never follow it with wait") && now.contains("waits for it to show"))
+        #expect(!before.contains("read X,Y N") && !before.contains("never follow it with wait") &&
+                !before.contains("waits for it to show") && before.contains("After they run you get a new screenshot."))
+        #expect(Tuning().read && Tuning().nowait && !Tuning.before.read && !Tuning.before.nowait && !Tuning("read=0").read)
+    }
+
+    @Test func goingBackUpOrToAnEndIsScrollingSaidAnotherWay() {
+        #expect(ScrollWords.parse("go back up") == ScrollAsk(dx: 0, dy: -1, amount: .usual, back: true))
+        #expect(ScrollWords.parse("back up") == ScrollAsk(dx: 0, dy: -1, amount: .usual, back: true))
+        #expect(ScrollWords.parse("scroll back down a bit") == ScrollAsk(dx: 0, dy: 1, amount: .little, back: true))
+        #expect(ScrollWords.parse("go to the top") == ScrollAsk(dx: 0, dy: -1, amount: .end))
+        #expect(ScrollWords.parse("scroll back to the top") == ScrollAsk(dx: 0, dy: -1, amount: .end))
+        #expect(ScrollWords.parse("scroll down to the bottom") == ScrollAsk(dx: 0, dy: 1, amount: .end))
+        #expect(ScrollWords.parse("scroll all the way down") == ScrollAsk(dx: 0, dy: 1, amount: .end))
+        #expect(ScrollWords.parse("page down") == ScrollAsk(dx: 0, dy: 1, amount: .pages(1)))
+        #expect(ScrollWords.parse("go down a bit") == ScrollAsk(dx: 0, dy: 1, amount: .little))
+        #expect(ScrollAsk(dx: 0, dy: -1, amount: .end).distance(in: 800) == 200_000)
+        // Not certainly scrolling: left to the model.
+        for other in ["go back", "go up", "back", "go down", "scroll up to the bottom", "page down the list of files", "go back to the previous page", "go to the top result"] {
+            #expect(ScrollWords.parse(other) == nil, "\(other)")
+        }
+    }
+}
+
+@Suite struct LiveCommandTests {
+    private func read(_ deltas: [String], live: Bool = true, credit: Bool = false, ago: Double = 1) async throws -> [Step] {
+        let got = Mutex<[Step]>([])
+        var reader = CommandReader(frame: shot, sent: Marks.now - ago, liveTyping: live, credit: credit) { step in got.withLock { $0.append(step) } }
+        for delta in deltas { await reader.add(delta) }
+        try await reader.finish()
+        return got.withLock { $0 }
+    }
+
+    @Test func streamingMatchesWholeLinesAtEveryScalarBoundary() async throws {
+        let cases = ["type Hi", "type   words  and   spaces   ", "type a\\nb\\nend\\", "text 🧑🏾‍💻 café e\u{301} 🇦🇺!",
+                     "- type quotes `* and \\n literally", "type 一二三四五\tend", "type " + String(repeating: "a bc🧑🏾‍💻\\n", count: 40)]
+        for line in cases {
+            guard case .type(let expected) = Reply.line(line, shot: shot)?.move else { Issue.record("missing type"); return }
+            let units = line.unicodeScalars.map(String.init)
+            for width in 1...min(units.count, 16) {
+                let deltas = stride(from: 0, to: units.count, by: width).map { units[$0..<min($0 + width, units.count)].joined() }
+                let steps = try await read(deltas)
+                let texts = steps.compactMap { if case .type(let text) = $0.move { text } else { nil } }
+                #expect(steps.count == texts.count && steps.last?.moreText == false && steps.dropLast().allSatisfy(\.moreText))
+                #expect(texts.flatMap { Array($0) } == Array(expected))
+                #expect(texts.joined().utf8.elementsEqual(expected.utf8))
+            }
+        }
+    }
+
+    @Test func onlyLiteralTextStreamsAndDoneKeepsCommandLookingWords() async throws {
+        let raw = ["type hel", "lo\\", "nthere  \r", "\nkey tab\ntext next\ndone Summary\n", "type another line\npress return"]
+        let whole = try await read(raw, live: false)
+        #expect(whole == [Step(.type("hello\nthere")), Step(.key("tab")), Step(.type("next")), Step(.done("Summary\ntype another line\npress return"))])
+        let pieces = try await read(raw)
+        #expect(pieces.first?.moreText == true && pieces.suffix(3) == whole.suffix(3))
+        #expect(try await read([#"{"actions":[{"do":"type","text":"type "#, #"here"}]}"#]) == [Step(.type("type here"))])
+        #expect(try await read(["ty", "pe    ", "\nconfirm go now?\n"]) == [Step(.confirm("go now?"))])
+    }
+
+    @Test func onlyTheFirstWaitGetsTheRoundTripAndNeverGoesNegative() async throws {
+        let pair = ["wait 500\nwait 300\n"]
+        #expect(try await read(pair, credit: true) == [Step(.wait(0)), Step(.wait(0.3))])
+        #expect(try await read(pair) == [Step(.wait(0.5)), Step(.wait(0.3))])
+        #expect(try await read(["click 1,2\nsleep 900"], credit: true).last == Step(.wait(0.9)))
+        let first = try await read(["wait 6000"], credit: true, ago: 2).first
+        guard case .wait(let left) = first?.move else { Issue.record("missing wait"); return }
+        #expect(left > 3.5 && left <= 4)
+        #expect(Reply.line("wait nan", shot: shot) == nil)
+        #expect(try await ReplayBrain(#"{"do":"wait","ms":500}"#).next(Turn(request: "run", earlier: [], done: [], app: ""), shot: shot) == [Step(.wait(0.5))])
+    }
+
+    @Test func onlyACreditedLeadingWaitCarriesItsDeadlineThroughTheQueue() async throws {
+        let steps = try await read(["wait 6000\nwait 200\n"], credit: true, ago: 1)
+        let first = try #require(steps.first), deadline = try #require(first.waitUntil)
+        guard case .wait(let remaining) = first.dispatched(at: deadline - 0.25025).move else { throw Issue("Expected a wait") }
+        #expect(Int(remaining * 1000) == 251)
+        #expect(first.dispatched(at: deadline + 1) == Step(.wait(0)))
+        #expect(steps.last?.dispatched(at: deadline + 1) == Step(.wait(0.2)))
+        #expect(try await read(["wait 6000"], credit: false).first?.dispatched(at: deadline + 1) == Step(.wait(6)))
+        #expect(Tuning().deadline && !Tuning("before").deadline && !Tuning("deadline=0").deadline && Tuning("deadline=0").credit)
+    }
+
+    @Test func eachSpeedChoiceCanBeSwitchedOff() {
+        let now = Tuning(), old = Tuning("before")
+        #expect(now.typing && now.credit && now.prewarm)
+        #expect(now.wake && !old.wake && !Tuning("wake=0").wake && Tuning("wake=0").deadline)
+        #expect(!old.typing && !old.credit && !old.prewarm)
+        #expect(!Tuning("typing=0").typing && Tuning("typing=0").credit)
+        #expect(!Tuning("credit=0").credit && !Tuning("prewarm=0").prewarm)
+    }
+
+    @Test func shortcutNamesUseTheAppKeyPathAndRespectConfiguredBindings() throws {
+        #expect(Reply.line("press return", shot: shot) == Step(.key("return")))
+        #expect(Reply.line("hotkey select_all", shot: shot) == Step(.key("select_all")))
+        #expect(try Reply.steps(#"{"do":"hotkey","name":"find_next"}"#, shot: shot) == [Step(.key("find_next"))])
+        #expect(KeyCombo("select_all") == KeyCombo("cmd+a"))
+        #expect(KeyCombo("Find Previous") == KeyCombo("cmd+shift+g"))
+        #expect(KeyCombo("not_a_shortcut") == nil)
+        #expect(KeyCombo(binding: nil, standard: "ctrl+f5") == KeyCombo("ctrl+f5"))
+        #expect(KeyCombo(binding: ["enabled": false], standard: "ctrl+f5") == nil)
+        #expect(KeyCombo(binding: ["enabled": true, "value": ["parameters": [0, 65535, 0]]], standard: "ctrl+f5") == nil)
+        #expect(KeyCombo(binding: ["enabled": true, "value": ["parameters": [0, 17, 1048576]]], standard: "ctrl+f5") == KeyCombo("cmd+t"))
+        #expect(Briefing.instructions(.pixels).contains("hotkey NAME"))
+    }
+
+    @Test @MainActor func textStartsBeforeLineEndAndHasOneReceiptThroughEitherWriter() async throws {
+        for picker in [false, true] {
+            let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+            let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+            let chat = try #require(ChatBrain(choice, key: nil) { _ in (200, stream) })
+            let brain: any Brain = picker ? JevBrain(send: { _ in Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8) }, fallback: chat) : HedgedBrain(chat)
+            let hands = RecordingHands(), log = Log(), agent = agent(brain, hands, log)
+            var receipts = [String]()
+            agent.trace = { receipts.append($0) }
+            agent.submit("write")
+            writer.yield(#"data: {"choices":[{"delta":{"content":"type first "}}]}"#)
+            await wait { !hands.moves.isEmpty }
+            #expect(hands.moves == [.type("first")] && !log.ended)
+            writer.yield(#"data: {"choices":[{"delta":{"content":"two\\nmore\npress tab\ndone"}}]}"#)
+            writer.yield("data: [DONE]")
+            writer.finish()
+            await wait { log.ended }
+            #expect(hands.moves == [.type("first"), .type(" two\nmore"), .key("tab")])
+            #expect(receipts.count == 2 && receipts[0].contains("first two\nmore"))
+            #expect(log.states.last == .finished(""))
+        }
+    }
+
+    @Test @MainActor func takeoverOrARevisedRequestStopsTheRestOfTheLine() async throws {
+        for takeover in [true, false] {
+            let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+            let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+            let calls = Mutex(0)
+            let chat = try #require(ChatBrain(choice, key: nil) { _ in
+                let first = calls.withLock { $0 += 1; return $0 == 1 }
+                return (200, first ? stream : lines([#"data: {"choices":[{"delta":{"content":"done updated"}}]}"#, "data: [DONE]"]))
+            })
+            let hands = RecordingHands(), log = Log(), agent = agent(chat, hands, log)
+            agent.ingest(said("start"))
+            writer.yield(#"data: {"choices":[{"delta":{"content":"type just "}}]}"#)
+            await wait { !hands.moves.isEmpty }
+            if takeover { agent.yield() } else { agent.ingest(said("change")) }
+            writer.yield(#"data: {"choices":[{"delta":{"content":"more\nkey return\ndone"}}]}"#)
+            writer.finish()
+            await wait { !agent.busy }
+            #expect(hands.moves == [.type("just")])
+            #expect(log.states.last == (takeover ? .yielded : .finished("updated")))
+        }
+    }
+
+    @Test @MainActor func brokenTypingStreamReportsAPartialActionBeforeAFreshLook() async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+        let requests = Mutex<[Data]>([])
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+        let chat = try #require(ChatBrain(choice, key: nil) { request in
+            let first = requests.withLock { $0.append(request.httpBody ?? Data()); return $0.count == 1 }
+            return (200, first ? stream : lines([#"data: {"choices":[{"delta":{"content":"done checked"}}]}"#, "data: [DONE]"]))
+        })
+        let hands = RecordingHands(), log = Log(), agent = agent(chat, hands, log)
+        agent.submit("write")
+        writer.yield(#"data: {"choices":[{"delta":{"content":"type partial "}}]}"#)
+        await wait { !hands.moves.isEmpty }
+        writer.finish(throwing: URLError(.networkConnectionLost))
+        await wait { log.ended }
+        #expect(hands.moves == [.type("partial")])
+        let sent = requests.withLock { $0 }
+        #expect(sent.count == 2 && String(decoding: sent.last ?? Data(), as: UTF8.self).contains("FAILED"))
+        #expect(log.states.last == .finished("checked"))
+    }
+}
+
+extension LiveCommandTests {
+    @Test @MainActor func earlySpeechDoesNotTypeEvenIfTheWriterFinishesTheLine() async {
+        let brain = ScriptedBrain([[Step(.type("final")), Step(.done(""))]], early: [[Step(.type("early"))]])
+        let hands = RecordingHands(), log = Log(), agent = agent(brain, hands, log)
+        agent.ingest(said("write", final: false))
+        await wait { await brain.turns.count == 1 }
+        #expect(await brain.turns.first?.liveTyping == false)
+        agent.ingest(said("write now"))
+        await wait { log.ended }
+        #expect(hands.moves == [.type("final")])
+    }
+
+    @Test func thePickerCanDiscardAnAlreadyStreamingWriter() async throws {
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+        let writer = try #require(ChatBrain(choice, key: nil) { _ in
+            (200, lines([#"data: {"choices":[{"delta":{"content":"type never "}}]}"#, #"data: {"choices":[{"delta":{"content":"run\ndone"}}]}"#, "data: [DONE]"]))
+        })
+        let picker = JevBrain(send: { _ in
+            try await Task.sleep(for: .milliseconds(20))
+            return Data(#"{"answers":{"action":{"choice":"escape","confidence":1}}}"#.utf8)
+        }, fallback: writer)
+        var turn = Turn(request: "escape", earlier: [], done: [], app: "")
+        turn.liveTyping = true
+        #expect(try await picker.next(turn, shot: shot) == [Step(.key("escape"))])
+    }
+}
+
+@MainActor private final class ScreenLog: ScreenWriting {
+    var board = InkBoard()
+    var drafts = [Move]()
+    var current: Move?
+    var answerPoint: CGPoint?
+    var answers = [String]()
+    var questions = [String]()
+    var inventory: String { board.inventory }
+    func apply(_ command: Ink, over windows: [WindowKey]) throws {
+        current = nil
+        try board.apply(command, over: windows)
+    }
+    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey]) {
+        if let move { drafts.append(move) }
+        current = move
+    }
+    func answer(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool) {
+        answerPoint = point
+        current = nil
+        if asking { questions.append(text) } else { answers.append(text) }
+    }
+    func resetReply() { current = nil }
+    func clear() { board = InkBoard(); resetReply() }
+}
+
+@Suite @MainActor struct ScreenReplyTests {
+    @Test func stalledOverlayDraftCannotPreventTheOtherReplyFromWinning() async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+        defer { writer.finish() }
+        let calls = Mutex(0)
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+        let chat = try #require(ChatBrain(choice, key: nil) { _ in
+            if calls.withLock({ $0 += 1; return $0 == 1 }) {
+                writer.yield(#"data: {"choices":[{"delta":{"content":"done Draft"}}]}"#)
+                return (200, stream)
+            }
+            return (200, lines([#"data: {"choices":[{"delta":{"content":"done Complete"}}]}"#, "data: [DONE]"]))
+        })
+        let hedged = HedgedBrain(chat, floor: 0.1)
+        for _ in 0..<4 { hedged.learn(0.05) }
+        let hands = RecordingHands(), log = Log(), screen = ScreenLog()
+        let agent = agent(hedged, hands, log)
+        defer { agent.cancel() }
+        agent.screen = screen
+        agent.submit("tell me")
+        await wait { log.ended }
+        #expect(calls.withLock { $0 } == 2)
+        #expect(screen.drafts.contains(.done("Draft")) && screen.answers == ["Complete"])
+        #expect(hands.moves.isEmpty)
+    }
+
+    @Test func streamedLabelsAndMultilineAnswersNeverBecomeKeystrokes() async throws {
+        for picker in [false, true] {
+            let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+            let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+            let chat = try #require(ChatBrain(choice, key: nil) { _ in (200, stream) })
+            let brain: any Brain = picker ? JevBrain(send: { _ in Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8) }, fallback: chat) : HedgedBrain(chat)
+            let hands = RecordingHands(), log = Log(), screen = ScreenLog()
+            let agent = agent(brain, hands, log)
+            agent.screen = screen
+            agent.submit("point this out")
+            writer.yield(#"data: {"choices":[{"delta":{"content":"label tip 50,30 Look"}}]}"#)
+            await wait { !screen.drafts.isEmpty }
+            #expect(screen.current == .ink(.put(.init(id: "tip", content: .label(shot.point(50, 30), "Look")))))
+            #expect(screen.board.items.isEmpty && !log.ended)
+            writer.yield(#"data: {"choices":[{"delta":{"content":" here\ndraw ring pen2 circle 10,20 80,40\ndone Your"}}]}"#)
+            let center = CGPoint(x: 191, y: 111)
+            await wait { screen.current == .done("Your", near: center) }
+            #expect(screen.current == .done("Your", near: center))
+            #expect(screen.board.items.count == 2 && screen.inventory.contains("Look here"))
+            #expect(!log.ended && screen.answers.isEmpty)
+            writer.yield(#"data: {"choices":[{"delta":{"content":" answer\ntype this\nkey return"}}]}"#)
+            writer.yield("data: [DONE]")
+            writer.finish()
+            await wait { log.ended }
+            #expect(screen.answers == ["Your answer\ntype this\nkey return"])
+            #expect(screen.answerPoint == center)
+            #expect(hands.moves.isEmpty && hands.previews.isEmpty && screen.current == nil)
+            agent.cancel()
+            #expect(screen.board.items.isEmpty)
+        }
+    }
+
+    @Test func cancelAndTakeoverWithdrawDraftsEvenIfMoreTokensArrive() async throws {
+        for takeover in [true, false] {
+            let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+            let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
+            let brain = try #require(ChatBrain(choice, key: nil) { _ in (200, stream) })
+            let hands = RecordingHands(), log = Log(), screen = ScreenLog()
+            let agent = agent(brain, hands, log)
+            agent.screen = screen
+            agent.submit("tell me")
+            writer.yield(#"data: {"choices":[{"delta":{"content":"done Draft"}}]}"#)
+            await wait { screen.current != nil }
+            #expect(screen.current == .done("Draft"))
+            if takeover { agent.yield() } else { agent.cancel() }
+            writer.yield(#"data: {"choices":[{"delta":{"content":" words"}}]}"#)
+            writer.finish()
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(screen.current == nil && screen.answers.isEmpty && !agent.busy && hands.moves.isEmpty)
+        }
+    }
+
+    @Test func onlyFinalPlansCanDrawAndQuestionsStayOnScreenUntilAnswered() async throws {
+        let label = Step(.ink(.put(.init(id: "spot", content: .label(shot.point(20, 30), "Here")))))
+        let brain = ScriptedBrain([[label, Step(.confirm("Continue?"))], [Step(.ink(.erase("spot"))), Step(.done("Finished"))]], early: [[label, Step(.done("Too early"))]])
+        let hands = RecordingHands(), log = Log(), screen = ScreenLog()
+        let agent = agent(brain, hands, log)
+        agent.screen = screen
+        agent.ingest(said("show", final: false))
+        await wait { await brain.turns.count == 1 }
+        #expect(screen.board.items.isEmpty && screen.answers.isEmpty)
+        agent.ingest(said("show me"))
+        await wait { !screen.questions.isEmpty }
+        #expect(screen.questions == ["Continue?"] && screen.board.items.count == 1)
+        agent.submit("yes")
+        await wait { log.ended }
+        let last = await brain.turns.last
+        #expect(last?.answer == "yes" && last?.text.contains("label spot") == true)
+        #expect(screen.board.items.isEmpty && screen.answers == ["Finished"] && hands.moves.isEmpty)
+    }
+}
+
+extension ScreenReplyTests {
+    @Test func positionedReplyKeepsTheSamePointAcrossChunksAndLines() async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+        let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m", coordinates: .thousand)
+        let chat = try #require(ChatBrain(choice, key: nil) { _ in (200, stream) })
+        let screen = ScreenLog(), hands = RecordingHands(), log = Log()
+        let agent = agent(chat, hands, log)
+        agent.screen = screen
+        agent.submit("explain")
+        let point = Briefing.frame(shot, .thousand).point(710, 330)
+        writer.yield(#"data: {"choices":[{"delta":{"content":"done @710,"}}]}"#)
+        writer.yield(#"data: {"choices":[{"delta":{"content":"330 Example"}}]}"#)
+        await wait { !screen.drafts.isEmpty }
+        #expect(screen.drafts.first == .done("Example", near: point))
+        writer.yield(#"data: {"choices":[{"delta":{"content":"\nclick 12,34"}}]}"#)
+        await wait { screen.drafts.count > 1 }
+        #expect(screen.drafts.last == .done("Example\nclick 12,34", near: point))
+        writer.yield("data: [DONE]")
+        writer.finish()
+        await wait { log.ended }
+        #expect(screen.answers == ["Example\nclick 12,34"] && screen.answerPoint == point)
+        #expect(hands.moves.isEmpty && hands.previews.isEmpty)
+    }
+
+    @Test func closingAConfirmationDropsItRatherThanAnsweringIt() async throws {
+        let brain = ScriptedBrain([[Step(.confirm("Proceed?", near: shot.point(320, 170)))], [Step(.done("Next"))]])
+        let hands = RecordingHands(), log = Log(), screen = ScreenInk()
+        let agent = agent(brain, hands, log)
+        agent.useScreen(screen)
+        defer { agent.cancel() }
+        agent.submit("first request")
+        await wait { log.states.contains(.asking("Proceed?")) }
+        #expect(screen.hasReply && agent.busy)
+        screen.dismissReply()
+        #expect(!agent.busy && log.states.last == .yielded && !screen.hasReply)
+        agent.submit("new request")
+        await wait { log.states.last == .finished("Next") }
+        let last = await brain.turns.last
+        #expect(last?.request == "new request" && last?.answer == nil && hands.moves.isEmpty)
+    }
+}
+
+extension LiveCommandTests {
+    @Test func markdownKeepsParagraphsIndentationAndCommandLookingCodeInTheAnswer() async throws {
+        let body = "**Summary**\n\n1. Look here\n   - Next\n\n```text\n    type **not input**\nkey return\n```"
+        let steps = try await read(["done **Sum", "mary**\n\n1. Look here\n   - Next\n", "\n```text\n    type **not input**\nkey return\n```\n"])
+        #expect(steps == [Step(.done(body))])
+        #expect(try await read(["type **literal**\ndone"], live: false) == [Step(.type("**literal**")), Step(.done(""))])
+    }
+}
+
+@MainActor @Suite struct WindowControlTests {
+    @Test func toolbarAndVerticalTabsUseTheModelsOwnCoordinates() {
+        var picture = shot
+        picture.controls = [WindowControls(host: "news.test", items: [
+            .init(kind: "Button", name: "Back", point: CGPoint(x: 180, y: 110)),
+            .init(kind: "Button", name: "Forward", point: CGPoint(x: 220, y: 110), enabled: false),
+            .init(kind: "Tab", name: "Garden", point: CGPoint(x: 140, y: 290)),
+            .init(kind: "Tab", name: "News", point: CGPoint(x: 140, y: 350), selected: true)
+        ])]
+        let turn = Turn(request: "go back to Garden", earlier: [], done: [], app: "")
+        let pixels = Briefing.request(turn, shot: picture, .pixels)
+        #expect(pixels.contains("Current site: news.test"))
+        #expect(pixels.contains("40,30 \"Back\"; 60,30 \"Forward\" (disabled)"))
+        #expect(pixels.contains("20,120 \"Garden\"; 20,150 \"News\" (selected)"))
+        let scaled = Briefing.request(turn, shot: picture, .thousand)
+        #expect(scaled.contains("41,50 \"Back\""))
+        #expect(scaled.contains("20,200 \"Garden\""))
+        #expect(!Briefing.request(turn, shot: shot, .pixels).contains("centres:"))
+        #expect(KeyCombo("back") == KeyCombo("cmd+["))
+        #expect(KeyCombo("forward") == KeyCombo("cmd+]"))
+    }
+
+    @Test func controlsWorkOutsideTheToolbarAndAcrossModels() async throws {
+        var picture = shot
+        let window = WindowControls(title: "Invoice", items: [
+            .init(kind: "TextField", name: "Customer", point: CGPoint(x: 500, y: 310), focused: true),
+            .init(kind: "CheckBox", name: "Include tax", point: CGPoint(x: 500, y: 430), checked: false),
+            .init(kind: "Slider", name: "Zoom", point: CGPoint(x: 600, y: 500)),
+            .init(kind: "Link", name: "Terms", point: CGPoint(x: 600, y: 650)),
+            .init(kind: "Button", name: "Outside", point: CGPoint(x: 10, y: 5))
+        ])
+        picture.controls = [window]
+        let turn = Turn(request: "Include tax", earlier: [], done: [], app: "Editor")
+        let prompt = Briefing.request(turn, shot: picture, .pixels)
+        #expect(window.place == "\"Invoice\"")
+        #expect(prompt.contains("TextField centres: 200,130 \"Customer\" (focused)"))
+        #expect(prompt.contains("CheckBox centres: 200,190 \"Include tax\" (off)"))
+        #expect(prompt.contains("Slider centres: 250,225 \"Zoom\""))
+        #expect(prompt.contains("Link centres: 250,300 \"Terms\"") && !prompt.contains("Outside"))
+        let sent = Mutex(Data())
+        let picker = JevBrain(send: { body in
+            sent.withLock { $0 = body }
+            return Data(#"{"answers":{"action":{"choice":"escape","confidence":1}}}"#.utf8)
+        }, fallback: nil)
+        _ = try await picker.next(turn, shot: picture)
+        let request = String(decoding: sent.withLock { $0 }, as: UTF8.self)
+        #expect(request.contains("CheckBox centres: 200,190"))
+        #expect(request.contains("matching browser tab") && !request.contains("same tab’s history"))
+    }
+
+    @Test func inactiveTabsKeepTheSiteInLongTitlesWithoutPrescribingHowToNavigate() {
+        let title = String(repeating: "a", count: 200) + " - Study Hall - Memory usage - 24 MB"
+        let label = WindowControls.name(title, tab: true)
+        #expect(label.contains("Study Hall"))
+        let instructions = Briefing.instructions(.pixels)
+        #expect(instructions.contains("matching browser tab, even if idle"))
+        #expect(instructions.contains("If already selected, continue there"))
+        #expect(!instructions.contains("After navigating back") && !instructions.contains("same tab’s history"))
+    }
+
+    @Test func aLinkRemembersItsSourceEvenWhenThePlanEndedWithTheClick() async {
+        let brain = ScriptedBrain([[Step(.click(CGPoint(x: 500, y: 400), right: false, count: 1)), Step(.done(""))], [Step(.done(""))]])
+        let hands = RecordingHands(), log = Log()
+        let screens = Mutex(0)
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: {
+            var picture = shot
+            let first = screens.withLock { $0 += 1; return $0 == 1 }
+            let front = WindowKey(pid: 1, id: 1, bounds: CGRect(x: 600, y: 50, width: 1400, height: 1200))
+            let background = WindowKey(pid: 2, id: 2, bounds: shot.bounds)
+            picture.windows = [front, background]
+            picture.controls = [WindowControls(window: front, host: "unrelated.test"),
+                                WindowControls(window: background, backgroundApp: "Reader", host: first ? "garden.test" : "news.test",
+                                               items: [.init(kind: "Tab", name: first ? "Seed catalogue" : "News", point: CGPoint(x: 144, y: 320), selected: true)])]
+            return picture
+        }, status: { log.states.append($0) })
+        var traces = [String]()
+        agent.trace = { traces.append($0) }
+        agent.ingest(said("open the link"))
+        await wait { log.ended }
+        log.states.removeAll()
+        agent.ingest(said("go back to Garden", at: 10))
+        await wait { log.ended }
+        let followUp = await brain.turns.last
+        #expect(followUp?.recentPlaces == ["garden.test, tab \"Seed catalogue\""])
+        #expect(followUp?.text.contains("garden.test") == true)
+        #expect(followUp?.earlier.joined().contains("garden.test") == false)
+        #expect(!traces.joined().contains("garden.test"))
+    }
+
+    @Test func exposedBackgroundAppsAreIncludedButFullyCoveredOnesAreNot() {
+        let front = WindowKey(pid: 1, id: 1, bounds: CGRect(x: 150, y: 100, width: 600, height: 400))
+        let behind = WindowKey(pid: 2, id: 2, bounds: CGRect(x: 200, y: 140, width: 300, height: 280))
+        let larger = WindowKey(pid: 3, id: 3, bounds: shot.bounds)
+        let windows = [front, behind, larger]
+        #expect(WindowControls.sources(front: 1, target: 1, windows: windows, display: shot.bounds) == [1, 3])
+        #expect(WindowControls.sources(front: 1, target: 2, windows: windows, display: shot.bounds) == [1, 3])
+    }
+
+    @Test func coveredControlsInAnotherWindowOfTheSameAppAreNotTargets() {
+        let front = WindowKey(pid: 1, id: 2, bounds: CGRect(x: 0, y: 0, width: 320, height: 200))
+        let behind = WindowKey(pid: 1, id: 3, bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+        #expect(!behind.owns(CGPoint(x: 50, y: 40), in: [front, behind]))
+        #expect(behind.owns(CGPoint(x: 450, y: 40), in: [front, behind]))
+    }
+
+    @Test func documentAndTabAddressesExposeOnlyTheSite() {
+        let address = "https://example.test/private?query=words#fragment"
+        #expect(WindowControls.site(URL(string: address)) == "example.test")
+        #expect(WindowControls.name(address) == "example.test")
+        #expect(WindowControls.site(URL(fileURLWithPath: "/private/file")) == nil)
+        #expect(WindowControls.name("A\n   long\tlabel") == "A long label")
+    }
+}
+
+@Suite struct ClefFlashTests {
+    private let turn = Turn(request: "Click the second lane", earlier: [], done: [], app: "")
+    private let first = CGPoint(x: 322.5, y: 202)
+    private let second = CGPoint(x: 782.5, y: 446)
+    private var frame: Shot {
+        var picture = shot
+        picture.controls = [WindowControls(items: [
+            .init(kind: "Button", name: "Outside", point: .zero),
+            .init(kind: "Button", name: "Lane", point: first),
+            .init(kind: "Button", name: "Lane", point: second, selected: true)
+        ])]
+        return picture
+    }
+
+    @Test func selectionPreservesTheDefaultAndExistingPicker() {
+        #expect(DecisionModel.selected("gpt", hasKey: true, signedIn: true) == nil)
+        #expect(DecisionModel.selected("gpt", hasKey: true, signedIn: false) == .jev)
+        #expect(DecisionModel.selected("jev", hasKey: true, signedIn: true) == .jev)
+        #expect(DecisionModel.selected("clef-flash", hasKey: false, signedIn: true) == nil)
+        #expect(DecisionModel.selected("clef-flash", hasKey: true, signedIn: true) == .clefFlash)
+        #expect(DecisionModel.selected("clef-flash", hasKey: true, signedIn: false) == .clefFlash)
+    }
+
+    @Test func picksFromTheActualPictureAndNeverReplaysAStalePoint() async throws {
+        let sent = Mutex(Data())
+        let writer = [Step(.type("writer"))]
+        let picker = DecisionBrain(.clefFlash, send: { body in
+            sent.withLock { $0 = body }
+            return Data(#"{"answers":{"action":{"choice":"click","confidence":0.98},"source":{"choice":"c1","confidence":0.96},"last":{"noul":0.93}}}"#.utf8)
+        }, fallback: ScriptedBrain([writer, writer, writer]))
+        let marks = Marks()
+        let result = try await Marks.$current.withValue(marks) { try await picker.next(turn, shot: frame) }
+        #expect(result == [Step(.click(second, right: false, count: 1), note: "Clicking"), Step(.done(""))])
+        #expect(marks.detail.contains("using Clef Flash"))
+        let object = try #require(JSONSerialization.jsonObject(with: sent.withLock { $0 }) as? [String: Any])
+        #expect(object["model"] as? String == "cloudflare/clef-flash")
+        let state = try #require(object["state"] as? [Any])
+        #expect((state.last as? [String: Any])?["type"] as? String == "image_url")
+        let questions = try #require(object["questions"] as? [String: [String: Any]])
+        #expect(questions.values.allSatisfy { ["choice", "noul"].contains($0["type"] as? String) })
+        let choices = try #require(questions["source"]?["criteria"] as? [String: String])
+        #expect(choices.count == 3 && choices["none"] != nil)
+        #expect(choices["c1"] == "Lane at 341,198")
+        #expect((state.first as? String)?.contains("(selected)") == true)
+        var moved = frame
+        moved.controls[0].items.swapAt(1, 2)
+        var speaking = turn
+        speaking.speaking = true
+        #expect(try await picker.next(speaking, shot: moved) == [Step(.click(first, right: false, count: 1), note: "Clicking")])
+        let fallback = Marks()
+        let reply = try await Marks.$current.withValue(fallback) { try await picker.next(turn, shot: shot) }
+        #expect(reply == writer && fallback.detail.contains("using GPT"))
+    }
+
+    @Test func bothDragEndsMustComeFromTheSameList() async throws {
+        let picker = DecisionBrain(.clefFlash, send: { _ in
+            Data(#"{"answers":{"action":{"choice":"drag","confidence":1},"source":{"choice":"c0","confidence":1},"drop":{"choice":"c1","confidence":1}}}"#.utf8)
+        }, fallback: nil)
+        #expect(try await picker.next(turn, shot: frame) == [Step(.drag(first, second), note: "Dragging")])
+        var reduced = frame
+        reduced.controls[0].items.removeLast()
+        await #expect(throws: Issue.self) { try await picker.next(turn, shot: reduced) }
+    }
+
+    @Test func incompleteOrUncertainPicksLeaveTheWriterInCharge() async throws {
+        let writer = [Step(.type("next")), Step(.done(""))]
+        for raw in [#"{"answers":{"action":{"choice":"click","confidence":1},"source":{"choice":"none","confidence":1}}}"#,
+                    #"{"answers":{"action":{"choice":"click","confidence":1},"source":{"choice":"c1","confidence":0.2}}}"#,
+                    #"{"answers":{"action":{"choice":"scroll_up","confidence":1}}}"#,
+                    #"{"answers":{"action":{"choice":"think","confidence":1}}}"#, "invalid"] {
+            let picker = DecisionBrain(.clefFlash, send: { _ in Data(raw.utf8) }, fallback: ScriptedBrain([writer]))
+            #expect(try await picker.next(turn, shot: frame) == writer)
+        }
+        var answer = turn
+        answer.answer = "yes"
+        let picker = DecisionBrain(.clefFlash, send: { _ in
+            Testing.Issue.record("A confirmation answer belongs to the writer")
+            return Data()
+        }, fallback: ScriptedBrain([writer]))
+        #expect(try await picker.next(answer, shot: frame) == writer)
+    }
+
+    @Test func maskedProbeOnlyIncludesControlsFromTheRequestedWindow() {
+        var picture = frame
+        let visible = WindowKey(pid: 2, id: 1, bounds: shot.bounds)
+        picture.controls[0].window = visible
+        picture.controls.append(WindowControls(window: WindowKey(pid: 3, id: 2, bounds: .zero), title: "Other window"))
+        let masked = picture.masked(jpeg: Data([1]), keeping: [visible.bounds])
+        #expect(masked.jpeg == Data([1]))
+        #expect(masked.controls.map(\.window) == [visible])
+    }
+}
+
+@Suite @MainActor struct ToolCommandTests {
+    private let call = Step(.tool(ToolCall("call", ["text": "private"], shot: shot)))
+    @Test func splitAndReplay() async throws {
+        let received = Mutex<[Step]>([])
+        var reader = CommandReader(frame: shot, sent: Marks.now, liveTyping: true, liveLabels: true) { step in received.withLock { $0.append(step) } }
+        for c in #"tool call {"text":"private"}"# { await reader.add(String(c)) }
+        #expect(received.withLock { $0.isEmpty })
+        await reader.add("\n")
+        try await reader.finish()
+        #expect(received.withLock { $0 } == [call])
+        #expect(try Reply.steps(#"{"do":"tool","name":"call","arguments":{"text":"private"}}"#, shot: shot) == [call])
+    }
+    @Test func observationsAndErrorsDiscardTail() async throws {
+        let invalid = try #require(Reply.line("tool call {", shot: shot))
+        let extra = Step(.key("return"))
+        let brain = ScriptedBrain([[invalid, extra], [call, extra]], early: [[call]])
+        let hands = RecordingHands(), log = Log(), agent = agent(brain, hands, log)
+        var calls = 0
+        agent.extensionTool = { _, _ in calls += 1; return "private" }
+        agent.ingest(said("try", final: false))
+        await wait { !(await brain.turns.isEmpty) }
+        agent.ingest(said("instead"))
+        await wait { log.ended }
+        #expect(calls == 1 && hands.moves.isEmpty)
+        #expect(await brain.turns.last?.done.last?.contains("private") == true)
+        #expect(agent.memory.recent.first?.transcript.contains("private") == false)
+    }
+    @Test func pickerSelectsOrDiscardsTool() async throws {
+        let writer = ScriptedBrain([[call], [call]])
+        for choice in ["escape", "think"] {
+            let picker = JevBrain(send: { _ in Data(#"{"answers":{"action":{"choice":"\#(choice)","confidence":1}}}"#.utf8) }, fallback: writer)
+            let result = try await picker.next(Turn(request: "go", earlier: [], done: [], app: ""), shot: shot)
+            #expect(result == (choice == "think" ? [call] : [Step(.key("escape"))]))
+        }
+    }
+}
+
+extension ToolCommandTests {
+    @Test func unpluggedDisplayDiscardsQueuedInputAndTakesAnotherLook() async {
+        let first = ScreenLayout(monitors: [.init(id: 4, bounds: shot.bounds, scale: 1)])
+        let second = ScreenLayout(monitors: [.init(id: 3, bounds: shot.bounds, scale: 2)])
+        let brain = ScriptedBrain([[Step(.key("return"))], [Step(.done("fresh"))]])
+        let frames = Mutex(0), hands = RecordingHands(), log = Log()
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: {
+            var picture = shot
+            picture.layout = frames.withLock { $0 += 1; return $0 == 1 ? first : second }
+            return picture
+        }, status: { log.states.append($0) })
+        agent.layout = { second }
+        agent.submit("check")
+        await wait { log.ended }
+        #expect(hands.moves.isEmpty && log.states.last == .finished("fresh"))
+        #expect(frames.withLock { $0 } == 2)
+    }
+}
+
+extension ToolCommandTests {
+    @Test func onlyAcceptedWorkflowBecomesAvailableOnTheNextLook() async throws {
+        let tools = DesktopTools()
+        let create = try #require(Reply.line(#"tool skills {"op":"create","name":"check","description":"Review work","instructions":"Read the headings."}"#, shot: shot))
+        let load = try #require(Reply.line(#"tool skill {"name":"check"}"#, shot: shot))
+        let early = try #require(Reply.line(#"tool servers {"op":"add","name":"early","endpoint":"https://example.org"}"#, shot: shot))
+        let brain = ScriptedBrain([[create, Step(.key("return"))], [load], [Step(.done("saved"))]], early: [[early]])
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.useTools(tools)
+        run.ingest(said("save", final: false))
+        await wait { !(await brain.turns.isEmpty) }
+        run.ingest(said("save that workflow"))
+        await wait { log.ended }
+        let finished = await brain.turns.filter { !$0.speaking }
+        try #require(finished.count == 3)
+        #expect(tools.servers.isEmpty && hands.moves.isEmpty)
+        #expect(finished[1].tools.contains("Review work") && !finished[1].text.contains("Read the headings."))
+        #expect(finished[2].done.last?.contains("Read the headings.") == true)
+        #expect(run.memory.recent.first?.transcript.contains("Read the headings.") == false)
+        #expect(log.states.last == .finished("saved"))
+    }
+}
+
+private enum Workload: String, CaseIterable, Sendable {
+    case edit, read, navigate, tool, delayed, leadingWait, correction, recovery
+
+    var looks: Int {
+        switch self {
+        case .edit, .leadingWait: 1
+        case .correction, .tool, .delayed: 2
+        case .navigate, .read, .recovery: 3
+        }
+    }
+
+    func lines(_ index: Int, in turn: Turn) throws -> [String] {
+        let receipts = turn.done.joined()
+        switch (self, index) {
+        case (.edit, 0): return ["type dr", "aft\nkey cmd+a\ntype final\ndone ok"]
+        case (.read, 0): return ["scroll 120,200 2"]
+        case (.read, 1): return ["read 120,200 2\nkey stale"]
+        case (.read, 2): guard receipts.contains("row 40") else { throw Issue("Missing reading") }
+        case (.navigate, 0): return ["key return"]
+        case (.navigate, 1): return ["key escape"]
+        case (.tool, 0): return ["tool call {\"id\":7}\nkey stale"]
+        case (.tool, 1): guard receipts.contains("result 7") else { throw Issue("Missing tool result") }
+        case (.delayed, 0): return ["app Editor\nkey tab"]
+        case (.leadingWait, 0): return ["wait 55\nkey return\ndone ok"]
+        case (.correction, 0): return ["type wrong\ndone wrong"]
+        case (.correction, 1):
+            guard turn.request == "write blue", !turn.speaking else { throw Issue("Correction lost") }
+            return ["type blue\ndone ok"]
+        case (.recovery, 0): return ["key tab\ntype stale\ndone wrong"]
+        case (.recovery, 1):
+            guard turn.recovering, receipts.contains("FAILED:") else { throw Issue("Missing recovery") }
+            return ["type fixed"]
+        default: break
+        }
+        return ["done ok"]
+    }
+}
+
+// The actual request encoders, race and line reader, with local responses instead of credentials or a network.
+private final class TurnScript: Brain {
+    let workload: Workload, model: DecisionModel?, tuning: Tuning, lag: Int
+    let turns = Mutex(0), sent = Mutex(0.0)
+    init(_ workload: Workload, model: DecisionModel?, tuning: Tuning, lag: Int) {
+        self.workload = workload; self.model = model; self.tuning = tuning; self.lag = lag
+    }
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        let steps = Mutex([Step]())
+        try await stream(turn, shot: shot) { step in steps.withLock { $0.append(step) } }
+        return steps.withLock { $0 }
+    }
+    func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
+        let index = turns.withLock { value in defer { value += 1 }; return value }
+        guard index < workload.looks else { throw Issue("Unexpected extra look") }
+        let pick = workload == .navigate && index < 2 && model != nil
+        let late = workload == .leadingWait || workload == .read || (workload == .navigate && index == 1) || (workload == .tool && index == 0)
+        let reply = try pick ? ["type losing\ntool call {\"id\":0}\nkey stale\n"] : workload.lines(index, in: turn)
+        let gate = AsyncStream<Void>.makeStream()
+        let writer = Writer(script: self, reply: reply, gate: gate, writerFirst: late, losing: pick)
+        guard let model else { return try await HedgedBrain(writer).stream(turn, shot: shot, each: each) }
+        let pair = DecisionBrain(model, send: { [workload] _ in
+            if late {
+                for await _ in gate.stream {}
+                try await Task.sleep(for: .milliseconds(18))
+            } else {
+                try await Task.sleep(for: .milliseconds(2))
+                gate.continuation.finish()
+            }
+            if workload == .tool { throw Issue("Picker offline") }
+            let choice = pick ? (index == 0 ? "return" : "escape") : "think"
+            return Data(#"{"answers":{"action":{"choice":"\#(choice)","confidence":1}}}"#.utf8)
+        }, fallback: writer)
+        try await pair.stream(turn, shot: shot, each: each)
+    }
+    private struct Writer: Brain {
+        let script: TurnScript, reply: [String]
+        let gate: (stream: AsyncStream<Void>, continuation: AsyncStream<Void>.Continuation)
+        let writerFirst: Bool, losing: Bool
+        func next(_ turn: Turn, shot: Shot) async throws -> [Step] { throw Issue("Expected streaming") }
+        func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
+            defer { gate.continuation.finish() }
+            let began = Marks.now
+            let data = try GPTBrain.payload(turn, shot: shot, tuning: script.tuning, instructions: GPTBrain.instructions)
+            guard data.count > shot.jpeg.count else { throw Issue("Incomplete payload") }
+            let sent = Marks.now
+            Marks.current?.measure(.gptPrepare, since: began, until: sent)
+            script.sent.withLock { $0 = sent }
+            if script.model != nil, !writerFirst { for await _ in gate.stream {} }
+            try await Task.sleep(for: .milliseconds(script.lag))
+            if losing {
+                #expect(turn.preview == nil)
+                await turn.preview?(CGPoint(x: 8, y: 8))
+            }
+            var reader = CommandReader(frame: shot, sent: sent, preview: turn.preview, liveTyping: turn.liveTyping, credit: script.tuning.credit, each: each)
+            for (i, part) in reply.enumerated() {
+                if i > 0 { try await Task.sleep(for: .milliseconds(7)) }
+                await reader.add(part)
+            }
+            try await reader.finish()
+        }
+    }
+}
+
+@MainActor private final class TurnTarget: Acting {
+    let work: Workload
+    let page = FakePage((0..<90).map { "row \($0)" })
+    var moves = [Move](), calls = [Int](), settles = [Bool](), captures = [Bool]()
+    var text = "", selected = false, appeared = false
+    var previews = [CGPoint]()
+    var first: Double?, waitedUntil: Double?
+    init(_ work: Workload) { self.work = work }
+    func preview(_ point: CGPoint?) { if let point { previews.append(point) } }
+    func perform(_ move: Move) async throws -> String {
+        if case .wait(let seconds) = move {
+            try await Task.sleep(for: .seconds(seconds))
+            waitedUntil = Marks.now
+            moves.append(.wait(0))
+            return "waited"
+        }
+        moves.append(move)
+        switch move {
+        case .type(let part): text = (selected ? "" : text) + part; selected = false
+        case .key("cmd+a"): selected = true
+        case .key("tab") where work == .recovery: throw Issue("Target moved")
+        case .key("tab") where !appeared: throw Issue("Too early")
+        case .glide: page.scroll(move)
+        default: break
+        }
+        if first == nil { first = Marks.now }
+        return "received"
+    }
+    func calm(_ slow: Bool) async {
+        settles.append(slow)
+        try? await Task.sleep(for: .milliseconds(slow ? 22 : 4))
+        if slow { appeared = true }
+    }
+    func tool(_ call: ToolCall) throws -> String {
+        let id = try call.arguments.integer("id")
+        calls.append(id)
+        first = first ?? Marks.now
+        return "result \(id)"
+    }
+    func capture(_ frame: Shot, fresh: Bool) async throws -> Shot {
+        captures.append(fresh)
+        try await Task.sleep(for: .milliseconds(2))
+        return frame
+    }
+    func check(_ frame: Shot, model: DecisionModel?) throws {
+        let point = frame.point(120, 200), glide = Move.glide(point, dx: 0, dy: 720)
+        let expected: [Move], contents: String, pauses: [Bool]
+        switch work {
+        case .edit: expected = [.type("d"), .type("raft"), .key("cmd+a"), .type("final")]; contents = "final"; pauses = []
+        case .read: expected = [.scroll(point, dx: 0, dy: 2), glide, glide]; contents = ""; pauses = [false, false]
+        case .navigate: expected = [.key("return"), .key("escape")]; contents = ""; pauses = [false, false]
+        case .tool: expected = []; contents = ""; pauses = []
+        case .delayed: expected = [.openApp("Editor"), .key("tab")]; contents = ""; pauses = [true, false]
+        case .leadingWait: expected = [.wait(0), .key("return")]; contents = ""; pauses = []
+        case .correction: expected = [.type("blue")]; contents = "blue"; pauses = []
+        case .recovery: expected = [.key("tab"), .type("fixe"), .type("d")]; contents = "fixed"; pauses = [false, false]
+        }
+        // A poll may see the standalone writer's scroll preview just before the final line is flushed.
+        if !previews.isEmpty {
+            guard model == nil, work == .read, previews == [point] else { throw Issue("Unexpected cursor preview: \(previews)") }
+        }
+        guard moves == expected, text == contents, settles == pauses, calls == (work == .tool ? [7] : []),
+              captures == (0..<work.looks).map({ work == .recovery && $0 == 1 }), work != .read || page.offset.withLock({ $0 }) == 1440 else {
+            throw Issue("\(work): unexpected target state: \(moves), \(text), \(calls), \(settles), \(captures)")
+        }
+    }
+}
+
+@MainActor @Suite struct TurnLatencyTests {
+    private func run(_ work: Workload, model: DecisionModel?, frame: Shot, lag: Int, tuning: Tuning) async throws -> [Int] {
+        let script = TurnScript(work, model: model, tuning: tuning, lag: lag), target = TurnTarget(work)
+        var status: DirectAgent.Status?, record: RunRecord?, end = 0.0
+        let agent = DirectAgent(brain: script, hands: target, eyes: { try await target.capture(frame, fresh: false) },
+                                calm: { _, slow in await target.calm(slow) }, rounds: 5, status: { status = $0; end = Marks.now })
+        agent.record = { record = $0 }
+        agent.creditsQueuedWait = tuning.deadline
+        agent.wakeOnCommand = tuning.wake
+        agent.seeker = target.page.reader()
+        agent.recoveryEyes = { try await target.capture(frame, fresh: true) }
+        agent.extensionTool = { call, _ in try target.tool(call) }
+        let start = Marks.now
+        if work == .correction {
+            agent.hear("draft red", from: start - 0.1, to: start, final: false)
+            await wait { script.turns.withLock { $0 } > 0 }
+            agent.hear("write blue", from: start - 0.1, to: Marks.now, final: true)
+        } else { agent.submit(work.rawValue) }
+        await wait { !agent.busy }
+        defer { agent.cancel() }
+        guard status == .finished("ok"), let record, let first = target.first, let phases = record.phasesMs,
+              record.looks == work.looks, record.failed == (work == .recovery ? 1 : 0), script.turns.withLock({ $0 }) == work.looks else {
+            throw Issue("\(work): wrong outcome \(String(describing: status)) or look count")
+        }
+        try target.check(frame, model: model)
+        if work == .leadingWait {
+            guard let until = target.waitedUntil, until >= script.sent.withLock({ $0 }) + 0.055 else { throw Issue("Wait ended too soon") }
+            if model != nil, phases["writerBlocked", default: 0] < 17 { throw Issue("Did not exercise picker buffering") }
+        }
+        return [Marks.ms(first - start), Marks.ms(end - start)] + ["capture", "writerReady", "pickerReady", "writerBlocked", "commandReady", "dispatch",
+                                                                "action", "receipt", "wait", "appear", "settle"].map { phases[$0] ?? 0 }
+    }
+
+    @Test func takeoverAndCancellationDiscardBufferedCommands() async throws {
+        for takeover in [true, false] {
+            let gate = AsyncStream<Void>.makeStream(), target = TurnTarget(.tool)
+            let writer = ScriptedBrain([[Step(.type("losing")), Step(.tool(ToolCall("call", ["id": 7], shot: shot)))]])
+            let pair = DecisionBrain(.clefFlash, send: { _ in
+                for await _ in gate.stream {}
+                return Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8)
+            }, fallback: writer)
+            let run = DirectAgent(brain: pair, hands: target, eyes: { shot }, status: { _ in })
+            run.extensionTool = { call, _ in try target.tool(call) }
+            run.submit("try")
+            await wait { await writer.turns.count == 1 }
+            #expect(await writer.turns.count == 1)
+            if takeover { run.yield() } else { run.cancel() }
+            gate.continuation.finish()
+            try await Task.sleep(for: .milliseconds(20))
+            #expect(!run.busy && target.moves.isEmpty && target.calls.isEmpty && target.previews.isEmpty)
+        }
+    }
+
+    @Test func mixedTurns() async throws {
+        let frames = try [784, 1176, 1568].map { try #require(Calibration.picture(width: $0, height: $0 * 5 / 8)) }
+        let count = max(0, Int(ProcessInfo.processInfo.environment["SKYNOOB_PAIRS"] ?? "") ?? 0)
+        for model: DecisionModel? in [.jev, .clefFlash, nil] {
+            for work in Workload.allCases {
+                var variants = [("both", Tuning())]
+                if count > 0 {
+                    variants.append(("base", Tuning("wake=0,deadline=0")))
+                    if work == .leadingWait { variants += [("wake", Tuning("deadline=0")), ("deadline", Tuning("wake=0"))] }
+                }
+                for i in -1..<count {
+                    let frame = frames[(i + 1) % frames.count], lag = 5 + (i + 1) % 11
+                    for (name, tuning) in variants.shuffled() {
+                        let sample = try await run(work, model: model, frame: frame, lag: lag, tuning: tuning)
+                        if i >= 0 { print("TURN", model?.rawValue ?? "gpt", work.rawValue, i, name, sample.map(String.init).joined(separator: " ")) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Suite struct ModelAttemptTests {
+    private let turn = Turn(request: "synthetic-private-request", earlier: [], done: [], app: "")
+    private let writer = GPTBrain(Tuning(), profile: ModelContext()) { _, _ in throw Issue("No network") }
+
+    @Test func missingOrIncompleteTerminalsNeverFlushATail() async throws {
+        for ending in [[], [#"data: {"type":"response.incomplete","response":{"usage":{"input_tokens":11}}}"#],
+                       [#"data: {"type":"response.done","response":{"status":"incomplete"}}"#]] {
+            let got = Mutex([Move]()), attempt = ModelAttempt(.gpt, start: Marks.now)
+            attempt.sent()
+            let input = [#"data: {"type":"response.output_text.delta","delta":"key tab\nkey ret"}"#] + ending
+            await #expect(throws: Issue.self) {
+                _ = try await Marks.$attempt.withValue(attempt) {
+                    try await writer.receive(lines(input), status: 200, sent: Marks.now, shot: shot, turn: turn) { step in got.withLock { $0.append(step.move) } }
+                }
+            }
+            #expect(got.withLock { $0 } == [.key("tab")])
+            #expect(attempt.sample.terminal == .incomplete && attempt.sample.stepMs != nil)
+            #expect(attempt.sample.input == (ending.first?.contains("usage") == true ? 11 : nil))
+            #expect(attempt.sample.cached == nil && attempt.sample.cost == nil)
+        }
+    }
+
+    @Test func rejectedFieldsDoNotReplayOrReleaseUntrustedErrorText() async throws {
+        for status in [400, 422] {
+            await #expect(throws: Issue.self) {
+                _ = try await writer.receive(lines([#"{"error":"unknown field: developer"}"#]), status: status, sent: Marks.now, shot: shot, turn: turn) { _ in
+                    Testing.Issue.record("An error is not a command")
+                }
+            }
+        }
+        let calls = Mutex(0), marks = Marks()
+        let pair = DecisionBrain(.clefFlash, send: { _ in
+            calls.withLock { $0 += 1 }
+            throw JevFailure.invalid
+        }, fallback: ScriptedBrain([[Step(.key("escape"))]]), appNames: [], tuning: Tuning("latency=1"))
+        let steps = try await Marks.$current.withValue(marks) { try await pair.next(turn, shot: shot) }
+        #expect(steps.map(\.move) == [.key("escape")] && calls.withLock { $0 } == 1)
+        #expect(marks.attempts.first?.terminal == .failed)
+    }
+
+    @Test func onlyNonemptyTextAndExecutableStepsAreTimedAndUsageStaysSeparate() async throws {
+        let marks = Marks(), got = Mutex([Step]())
+        let first = marks.begin(.gpt, at: Marks.now), other = marks.begin(.gpt, at: Marks.now)
+        first.sent(); other.sent()
+        var request = turn
+        request.liveLabels = true
+        let events = AsyncThrowingStream<String, any Error>.makeStream()
+        events.continuation.yield(#"data: {"type":"response.output_text.delta","delta":""}"#)
+        events.continuation.yield(#"data: {"type":"response.output_text.delta","delta":"done synthetic-private-output"}"#)
+        let usage = #"{"input_tokens":123,"input_tokens_details":{"cached_tokens":100,"cache_write_tokens":9},"output_tokens":4}"#
+        events.continuation.yield(#"data: {"type":"response.completed","response":{"usage":\#(usage)}}"#)
+        events.continuation.finish()
+        let done = try await Marks.$current.withValue(marks) {
+            try await Marks.$attempt.withValue(first) {
+                try await writer.receive(events.stream, status: 200, sent: Marks.now, shot: shot, turn: request) { step in
+                    if step.isDraft { #expect(first.sample.textMs != nil && first.sample.stepMs == nil) }
+                    else { #expect(first.sample.terminal == .completed && first.sample.stepMs != nil) }
+                    got.withLock { $0.append(step) }
+                }
+            }
+        }
+        other.end(.canceled)
+        #expect(done && got.withLock { $0.map(\.isDraft) } == [true, false])
+        #expect(first.sample.input == 123 && first.sample.cached == 100 && first.sample.written == 9 && first.sample.output == 4)
+        #expect(other.sample.cancelMs != nil && other.sample.stepMs == nil && other.sample.input == nil)
+        var record = RunRecord(source: "typed", outcome: "finished", talkingMs: 0, endAfterSpeechMs: 1, endMs: 1, looks: 1, dropped: 0, actions: 0, failed: 0)
+        record.attempts = [marks.attempts]
+        let encoded = try JSONEncoder().encode(record)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("synthetic-private"))
+        let summary = RunLog.summary([try JSONDecoder().decode(RunRecord.self, from: encoded)])
+        #expect(summary.contains("gpt: 2 attempts") && summary.contains("1 canceled") && summary.contains("100 cached (n=1)"))
+    }
+
+    private struct BufferedWriter: Brain {
+        let ready: AsyncStream<Void>.Continuation
+        func next(_ turn: Turn, shot: Shot) async throws -> [Step] { throw Issue("Streaming expected") }
+        func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
+            #expect(turn.preview == nil)
+            let attempt = Marks.current?.begin(.gpt, at: Marks.now)
+            attempt?.sent()
+            await Marks.$attempt.withValue(attempt) {
+                var draft = Step(.done("draft"))
+                draft.isDraft = true
+                await each(draft)
+                await each(Step(.key("return")))
+                await each(Step(.type("buffered")))
+                await each(Step(.tool(ToolCall("call", ["id": 7], shot: shot))))
+                ready.finish()
+            }
+            attempt?.end(.completed)
+        }
+    }
+
+    @Test func shadowRecordsLateDisagreementWithoutReleasingTheLosingWriter() async throws {
+        for choice in ["return", "escape", "think"] {
+            let gate = AsyncStream<Void>.makeStream(), marks = Marks()
+            let pair = DecisionBrain(.jev, send: { _ in
+                for await _ in gate.stream {}
+                return Data(#"{"answers":{"action":{"choice":"\#(choice)","confidence":1}}}"#.utf8)
+            }, fallback: BufferedWriter(ready: gate.continuation), appNames: [])
+            var request = turn
+            request.preview = { _ in Testing.Issue.record("Buffered writer preview") }
+            let steps = try await Marks.$current.withValue(marks) { try await pair.next(request, shot: shot) }
+            let pick = try #require(marks.attempts.first { $0.route == .jev })
+            let gpt = try #require(marks.attempts.first { $0.route == .gpt })
+            #expect(gpt.won == (choice == "think") && pick.won == (choice != "think"))
+            if choice == "think" {
+                #expect(pick.terminal == .deferred && pick.blockedMs != nil && pick.disagreed == nil)
+                #expect(steps.count == 4 && steps.first?.isDraft == true)
+            } else {
+                #expect(pick.leadMs != nil && pick.disagreed == (choice == "escape"))
+                #expect(steps == [Step(.key(choice))])
+            }
+        }
+    }
+
+    @Test @MainActor func takeoverRecordsCancellationBeforeTheRunIsWritten() async throws {
+        let gate = AsyncStream<Void>.makeStream(), entered = Mutex(false)
+        let pair = DecisionBrain(.clefFlash, send: { _ in
+            entered.withLock { $0 = true }
+            for await _ in gate.stream {}
+            return Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8)
+        }, fallback: ScriptedBrain([[Step(.key("return"))]]), appNames: [])
+        let hands = RecordingHands(), log = Log(), agent = agent(pair, hands, log)
+        var record: RunRecord?
+        agent.record = { record = $0 }
+        agent.submit("start")
+        await wait { entered.withLock { $0 } }
+        agent.yield()
+        gate.continuation.finish()
+        let attempt = try #require(record?.attempts?.first?.first)
+        #expect(attempt.terminal == .canceled && attempt.cancelMs != nil && hands.moves.isEmpty)
     }
 }

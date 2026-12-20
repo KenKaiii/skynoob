@@ -33,22 +33,94 @@ struct SpeechTimeline {
     }
 }
 
+/// Whether someone is making sound at the microphone, judged by loudness against the room's own quietest recent level.
+/// The microphone fills it in and the agent reads it. It knows nothing about words, and steady noise stops counting as sound.
+package final class Hearing: Sendable {
+    package struct Sound: Sendable, Equatable {
+        /// The latest stretch of sound, on the same clock as the recogniser's word times.
+        package var start: Double, end: Double
+        /// When it was last heard, on the system clock.
+        package var at: Double
+    }
+    private struct State {
+        var levels = [(at: Double, level: Float)]()
+        var loud = [(at: Double, length: Double)]()
+        var sound: Sound?
+        var heard = 0.0, origin = 0.0
+    }
+    private let state = Mutex(State())
+    package init() {}
+    /// Where the recogniser's audio clock starts on the system clock.
+    package func begin(at origin: Double) { state.withLock { $0.origin = origin } }
+    /// One buffer from the microphone: how loud it is (root mean square), where it ends in the audio, and how long it lasts.
+    package func feed(level: Float, audioEnd: Double, length: Double, now: Double) {
+        state.withLock { state in
+            state.heard = now
+            state.levels.append((now, level))
+            state.levels.removeAll { now - $0.at > 3 }
+            // The quietest moment of the last few seconds is the room. A voice stands well clear of it; a fan or a hum becomes the room.
+            let room = state.levels.map(\.level).min() ?? level
+            guard level >= max(room * 4, room + 0.0015, 0.0025) else { return }
+            let end = state.origin + audioEnd, start = end - length
+            if var sound = state.sound, start - sound.end <= 0.15 { sound.end = end; sound.at = now; state.sound = sound }
+            else { state.sound = Sound(start: start, end: end, at: now) }
+            state.loud.append((now, length))
+            state.loud.removeAll { now - $0.at > 6 }
+        }
+    }
+    package func meter(at now: Double) -> Float {
+        state.withLock { now - $0.heard < 0.15 ? $0.levels.last?.level ?? 0 : 0 }
+    }
+    /// The latest stretch of sound, or nil when there has been none or the microphone has stopped reporting.
+    package func sound(now: Double) -> Sound? { state.withLock { now - $0.heard < 0.5 ? $0.sound : nil } }
+    /// Sound heard after a moment on the system clock: how much of it, when it began and when it was last heard.
+    package func heard(after since: Double) -> (seconds: Double, first: Double, last: Double)? {
+        state.withLock { state in
+            let later = state.loud.filter { $0.at - $0.length >= since }
+            guard let first = later.first, let last = later.last else { return nil }
+            return (later.reduce(0) { $0 + $1.length }, first.at - first.length, last.at)
+        }
+    }
+}
+
 /// Turns voice-processed microphone buffers into what the recogniser wants. Voice processing hands over several channels; the first carries the cleaned voice.
-private final class MicTap: @unchecked Sendable {
-    private let mono: AVAudioFormat, target: AVAudioFormat
+final class MicTap: @unchecked Sendable {
+    private let source: AVAudioFormat, mono: AVAudioFormat, target: AVAudioFormat
     private let converter: AVAudioConverter
     private let feed: AsyncStream<AnalyzerInput>.Continuation
-    init?(source: AVAudioFormat, target: AVAudioFormat, feed: AsyncStream<AnalyzerInput>.Continuation) {
+    private let hearing: Hearing?
+    private var frames = 0.0
+    init?(source: AVAudioFormat, target: AVAudioFormat, feed: AsyncStream<AnalyzerInput>.Continuation, hearing: Hearing? = nil) {
+        self.hearing = hearing
         guard source.sampleRate > 0, source.channelCount > 0,
               let mono = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: source.sampleRate, channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: mono, to: target) else { return nil }
-        self.mono = mono; self.target = target; self.converter = converter; self.feed = feed
+        self.source = source; self.mono = mono; self.target = target; self.converter = converter; self.feed = feed
     }
-    func push(_ buffer: AVAudioPCMBuffer) {
-        guard buffer.frameLength > 0, let source = buffer.floatChannelData,
-              let single = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: buffer.frameLength), let voice = single.floatChannelData else { return }
-        single.frameLength = buffer.frameLength
-        voice[0].update(from: source[0], count: Int(buffer.frameLength))
+    func install(on engine: AVAudioEngine, processing: Bool) throws {
+        if processing {
+            // An empty mixer gives echo cancellation a playback clock without routing the microphone to the speakers.
+            try engine.connectNode(engine.mainMixerNode, to: engine.outputNode, format: source)
+        }
+        try engine.inputNode.installAudioTap(onBus: 0, bufferSize: 2048, format: source) { [self] buffer, _ in push(buffer) }
+    }
+    func push(_ buffer: AVReadOnlyAudioPCMBuffer) {
+        guard buffer.frameLength > 0, case .float(let samples) = buffer.channelData(0),
+              let single = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: AVAudioFrameCount(buffer.frameLength)),
+              let voice = single.floatChannelData?[0] else { return }
+        single.frameLength = AVAudioFrameCount(buffer.frameLength)
+        let stride = buffer.stride
+        var sum: Float = 0
+        for index in 0..<buffer.frameLength {
+            let sample = samples[index * stride]
+            voice[index] = sample
+            sum += sample * sample
+        }
+        if let hearing {
+            frames += Double(buffer.frameLength)
+            hearing.feed(level: (sum / Float(buffer.frameLength)).squareRoot(), audioEnd: frames / mono.sampleRate,
+                         length: Double(buffer.frameLength) / mono.sampleRate, now: ProcessInfo.processInfo.systemUptime)
+        }
         let room = AVAudioFrameCount(Double(buffer.frameLength) * target.sampleRate / mono.sampleRate) + 32
         guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: room) else { return }
         nonisolated(unsafe) var given = false
@@ -85,25 +157,74 @@ package actor SpeechInput {
     package nonisolated func mute(_ muted: Bool) {
         gate.mute(muted, now: ProcessInfo.processInfo.systemUptime)
     }
-    package init(echoCancel: Bool = true) { wantsEchoCancel = echoCancel }
+    private let fast: Bool
+    private let settings: DictationSettings?
+    /// `fast` listens with the Mac's dictation engine, which hands words over about three times as often.
+    /// Measuring only: the same microphone path with voice processing left off, so sound from the Mac's own speaker is heard.
+    private let processing: Bool
+    /// Told whether anyone is making sound, buffer by buffer. Only the voice-processing microphone path reports it.
+    private let hearing: Hearing?
+    package init(echoCancel: Bool = true, fast: Bool = true, processing: Bool = true, hearing: Hearing? = nil,
+                 settings: DictationSettings? = DictationSettings()) {
+        self.settings = settings
+        wantsEchoCancel = echoCancel; self.fast = fast; self.processing = processing; self.hearing = hearing
+    }
 
-    /// The microphone through the system's voice processing: whatever the Mac itself is playing (music, a video, the agent's own voice)
-    /// is cancelled out of what the recogniser hears, and steady background noise is reduced.
-    private func cleanVoice(for transcriber: SpeechTranscriber) async throws -> AsyncStream<AnalyzerInput> {
-        guard let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]) else { throw Issue("No audio format for on-device speech.") }
+    func microphoneStream(target: AVAudioFormat?) throws -> AsyncStream<AnalyzerInput>? {
+        // Only an explicit --raw-mic may select the unprocessed capture provider.
+        guard wantsEchoCancel else { return nil }
+        do {
+            guard let target else { throw Issue("No audio format for on-device speech.") }
+            return try cleanVoice(target: target)
+        } catch {
+            guard processing else { throw error }
+            throw Issue("Echo cancellation couldn’t start. Mic off. Try again or choose another audio device.")
+        }
+    }
+
+    private func cleanVoice(target: AVAudioFormat) throws -> AsyncStream<AnalyzerInput> {
         let engine = AVAudioEngine()
         let input = engine.inputNode
-        try input.setVoiceProcessingEnabled(true)
-        // Leave the user's music at its own volume while listening.
-        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        if processing {
+            try input.setVoiceProcessingEnabled(true)
+            // Leave the user's music at its own volume while listening.
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
         let format = input.outputFormat(forBus: 0)
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
-        guard let tap = MicTap(source: format, target: target, feed: feed) else { throw Issue("Microphone format is not usable.") }
-        input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in tap.push(buffer) }
-        engine.prepare()
-        try engine.start()
+        guard let tap = MicTap(source: format, target: target, feed: feed, hearing: hearing) else { throw Issue("Microphone format is not usable.") }
+        try tap.install(on: engine, processing: processing)
         self.engine = engine; self.tap = tap
-        return stream
+        do {
+            engine.prepare()
+            try engine.start()
+            if processing, !input.isVoiceProcessingEnabled || input.isVoiceProcessingBypassed || !engine.outputNode.isVoiceProcessingEnabled {
+                throw Issue("Voice processing unavailable.")
+            }
+            return stream
+        } catch {
+            stopVoice()
+            throw error
+        }
+    }
+
+    static func dictationPreset(accurate: Bool) -> DictationTranscriber.Preset {
+        // The short-form hint without frequent finals leaves even explicitly finished words provisional.
+        var preset: DictationTranscriber.Preset = accurate ? .progressiveLongDictation : .progressiveShortDictation
+        if accurate { preset.reportingOptions.remove(.frequentFinalization) }
+        preset.attributeOptions.insert(.audioTimeRange)
+        return preset
+    }
+
+    /// Nil when its speech is not already on this Mac; nothing is downloaded.
+    static func makeDictation(for requested: Locale, accurate: Bool = true) async -> DictationTranscriber? {
+        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) else { return nil }
+        let module = DictationTranscriber(locale: locale, preset: dictationPreset(accurate: accurate))
+        // As with the transcriber, macOS can report "supported" for speech that is in fact installed.
+        let status = await AssetInventory.status(forModules: [module])
+        let installed = status == .installed ? [] : await DictationTranscriber.installedLocales
+        guard status == .installed || installed.contains(where: { $0.identifier(.bcp47) == locale.identifier(.bcp47) }) else { return nil }
+        return module
     }
 
     static func hasLocalSpeech(_ locale: Locale, status: AssetInventory.Status, installed: [Locale]) -> Bool {
@@ -126,8 +247,34 @@ package actor SpeechInput {
         return transcriber
     }
 
-    package func start(audioDuration: (@Sendable (Double) -> Void)? = nil, ready: @MainActor @Sendable () -> Void, receive: @MainActor @Sendable (Revision) -> Void) async throws {
-        let transcriber = try await Self.makeTranscriber(for: .current)
+    static func reserveLocales(_ locales: [Locale], reserve: (Locale) async throws -> Bool = { try await AssetInventory.reserve(locale: $0) }) async throws {
+        var seen = Set<String>()
+        for locale in locales where seen.insert(locale.identifier(.bcp47)).inserted {
+            try Task.checkCancellation()
+            // False means this app already has the reservation, not that it failed.
+            do { _ = try await reserve(locale) }
+            catch is CancellationError { throw CancellationError() }
+            catch { throw Issue("Couldn’t reserve on-device speech for \(locale.identifier(.bcp47)). Choose another installed accent in Dictation.") }
+        }
+        try Task.checkCancellation()
+    }
+
+    static func makeAnalyzer(for modules: [any LocaleDependentSpeechModule]) async throws -> SpeechAnalyzer {
+        try await reserveLocales(modules.flatMap { $0.selectedLocales })
+        return SpeechAnalyzer(modules: modules)
+    }
+
+    package func start(audioDuration: (@Sendable (Double) -> Void)? = nil, notice: @MainActor @Sendable (String) -> Void = { _ in },
+                       ready: @MainActor @Sendable () -> Void, receive: @escaping @MainActor @Sendable (Revision) -> Void) async throws {
+        let accents = fast && settings != nil ? await DictationSettings.installedAccents() : []
+        let locale = fast ? settings?.locale(in: accents) ?? .current : .current
+        if fast, let settings, !settings.accent.isEmpty, !accents.contains(where: { $0.identifier(.bcp47) == settings.accent }) {
+            await notice("Saved dictation accent unavailable. Using Automatic.")
+        }
+        let transcriber = try await Self.makeTranscriber(for: locale)
+        let dictation = fast ? await Self.makeDictation(for: locale, accurate: settings != nil) : nil
+        // The dictation engine supplies the words; the transcriber listens alongside for a lone "stop", which the dictation engine can drop.
+        let modules: [any LocaleDependentSpeechModule] = dictation.map { [$0, transcriber] } ?? [transcriber]
         try Task.checkCancellation()
         let allowed = await Permissions.microphone(AVCaptureDevice.authorizationStatus(for: .audio)) {
             await AVCaptureDevice.requestAccess(for: .audio)
@@ -136,23 +283,31 @@ package actor SpeechInput {
             throw Issue("Allow Microphone in Privacy & Security and connect a mic.")
         }
         try Task.checkCancellation()
-        if wantsEchoCancel, let voice = try? await cleanVoice(for: transcriber) {
-            let engine = SpeechAnalyzer(modules: [transcriber])
-            guard !stopped else { return }
-            analyzer = engine
+        let engine = try await Self.makeAnalyzer(for: modules)
+        if dictation != nil, let settings {
+            do { try await settings.apply(to: engine) }
+            catch { await notice("Dictation couldn’t use the vocabulary. Listening without hints.") }
+        }
+        let target = wantsEchoCancel ? await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) : nil
+        try Task.checkCancellation()
+        guard !stopped else { return }
+        analyzer = engine
+        if let voice = try microphoneStream(target: target) {
+            defer { stopVoice() }
             let origin = ProcessInfo.processInfo.systemUptime
+            hearing?.begin(at: origin)
             try await engine.start(inputSequence: voice)
-            cancelsEcho.withLock { $0 = true }
+            try Task.checkCancellation()
+            guard !stopped else { return }
+            cancelsEcho.withLock { $0 = processing }
             await ready()
-            try await transcribe(transcriber, origin: origin, receive: receive)
+            try await listen(dictation, transcriber, origin: origin, receive: receive)
             return
         }
-        let capture = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: [transcriber])
-        let engine = SpeechAnalyzer(modules: [transcriber])
+        let capture = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: modules)
         try Task.checkCancellation()
         guard !stopped else { return }
         provider = capture
-        analyzer = engine
         try await engine.start(inputSequence: capture.analyzerInputs.map { [weak self] input in
             self?.firstBuffer.withLock { time in
                 if time == nil { time = input.bufferStartTime?.seconds ?? 0 }
@@ -166,7 +321,7 @@ package actor SpeechInput {
         capture.captureSession.startRunning()
         guard capture.captureSession.isRunning else { throw Issue("Microphone failed to start.") }
         await ready()
-        try await transcribe(transcriber, origin: origin, receive: receive)
+        try await listen(dictation, transcriber, origin: origin, receive: receive)
     }
 
     static func completeWords(_ words: [Fragment], transcript: Fragment) -> [Fragment] {
@@ -175,42 +330,65 @@ package actor SpeechInput {
         return words
     }
 
-    func transcribe(_ transcriber: SpeechTranscriber, origin: Double, receive: @MainActor @Sendable (Revision) -> Void) async throws {
+    private func listen(_ dictation: DictationTranscriber?, _ transcriber: SpeechTranscriber, origin: Double,
+                        receive: @escaping @MainActor @Sendable (Revision) -> Void) async throws {
+        guard let dictation, let analyzer else { return try await transcribe(transcriber.results, origin: origin, receive: receive) }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { try await self.transcribe(dictation.results, origin: origin, receive: receive) }
+            group.addTask { try await self.transcribe(transcriber.results, origin: origin, signalsFor: analyzer, receive: receive) }
+            // Propagate a failed listener without waiting for the other stream to end.
+            while try await group.next() != nil {}
+        }
+    }
+
+    func transcribe<Results: AsyncSequence>(_ results: Results, origin: Double, signalsFor dictation: SpeechAnalyzer? = nil,
+                                            receive: @MainActor @Sendable (Revision) -> Void) async throws where Results.Element: SpokenResult {
         var timeline = SpeechTimeline(origin: origin)
-        for try await result in transcriber.results {
+        for try await result in results {
             recognitionResults += 1
             try Task.checkCancellation()
             guard !stopped else { return }
             let value = result.text
             let range = result.range
-            guard range.isValid, let bounds = timeline.bounds(start: range.start.seconds, end: range.end.seconds,
-                                                              firstBuffer: firstBuffer.withLock({ $0 })) else {
-                rejectedRanges += 1
-                continue
+            if dictation == nil || Interruption(String(value.characters)) != nil {
+                guard range.isValid, let bounds = timeline.bounds(start: range.start.seconds, end: range.end.seconds,
+                                                                  firstBuffer: firstBuffer.withLock({ $0 })) else {
+                    rejectedRanges += 1
+                    continue
+                }
+                let base = bounds.lowerBound - range.start.seconds
+                let words = value.runs.compactMap { run -> Fragment? in
+                    guard let time = run.audioTimeRange, time.isValid, time.start.seconds.isFinite, time.end.seconds.isFinite else { return nil }
+                    return Fragment(start: base + time.start.seconds, end: base + time.end.seconds,
+                                    text: String(value[run.range].characters), final: result.isFinal)
+                }
+                // During playback only a standalone interruption may reach the command loop.
+                if !gate.accepts(bounds) {
+                    guard Interruption(String(value.characters)) != nil else { mutedResults += 1; continue }
+                }
+                let fallback = Fragment(start: bounds.lowerBound, end: bounds.upperBound, text: String(value.characters), final: result.isFinal)
+                await receive(Revision(range: bounds, words: Self.completeWords(words, transcript: fallback), transcript: fallback))
             }
-            let base = bounds.lowerBound - range.start.seconds
-            let words = value.runs.compactMap { run -> Fragment? in
-                guard let time = run.audioTimeRange, time.isValid, time.start.seconds.isFinite, time.end.seconds.isFinite else { return nil }
-                return Fragment(start: base + time.start.seconds, end: base + time.end.seconds,
-                                text: String(value[run.range].characters), final: result.isFinal)
+            // Use the parallel listener's end time, never its other words, to keep separate requests from merging.
+            if let dictation, settings != nil, result.isFinal, range.isValid, range.end.isNumeric {
+                try await dictation.finalize(through: range.end)
             }
-            // During playback only a standalone interruption may reach the command loop.
-            if !gate.accepts(bounds) {
-                guard Interruption(String(value.characters)) != nil else { mutedResults += 1; continue }
-            }
-            let fallback = Fragment(start: bounds.lowerBound, end: bounds.upperBound, text: String(value.characters), final: result.isFinal)
-            await receive(Revision(range: bounds, words: Self.completeWords(words, transcript: fallback), transcript: fallback))
         }
     }
 
-    package func stop() async {
-        stopped = true
+    private func stopVoice() {
+        cancelsEcho.withLock { $0 = false }
         if let engine {
             engine.inputNode.removeTap(onBus: 0)
             engine.stop()
             tap?.end()
             self.engine = nil; tap = nil
         }
+    }
+
+    package func stop() async {
+        stopped = true
+        stopVoice()
         provider?.captureSession.stopRunning()
         provider = nil
         await analyzer?.cancelAndFinishNow()
@@ -224,3 +402,19 @@ package extension Revision {
     /// Whether the recogniser has settled on it.
     var settled: Bool { transcript?.final ?? words.allSatisfy(\.final) }
 }
+
+/// What both of the Mac's speech engines report for a stretch of audio.
+extension Revision {
+    /// For `--hear --words`: each word with the audio time it was given, to check that pauses between words survive.
+    package var timing: String {
+        "[\(Int(range.lowerBound * 1000) % 1_000_000)–\(Int(range.upperBound * 1000) % 1_000_000)] " + words.map { "\($0.text.trimmingCharacters(in: .whitespaces))@\(Int(($0.start - range.lowerBound) * 1000))-\(Int(($0.end - range.lowerBound) * 1000))" }.joined(separator: " ")
+    }
+}
+
+protocol SpokenResult {
+    var text: AttributedString { get }
+    var range: CMTimeRange { get }
+    var isFinal: Bool { get }
+}
+extension SpeechTranscriber.Result: SpokenResult {}
+extension DictationTranscriber.Result: SpokenResult {}

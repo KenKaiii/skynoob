@@ -5,7 +5,6 @@ import Testing
 
 import Synchronization
 
-
 private actor FeedDriver: Driving {
     var offset = 0
     func observe() -> Screen {
@@ -171,7 +170,7 @@ private actor Sink: Driving {
             default: return c.decision("complete")
             }
         })
-        TurnTrace.$sink.withValue({ e in trace.withLock { $0.append(e) } }) { say(loop, "Scroll the two columns") }
+        TurnTrace.$sink.withValue({ e in trace.withLock { $0.append(e) } }, operation: { say(loop, "Scroll the two columns") })
         await loop.idle()
         #expect(await sink.actions == [.scroll(81, "down"), .scroll(72, "up")])
         #expect(loop.samples.count == 1)
@@ -242,14 +241,15 @@ extension LoopTests {
     @Test func postedMoveIsNotAnUnsentRetry() async throws {
         let fixture = try #require(VisualDesktopTests().screen().sight)
         let events = Mutex([CGEventType]())
-        let driver = VisualDesktop(io:.init(read:{
-            Sight(key:fixture.key,scale:1,time:ProcessInfo.processInfo.systemUptime,blocks:[],tiles:[],image:fixture.image,windows:[fixture.key])
-        },matches:{ _,_,_ in events.withLock { $0.isEmpty } },safe:{ _,_ in true },post:{ event,_ in events.withLock { $0.append(event.type) } }, inventory:{ _ in .init() }))
-        let loop = make(driver,ModelProbe { context in
-            var p = context.decision("navigate"); p.picture = .init(source:.init(x:30,y:32,support:"tile")); return p
+        let driver = VisualDesktop(io: .init(read: {
+            Sight(key: fixture.key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [], image: fixture.image, windows: [fixture.key])
+        }, matches: { _, _, _ in events.withLock { $0.isEmpty } }, safe: { _, _ in true },
+           post: { event, _ in events.withLock { $0.append(event.type) } }, inventory: { _ in .init() }))
+        let loop = make(driver, ModelProbe { context in
+            var p = context.decision("navigate"); p.picture = .init(source: .init(x: 30, y: 32, support: "tile")); return p
         })
         defer { loop.cancel() }
-        say(loop,"Select the tile"); await loop.idle()
+        say(loop, "Select the tile"); await loop.idle()
         #expect(events.withLock { $0 } == [.mouseMoved]); #expect(loop.samples.isEmpty)
     }
 }

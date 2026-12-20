@@ -1,9 +1,43 @@
+import AVFoundation
 import Foundation
 import Speech
 import Testing
 @testable import Agent
 
 struct SpeechTests {
+    @Test func voiceSetupFailureCannotOpenTheRawMicrophone() async throws {
+        let mic = SpeechInput()
+        do {
+            _ = try await mic.microphoneStream(target: nil)
+            Testing.Issue.record("A failed voice setup must not return the raw capture path")
+        } catch let error as Agent.Issue {
+            #expect(error.errorDescription?.contains("Echo cancellation") == true)
+        }
+        #expect(!mic.cancelsEcho.withLock { $0 })
+        let raw = SpeechInput(echoCancel: false)
+        let stream = try await raw.microphoneStream(target: nil)
+        #expect(stream == nil)
+    }
+
+    @Test func bothListenersShareAnInstalledAccentAndReuseReservations() async throws {
+        var requests = [String]()
+        let accents = ["en_AU", "en-AU", "en_US"].map { Locale(identifier: $0) }
+        try await SpeechInput.reserveLocales(accents) { locale in
+            requests.append(locale.identifier(.bcp47))
+            return requests.count > 1
+        }
+        #expect(requests == ["en-AU", "en-US"])
+    }
+
+    @Test func aMissingReservationIsReportedBeforeListening() async {
+        await #expect(throws: Agent.Issue.self) {
+            try await SpeechInput.reserveLocales([Locale(identifier: "en_US")]) { _ in throw CocoaError(.featureUnsupported) }
+        }
+        await #expect(throws: CancellationError.self) {
+            try await SpeechInput.reserveLocales([Locale(identifier: "en_US")]) { _ in throw CancellationError() }
+        }
+    }
+
     @Test func installedTranscriberIsUsableDespiteSupportedInventoryStatus() {
         let us = Locale(identifier: "en_US")
         #expect(SpeechInput.hasLocalSpeech(us, status: .supported, installed: [us]))
@@ -20,6 +54,48 @@ extension SpeechTests {
         #expect(clock.bounds(start: 44, end: 45, firstBuffer: 0) == 86..<87)
         #expect(clock.bounds(start: 2, end: 1, firstBuffer: 0) == nil)
     }
+    @Test(arguments: [true, false])
+    func onlyVoiceProcessingNeedsSilentPlaybackAtTheCaptureFormat(processing: Bool) throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let engine = AVAudioEngine()
+        try engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 2048)
+        let (_, feed) = AsyncStream<AnalyzerInput>.makeStream()
+        let tap = try #require(MicTap(source: format, target: format, feed: feed))
+        try tap.install(on: engine, processing: processing)
+        defer { engine.inputNode.removeTap(onBus: 0); tap.end() }
+
+        let playback = engine.inputConnectionPoint(for: engine.outputNode, inputBus: 0)?.node
+        if processing {
+            #expect(playback is AVAudioMixerNode)
+            #expect(playback?.outputFormat(forBus: 0) == format)
+        } else { #expect(playback == nil) }
+        #expect(engine.outputConnectionPoints(for: engine.inputNode, outputBus: 0).isEmpty)
+    }
+
+    @Test func microphoneOnlyUsesTheCleanedChannel() async throws {
+        let mono = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true))
+        for interleaved in [false, true] {
+            let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 2, interleaved: interleaved))
+            let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
+            input.frameLength = 256
+            let channels = try #require(input.floatChannelData)
+            for index in 0..<256 {
+                channels[0][index * input.stride] = 0.25
+                channels[1][index * input.stride] = -1
+            }
+            let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
+            let hearing = Hearing()
+            let tap = try #require(MicTap(source: format, target: mono, feed: feed, hearing: hearing))
+            tap.push(AVReadOnlyAudioPCMBuffer(copying: input))
+            tap.end()
+            #expect(hearing.meter(at: ProcessInfo.processInfo.systemUptime) == 0.25)
+            var results = stream.makeAsyncIterator()
+            let output = try #require(await results.next())
+            #expect(output.bufferFormat == mono)
+            #expect(output.bufferDuration.seconds == 256.0 / 16000)
+        }
+    }
+
     @Test func microphoneHostTimeIsNotAddedTwice() {
         var clock = SpeechTimeline(origin: 15000)
         #expect(clock.bounds(start: 15001, end: 15002, firstBuffer: 15000.1) == 15001..<15002)
@@ -45,5 +121,69 @@ extension SpeechTests {
         #expect(Interruption("WAIT!") == .wait)
         #expect(Interruption("type stop and then cancel") == nil)
         #expect(Interruption("wait for the next train") == nil)
+    }
+}
+
+extension SpeechTests {
+    @Test func dictationKeepsEarlyWordsAndTimestampsWithoutRushingFinals() {
+        let preset = SpeechInput.dictationPreset(accurate: true)
+        #expect(preset.reportingOptions.contains(.volatileResults))
+        #expect(!preset.reportingOptions.contains(.frequentFinalization))
+        #expect(!preset.contentHints.contains(.shortForm))
+        #expect(preset.attributeOptions.contains(.audioTimeRange))
+        #expect(SpeechInput.dictationPreset(accurate: false).reportingOptions.contains(.frequentFinalization))
+        #expect(Tuning().accurate && !Tuning.before.accurate && !Tuning("accurate=0").accurate)
+    }
+
+    @Test func accentFollowsRegionalOverrideUnlessExplicitlySelectedAndInstalled() throws {
+        let system = Locale(identifier: "en_US@rg=auzzzz")
+        let au = Locale(identifier: "en_AU"), us = Locale(identifier: "en_US")
+        var settings = try DictationSettings(vocabulary: "")
+        #expect(settings.locale(in: [us, au], system: system) == au)
+        #expect(settings.locale(in: [], system: system) == system)
+        #expect(settings.locale(in: [us], system: system) == us)
+        #expect(settings.locale(in: [Locale(identifier: "fr_CA")], system: us) == us)
+        settings.accent = "en-US"
+        #expect(settings.locale(in: [au, us], system: system) == us)
+        #expect(settings.locale(in: [au], system: system) == au)
+    }
+
+    @Test func vocabularyKeepsShortNamesAndRejectsOverflowInsteadOfTruncating() throws {
+        let settings = try DictationSettings(vocabulary: " \n Drew  Lane\r\ndrew lane\n  C++\nCafé \n")
+        #expect(settings.phrases == ["Drew Lane", "C++", "Café"])
+        let full = (0..<100).map { "phrase \($0)" }.joined(separator: "\n")
+        #expect(try DictationSettings(vocabulary: full).phrases.count == 100)
+        #expect(throws: Issue.self) { try DictationSettings(vocabulary: full + "\nextra") }
+        #expect(throws: Issue.self) { try DictationSettings(vocabulary: String(repeating: "a", count: 81)) }
+    }
+
+    @Test func dictationPreferencesRememberAnExplicitlyEmptyVocabulary() throws {
+        let defaults = try #require(UserDefaults(suiteName: "DictationTests.\(UUID())"))
+        var settings = try DictationSettings(vocabulary: "Ada")
+        settings.accent = "en-US"
+        settings.save(to: defaults)
+        #expect(DictationSettings(defaults: defaults) == settings)
+        try DictationSettings(vocabulary: "  \n ").save(to: defaults)
+        #expect(DictationSettings(defaults: defaults).phrases.isEmpty)
+        #expect(DictationSettings(defaults: defaults).accent.isEmpty)
+    }
+
+    @Test func previewShowsRepeatedWordsButNeverHidesFinalCorrections() {
+        func revision(_ text: String, at start: Double = 0, duration: Double = 1, final: Bool = false) -> Revision {
+            let part = Fragment(start: start, end: start + duration, text: text, final: final)
+            return Revision(range: start..<part.end, words: [part], transcript: part)
+        }
+        var preview = TranscriptPreview()
+        let first = revision("select reed")
+        #expect(preview.update(first) == nil)
+        #expect(first.heard == "select reed")
+        #expect(preview.update(revision("select reed row")) == nil)
+        #expect(preview.update(revision("Select red", duration: 1.2)) == "Select")
+        #expect(preview.update(revision("select red row", duration: 1.5)) == "select red")
+        #expect(preview.update(revision("select red rose", duration: 1.8)) == nil)
+        #expect(preview.update(revision("Select third row.", final: true)) == "Select third row.")
+        #expect(preview.update(revision("select red rose")) == nil)
+        #expect(preview.update(revision("select red", at: 2)) == nil)
+        #expect(preview.update(revision("Stop!", at: 4, final: true)) == "Stop!")
     }
 }

@@ -59,6 +59,8 @@ private actor Fixture: Driving {
                 panel.contentView?.addSubview(field)
                 if index == 0 { panel.initialFirstResponder = field }
             }
+            var observer: NSObjectProtocol?
+            defer { if let observer { NotificationCenter.default.removeObserver(observer) } }
             if workflow {
                 let view = NSScrollView(frame: NSRect(x: 30, y: 20, width: 360, height: 190))
                 view.hasVerticalScroller = true
@@ -76,7 +78,7 @@ private actor Fixture: Driving {
                 let clip = view.contentView
                 let initial = clip.bounds.minY
                 clip.postsBoundsChangedNotifications = true
-                _ = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { _ in
+                observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { _ in
                     MainActor.assumeIsolated {
                         if clip.bounds.minY < initial - 10 {
                             print(ProcessInfo.processInfo.systemUptime)
@@ -114,7 +116,7 @@ private actor Fixture: Driving {
         }
         defer { loop.cancel() }
         let module = try await SpeechInput.makeTranscriber(for: Locale(identifier: "en_US"))
-        let analyzer = SpeechAnalyzer(modules: [module])
+        let analyzer = try await SpeechInput.makeAnalyzer(for: [module])
         let converter = try await AnalyzerInputConverter.converter(compatibleWith: [module])
         let (stream, sink) = AsyncStream.makeStream(of: AnalyzerInput.self)
         try await analyzer.start(inputSequence: stream)
@@ -160,7 +162,7 @@ private actor Fixture: Driving {
         loop.start()
         let start = ProcessInfo.processInfo.systemUptime
         let task = Task {
-            try await speech.transcribe(module, origin: start) { result in
+            try await speech.transcribe(module.results, origin: start) { result in
                 if result.words.contains(where: { !$0.final }) { partials += 1 }
                 lastWord = result.words.last?.end ?? lastWord
                 loop.ingest(result)

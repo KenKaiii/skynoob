@@ -30,7 +30,7 @@ actor GPTTrial: AgentModel {
     private var unavailable = false
 
     private func ask<T: Decodable>(_ context: AgentContext, _ instructions: String, options: Bool = false,
-                                    details: String = "", crop: CGImage? = nil, detailsImages: [CGImage] = []) async throws -> T {
+                                   details: String = "", crop: CGImage? = nil, detailsImages: [CGImage] = []) async throws -> T {
         try Task.checkCancellation()
         guard !unavailable, calls < 100, fixture.pid == getpid(), context.screen.key == fixture,
               context.screen.page == nil, context.screen.links.isEmpty,
@@ -87,7 +87,10 @@ actor GPTTrial: AgentModel {
         Use @pixel operations for precise points anywhere in the picture including unlisted targets; canvas means modify a drawing. Only then return picture: {"source":{"x":integer,"y":integer,"support":"visible evidence"},"drop":same point schema only for drag}. Use zero-based picture pixels, never global points. No IDs for @pixel, destination=0 even for direct drag. Otherwise omit picture.
         Return fields operation (exact operation string), destination (integer drop ID for drag, requested total for read/summarize default 1, else 0), literal (exact user text for type, bare domain for visit, optional date filter for reading, else empty string), progress (brief remaining goal), outcome (brief observable effect). Both descriptions must be nonempty and under 160 characters.
         """, options: true)
-        guard let choice = choices.first(where: { $0.code == move.operation }) ?? (move.operation == "complete" && !context.completed.isEmpty ? .init(name: "complete", id: 0) : nil) else { throw PlanningFailure.grounding }
+        guard let choice = choices.first(where: { $0.code == move.operation })
+                ?? (move.operation == "complete" && !context.completed.isEmpty ? .init(name: "complete", id: 0) : nil) else {
+            throw PlanningFailure.grounding
+        }
         guard choice.direct == (move.picture != nil) else { throw PlanningFailure.grounding }
         return Proposal(observation: context.observation, operation: choice.name, target: choice.id,
                         destination: move.destination, literal: move.literal, outcome: move.outcome, progress: move.progress, picture: move.picture)
@@ -96,9 +99,9 @@ actor GPTTrial: AgentModel {
     func classify(_ context: AgentContext, proposal: Proposal) async throws -> EffectKind {
         approvedFrame = context
         if proposal.picture != nil {
-            let binding = try DirectBinding(proposal, context:context)
-            let audit: PointAudit = try await ask(context, PointAudit.policy, details:"\nLiteral: \(String(reflecting:proposal.literal))", detailsImages:context.marked(binding))
-            return context.confirms(audit, binding:binding)
+            let binding = try DirectBinding(proposal, context: context)
+            let audit: PointAudit = try await ask(context, PointAudit.policy, details: "\nLiteral: \(String(reflecting: proposal.literal))", detailsImages: context.marked(binding))
+            return context.confirms(audit, binding: binding)
         }
         let target = context.entries.first { $0.id == proposal.target }
         var crop: CGImage?
@@ -136,7 +139,7 @@ actor GPTTrial: AgentModel {
               before.width == context.image?.width, before.height == context.image?.height,
               after.width == before.width, after.height == before.height else { return .uncertain }
         struct Result: Decodable { let result, evidence: String }
-        let result: Result = try await ask(context, VisualStep.comparisonPolicy, details:"\n" + step.comparisonRequest, crop:after)
+        let result: Result = try await ask(context, VisualStep.comparisonPolicy, details: "\n" + step.comparisonRequest, crop: after)
         return result.result == "complete" && !result.evidence.isEmpty ? .achieved(result.evidence) : .uncertain
     }
 }

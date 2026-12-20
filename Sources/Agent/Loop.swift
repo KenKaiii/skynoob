@@ -142,7 +142,8 @@ extension String {
     package convenience init(desktop: Desktop, model: Planner, status: @escaping (Status) -> Void) {
         self.init(driver: desktop, planner: model, stability: .milliseconds(500), status: status)
     }
-    init(driver: any Driving, planner: any Planning, stability: Duration, clarificationDelay: Double = 2.5, allowsReview: Bool = true, continuous: Bool = false, status: @escaping (Status) -> Void) {
+    init(driver: any Driving, planner: any Planning, stability: Duration, clarificationDelay: Double = 2.5,
+         allowsReview: Bool = true, continuous: Bool = false, status: @escaping (Status) -> Void) {
         self.driver = driver
         self.planner = planner
         self.stability = stability
@@ -298,7 +299,7 @@ extension String {
                 } else {
                     guard finalFrame == frame, finalFrame.sight?.frontWindow == frame.sight?.frontWindow,
                           finalFrame.sight?.title == frame.sight?.title,
-                          frame.sight.map({ finalFrame.sight?.sameContext(as:$0) == true }) ?? true else { throw AgentFailure.verification }
+                          frame.sight.map({ finalFrame.sight?.sameContext(as: $0) == true }) ?? true else { throw AgentFailure.verification }
                 }
                 guard readRequest.map({ reader.items.count == $0.count }) ?? true,
                       work.commit(goal, outcome: "verified") else { throw AgentFailure.verification }
@@ -342,7 +343,7 @@ extension String {
             guard let live = current.sight, live.sameNavigationContext(as: old) else { throw InputNotSent(cause: .navigation) }
         } else if current != frame { throw InputNotSent(cause: .observation) }
         if case .interact(let step) = action, let binding = step.direct {
-            guard let old = frame.sight, let live = current.sight, binding.frame.matches(live), live.sameContext(as:old) else { throw InputNotSent(cause: .binding) }
+            guard let old = frame.sight, let live = current.sight, binding.frame.matches(live), live.sameContext(as: old) else { throw InputNotSent(cause: .binding) }
         }
         do { try Authorization.require(action, on: frame, request: goal.request) }
         catch {

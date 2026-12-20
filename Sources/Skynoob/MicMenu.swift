@@ -1,0 +1,387 @@
+import Agent
+import AppKit
+import QuartzCore
+
+enum MicPage: String {
+    case addServer = "Add MCP server", token = "Server token", importSkills = "Import skills"
+    case tools = "Tools", files = "Session files", skills = "Skills", servers = "MCP servers"
+    case main = "Skynoob", models = "Model", voice = "Voice", sessions = "Sessions", settings = "Settings", drawings = "Erase drawings", timings = "Last request"
+}
+
+@MainActor struct MicItem {
+    enum Kind { case button, link(MicPage), toggle(Bool), check(Bool), separator, text }
+    let title: String
+    let kind: Kind
+    let icon: String?
+    let detail: String?
+    let enabled: Bool
+    let run: ((App) -> Void)?
+    init(_ title: String, _ kind: Kind = .button, icon: String? = nil, detail: String? = nil, enabled: Bool = true, run: ((App) -> Void)? = nil) {
+        self.title = title; self.kind = kind; self.icon = icon; self.detail = detail; self.enabled = enabled; self.run = run
+    }
+    static var divider: MicItem { MicItem("", .separator) }
+    var height: CGFloat {
+        switch kind {
+        case .separator: 13
+        case .check: detail == nil ? 34 : 52
+        case .text: 48
+        default: 34
+        }
+    }
+}
+
+@MainActor private final class MenuContent: NSView {
+    override var isFlipped: Bool { true }
+}
+
+@MainActor private final class MenuButton: NSButton {
+    let item: MicItem
+    var keyboardFocus = false { didSet { needsDisplay = true } }
+    var selected = false { didSet { needsDisplay = true } }
+    private var hover: NSTrackingArea?
+    private let name = NSTextField(labelWithString: "")
+    private let detail = NSTextField(labelWithString: "")
+
+    init(_ item: MicItem, frame: CGRect) {
+        self.item = item
+        super.init(frame: frame)
+        title = ""; isBordered = false; focusRingType = .none
+        isEnabled = item.enabled
+        let label = [item.title, item.detail].compactMap { $0 }.joined(separator: ", ")
+        setAccessibilityLabel(label)
+        var left: CGFloat = 12, right = frame.width - 12
+        func symbol(_ name: String, _ x: CGFloat, _ color: NSColor, size: CGFloat = 14) {
+            let image = NSImageView(frame: CGRect(x: x, y: (frame.height - 20) / 2, width: 18, height: 20))
+            image.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+            image.symbolConfiguration = .init(pointSize: size, weight: .medium)
+            image.contentTintColor = color
+            addSubview(image)
+        }
+        if let icon = item.icon { symbol(icon, left, HaloInk.secondary); left += 27 }
+        name.stringValue = item.title
+        name.font = HaloInk.body
+        name.textColor = isEnabled ? .labelColor : .disabledControlTextColor
+        name.lineBreakMode = .byTruncatingTail
+        detail.stringValue = item.detail ?? ""
+        detail.font = .systemFont(ofSize: 13)
+        detail.textColor = HaloInk.secondary
+        detail.lineBreakMode = .byTruncatingTail
+        var y = (frame.height - 18) / 2
+        switch item.kind {
+        case .link(let destination):
+            if item.icon == "chevron.left" { setAccessibilityLabel("Back to " + destination.rawValue); break }
+            guard destination != .main else { break }
+            symbol("chevron.right", right - 15, HaloInk.secondary, size: 11)
+            right -= 20
+            if item.detail != nil {
+                let width = max(0, right - left - ceil(name.intrinsicContentSize.width) - 18)
+                detail.alignment = .right
+                detail.frame = CGRect(x: right - width, y: y, width: width, height: 18)
+                right -= width + 8
+            }
+        case .toggle(let on):
+            setAccessibilityRole(.checkBox); setAccessibilityValue(on ? 1 : 0); right -= 40
+            let toggle = NSSwitch()
+            toggle.controlSize = .small; toggle.state = on ? .on : .off; toggle.isEnabled = item.enabled
+            toggle.setAccessibilityElement(false); toggle.sizeToFit()
+            toggle.setFrameOrigin(CGPoint(x: frame.width - 12 - toggle.frame.width, y: (frame.height - toggle.frame.height) / 2))
+            addSubview(toggle)
+        case .check(let checked):
+            if checked { symbol("checkmark", right-18, .controlAccentColor); setAccessibilityValue("Selected") }
+            right -= 24
+            guard item.detail != nil else { break }
+            y = 8
+            detail.frame = CGRect(x: left, y: 27, width: max(0, right - left), height: 17)
+            detail.font = .systemFont(ofSize: 12)
+        default: break
+        }
+        name.frame = CGRect(x: left, y: y, width: max(0, right - left), height: 18)
+        if name.intrinsicContentSize.width > name.frame.width || detail.intrinsicContentSize.width > detail.frame.width { toolTip = label }
+        addSubview(name)
+        if item.detail != nil { addSubview(detail) }
+    }
+    required init?(coder: NSCoder) { nil }
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { super.hitTest(point) == nil ? nil : self }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hover { removeTrackingArea(hover) }
+        let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
+        addTrackingArea(area); hover = area
+    }
+    override func mouseEntered(with event: NSEvent) { if isEnabled { (window as? MicMenu)?.select(self) } }
+    override func mouseExited(with event: NSEvent) { if selected { (window as? MicMenu)?.select(nil) } }
+    override func draw(_ dirtyRect: NSRect) {
+        if selected || isHighlighted {
+            (isHighlighted ? HaloInk.pressed : HaloInk.hover).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 14, yRadius: 14).fill()
+        }
+        // Native :focus-visible equivalent for the menu’s keyboard selection.
+        if selected && keyboardFocus {
+            NSColor.keyboardFocusIndicatorColor.setStroke()
+            let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 12, yRadius: 12)
+            outline.lineWidth = 2; outline.stroke()
+        }
+    }
+}
+
+@MainActor class HaloSurface: NSPanel {
+    let glass: NimbusGlass
+    var root: NSView { glass.root }
+    override var canBecomeMain: Bool { false }
+    init(radius: CGFloat) {
+        glass = NimbusGlass(radius: radius)
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        hidesOnDeactivate = false; isFloatingPanel = true
+        backgroundColor = .clear; isOpaque = false; hasShadow = true; animationBehavior = .none
+        contentView = glass
+    }
+}
+
+@MainActor final class MicMenu: HaloSurface {
+    private let scroll = NSScrollView()
+    private var buttons = [MenuButton]()
+    private weak var selected: MenuButton?
+    private weak var owner: App?
+    private var side: HaloLayout.Side?
+    private var monitors = [Any]()
+    var didHide: (() -> Void)?
+    private(set) var page: MicPage = .main
+    override var canBecomeKey: Bool { true }
+    private var setup: ToolSetup?
+    private var parentPage: MicPage {
+        switch page {
+        case .files, .skills, .servers: .tools
+        case .addServer, .token: .servers
+        case .importSkills: .skills
+        default: .main
+        }
+    }
+
+    init() {
+        super.init(radius: 23)
+        scroll.drawsBackground = false
+        scroll.hasVerticalScroller = true; scroll.scrollerStyle = .overlay; scroll.autohidesScrollers = true
+        scroll.verticalScrollElasticity = .none
+        root.addSubview(scroll)
+    }
+
+    func show(_ destination: MicPage, for owner: App, near mic: CGRect, in visible: CGRect, avoiding obstacles: [CGRect]) {
+        let keeping = destination == page && isVisible && setup != nil
+        if !keeping { makeFirstResponder(nil); setup = nil }
+        self.owner = owner; page = destination; title = page.rawValue
+        var items = owner.options(page)
+        if page != .main { items.insert(contentsOf: [MicItem(page.rawValue, .link(parentPage), icon: "chevron.left"), .divider], at: 0) }
+        let formWidth = min(342, visible.width - 24)
+        if !keeping {
+            setup = owner.setup(page, width: formWidth - 16)
+            setup?.resized = { [weak self] in
+                guard let self else { return }
+                self.owner?.openMenu(self.page)
+            }
+        }
+        let height = items.reduce(CGFloat(0)) { $0 + $1.height } + (setup?.frame.height ?? 0)
+        let wide = setup != nil || page == .servers || page == .skills
+        let size = CGSize(width: wide ? formWidth : page == .timings ? 360 : 276, height: height + 16)
+        let layout = HaloLayout.place(size, near: mic, in: visible, prefer: isVisible ? side : nil, avoiding: obstacles)
+        side = layout.side
+        let bounds = layout.frame
+        setFrame(bounds, display: false)
+        root.frame = glass.bounds
+        scroll.frame = root.bounds.insetBy(dx: 8, dy: 8)
+        let width = scroll.contentSize.width
+        let list = MenuContent(frame: CGRect(x: 0, y: 0, width: width, height: height))
+        buttons.removeAll(); selected = nil
+        var y: CGFloat = 0
+        for item in items {
+            let row = CGRect(x: 0, y: y, width: width, height: item.height)
+            switch item.kind {
+            case .separator:
+                let line = NSView(frame: CGRect(x: 10, y: y + 6, width: width - 20, height: 1))
+                line.wantsLayer = true; line.layer?.backgroundColor = HaloInk.rule.cgColor
+                list.addSubview(line)
+            case .text:
+                let field = NSTextField(wrappingLabelWithString: item.title)
+                field.maximumNumberOfLines = 2; field.lineBreakMode = wide ? .byWordWrapping : .byTruncatingTail
+                field.font = .systemFont(ofSize: 13); field.textColor = HaloInk.secondary
+                field.toolTip = item.title; field.frame = row.insetBy(dx: 12, dy: 6)
+                list.addSubview(field)
+            default:
+                let button = MenuButton(item, frame: row)
+                button.target = self; button.action = #selector(choose(_:))
+                list.addSubview(button)
+                if button.isEnabled { buttons.append(button) }
+            }
+            y += item.height
+        }
+        if let setup { setup.setFrameOrigin(CGPoint(x: 0, y: y)); list.addSubview(setup) }
+        scroll.documentView = list
+        list.scroll(.zero)
+        invalidateShadow()
+        if !isVisible {
+            if CommandLine.arguments.contains("--diagnostics") { orderFrontRegardless() }
+            else { makeKeyAndOrderFront(nil) }
+            let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+            if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
+                MainActor.assumeIsolated { self?.hide() }
+            }) { monitors.append(global) }
+            if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
+                MainActor.assumeIsolated { if event.window !== self { self?.hide() } }
+                return event
+            }) { monitors.append(local) }
+        }
+        if let setup, isKeyWindow { makeFirstResponder(setup.firstInput) }
+        if !keeping { glass.reveal(side == .above ? -5 : 5) }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        if !monitors.isEmpty { hide() }
+    }
+    func hide() {
+        guard isVisible || !monitors.isEmpty else { return }
+        for token in monitors { NSEvent.removeMonitor(token) }
+        monitors.removeAll()
+        if let setup { makeFirstResponder(nil); setup.removeFromSuperview(); self.setup = nil }
+        orderOut(nil)
+        didHide?()
+    }
+    fileprivate func select(_ button: MenuButton?) {
+        selected?.keyboardFocus = false; selected?.selected = false; selected = button; button?.selected = true
+    }
+    @objc private func choose(_ button: MenuButton) {
+        guard let owner else { return }
+        let item = button.item
+        if case .link(let destination) = item.kind { item.run?(owner); owner.openMenu(destination); return }
+        if case .toggle = item.kind {
+            item.run?(owner)
+            let offset = scroll.documentVisibleRect.origin
+            owner.openMenu(page)
+            scroll.documentView?.scroll(offset)
+            select(buttons.first { $0.item.title == item.title })
+            return
+        }
+        hide()
+        item.run?(owner)
+    }
+    @discardableResult override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        let accepted = super.makeFirstResponder(responder)
+        setup?.showFocus(firstResponder)
+        return accepted
+    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let setup, event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, let editor = firstResponder as? NSTextView {
+            switch event.charactersIgnoringModifiers {
+            case "a": editor.selectAll(nil)
+            case "c": if page != .token { editor.copy(nil) }
+            case "x": if page != .token { editor.cut(nil) }
+            case "v": editor.paste(nil)
+            case "\r": setup.save()
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+    override func sendEvent(_ event: NSEvent) {
+        if setup != nil {
+            if event.type == .keyDown && event.keyCode == 53 { owner?.openMenu(parentPage) }
+            else { super.sendEvent(event) }
+            return
+        }
+        guard event.type == .keyDown, event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { super.sendEvent(event); return }
+        switch event.keyCode {
+        case 53: hide()
+        case 116, 121:
+            let dy = scroll.contentSize.height * (event.keyCode == 116 ? -0.9 : 0.9)
+            scroll.documentView?.scroll(CGPoint(x: 0, y: scroll.documentVisibleRect.minY + dy))
+        case 123: if page != .main { owner?.openMenu(parentPage) } else { hide() }
+        case 124: if let selected, case .link = selected.item.kind { choose(selected) }
+        case 36, 76, 49: if let selected { choose(selected) }
+        case 125, 126, 48:
+            guard !buttons.isEmpty else { return }
+            let forward = event.keyCode == 125 || (event.keyCode == 48 && !event.modifierFlags.contains(.shift))
+            let i = buttons.firstIndex { $0 === selected } ?? (forward ? -1 : 0)
+            let next = buttons[(i + (forward ? 1 : -1) + buttons.count) % buttons.count]
+            select(next); next.keyboardFocus = true; next.scrollToVisible(next.bounds)
+        default: super.sendEvent(event)
+        }
+    }
+}
+
+@MainActor final class HaloNotice: HaloSurface {
+    private weak var panel: MicPanel?
+    private let fix: MicPage?
+    private let text: NSTextField
+    private let icon = NSImageView()
+    private let dismiss = NSButton()
+    private let action = NSButton()
+    let warning: Bool
+    private var expiry: Task<Void, Never>?
+    override var canBecomeKey: Bool { false }
+
+    init(_ title: String, warning: Bool, fix: MicPage?, panel: MicPanel) {
+        self.panel = panel; self.warning = warning; self.fix = fix
+        text = NSTextField(wrappingLabelWithString: title)
+        super.init(radius: 22)
+        text.font = HaloInk.status; text.textColor = .labelColor
+        text.maximumNumberOfLines = 2; text.lineBreakMode = .byTruncatingTail; text.toolTip = title
+        icon.image = NSImage(systemSymbolName: warning ? "exclamationmark.triangle" : "checkmark", accessibilityDescription: nil)
+        icon.contentTintColor = warning ? .labelColor : .controlAccentColor
+        icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
+        dismiss.title = ""; dismiss.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")
+        dismiss.contentTintColor = HaloInk.secondary; dismiss.isBordered = false
+        dismiss.target = self; dismiss.action = #selector(closePill)
+        for view in [text, icon, dismiss] { root.addSubview(view) }
+        if let fix {
+            action.title = fix.rawValue; action.isBordered = false; action.font = .systemFont(ofSize: 12, weight: .semibold)
+            action.contentTintColor = .controlAccentColor; action.target = self; action.action = #selector(openFix)
+            root.addSubview(action)
+        }
+    }
+
+    func measure(maxWidth: CGFloat) -> CGSize {
+        let extra = fix == nil ? 0 : action.intrinsicContentSize.width + 12
+        let space = max(32, maxWidth - 68 - extra)
+        let content = text.cell?.cellSize(forBounds: CGRect(x: 0, y: 0, width: space, height: 100)) ?? text.intrinsicContentSize
+        let w = min(space, ceil(content.width) + 2), h = min(36, ceil(content.height))
+        let size = CGSize(width: w + 68 + extra, height: max(36, h + 14))
+        text.frame = CGRect(x: 32, y: floor((size.height - h)/2), width: w, height: h)
+        icon.frame = CGRect(x: 10, y: (size.height - 18)/2, width: 18, height: 18)
+        action.frame = CGRect(x: w + 34, y: (size.height - 32)/2, width: extra, height: 32)
+        dismiss.frame = CGRect(x: size.width - 33, y: (size.height - 32)/2, width: 32, height: 32)
+        glass.cornerRadius = size.height / 2; root.layer?.cornerRadius = glass.cornerRadius
+        return size
+    }
+    func move(to frame: CGRect, animated: Bool) {
+        if animated && isVisible && HaloInk.animate {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.2; context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                animator().setFrame(frame, display: true)
+            }
+        } else { setFrame(frame, display: true) }
+    }
+    func appear() {
+        orderFrontRegardless(); glass.reveal(-10)
+        NSAccessibility.post(element: self, notification: .announcementRequested,
+                             userInfo: [.announcement: text.stringValue, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+        expiry = Task { [weak self, warning] in
+            do { try await Task.sleep(for: .seconds(warning ? 7 : 3)) } catch { return }
+            self?.closePill()
+        }
+    }
+    @objc private func closePill() { panel?.dismiss(self) }
+    @objc private func openFix() { closePill(); if let fix { panel?.showMenu(fix) } }
+    func hide() {
+        expiry?.cancel(); ignoresMouseEvents = true
+        guard HaloInk.animate else { orderOut(nil); return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.16
+            animator().alphaValue = 0
+            animator().setFrameOrigin(CGPoint(x: frame.minX, y: frame.minY - 8))
+        } completionHandler: { MainActor.assumeIsolated { self.orderOut(nil) } }
+    }
+}

@@ -1,0 +1,59 @@
+included:
+  - Package.swift
+  - Sources
+  - Tests
+strict: true
+
+opt_in_rules:
+  - array_init
+  - contains_over_filter_count
+  - contains_over_filter_is_empty
+  - contains_over_first_not_nil
+  - contains_over_range_nil_comparison
+  - discarded_notification_center_observer
+  - empty_collection_literal
+  - empty_count
+  - first_where
+  - flatmap_over_map_reduce
+  - force_unwrapping
+  - identical_operands
+  - implicitly_unwrapped_optional
+  - incompatible_concurrency_annotation
+  - last_where
+  - overridden_super_call
+  - redundant_nil_coalescing
+  - sorted_first_last
+  - unhandled_throwing_task
+  - unowned_variable_capture
+  - weak_delegate
+
+disabled_rules:
+  # Keep state machines and their tests together; raw size isn't a correctness check.
+  - cyclomatic_complexity
+  - file_length
+  - function_body_length
+  - type_body_length
+  # Keep compact branches on separate lines and allow UTF-8 decoding of JSON and pipe fragments.
+  - statement_position
+  - optional_data_string_conversion
+
+# Short coordinate names and named geometry tuples are common throughout the app.
+identifier_name:
+  min_length: 1
+type_name:
+  min_length: 2
+large_tuple: 4
+function_parameter_count: 6
+nesting:
+  type_level: 2
+empty_count:
+  only_after_dot: true
+
+line_length:
+  warning: 180
+  ignores_comments: true
+  ignores_interpolated_strings: true
+  ignores_multiline_strings: true
+  ignores_urls: true
+  # Long literal model instructions and fixtures must keep their exact contents.
+  excluded_lines_patterns: ['"[^"]{100,}"']

@@ -26,7 +26,7 @@ import Synchronization
         NSColor(srgbRed: 0.06, green: 0.1, blue: 0.14, alpha: 1).setFill()
         bounds.fill()
         ("Skynoob · Pointer trial" as NSString).draw(at: NSPoint(x: 24, y: 164), withAttributes: [.foregroundColor: NSColor.white, .font: NSFont.boldSystemFont(ofSize: 16)])
-        for (x, title) in [(85, "Click"),(210, "Drag"),(375, "Drop")] {
+        for (x, title) in [(85, "Click"), (210, "Drag"), (375, "Drop")] {
             let path = NSBezierPath(ovalIn: CGRect(x: x-24, y: 81, width: 48, height: 48))
             NSColor.systemTeal.setStroke(); path.lineWidth = 2; path.stroke()
             (title as NSString).draw(at: NSPoint(x: x-16, y: 38), withAttributes: [.foregroundColor: NSColor.white, .font: NSFont.systemFont(ofSize: 14)])
@@ -45,9 +45,10 @@ import Synchronization
     }
     static func run() async throws {
         if CommandLine.arguments.contains("--child") {
-            let area = NSScreen.main!.visibleFrame
+            guard let area = NSScreen.main?.visibleFrame else { throw Issue("No main display") }
             let left = NSEvent.mouseLocation.x > area.midX
-            let panel = NSPanel(contentRect: CGRect(x: left ? area.minX+20 : area.maxX-490, y: area.minY+40, width: 460, height: 210), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+            let panel = NSPanel(contentRect: CGRect(x: left ? area.minX+20 : area.maxX-490, y: area.minY+40, width: 460, height: 210),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
             panel.title = "Skynoob Pointer Trial"
             panel.setAccessibilityLabel(panel.title)
             panel.contentView = Board(frame: CGRect(origin: .zero, size: panel.frame.size))
@@ -83,8 +84,8 @@ import Synchronization
         var intersected = false
         let conflict = Mutex(false)
         let drags = Mutex(0)
-        let ctx = CGContext(data: nil, width: 460, height: 210, bitsPerComponent: 8, bytesPerRow: 460, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0)!
-        let image = ctx.makeImage()!
+        guard let ctx = CGContext(data: nil, width: 460, height: 210, bitsPerComponent: 8, bytesPerRow: 460, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let image = ctx.makeImage() else { throw Issue("Could not render pointer fixture") }
         let driver = VisualDesktop(io: .init(read: {
             Sight(key: window, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: [], tiles: [1], image: image, windows: [window])
         }, matches: { _, _, _ in true }, safe: { _, point in
@@ -101,13 +102,13 @@ import Synchronization
                 let location = NSEvent.mouseLocation
                 positions.insert(NSStringFromPoint(location))
                 let hardware = CGPoint(x: location.x, y: CGDisplayBounds(CGMainDisplayID()).height-location.y)
-                if let p = pointer.position, hypot(p.x-hardware.x,p.y-hardware.y)<3 { intersected = true }
+                if let p = pointer.position, hypot(p.x-hardware.x, p.y-hardware.y)<3 { intersected = true }
                 try? await Task.sleep(for: .milliseconds(5))
             }
         }
         defer { sample.cancel() }
         func at(_ x: CGFloat) -> CGPoint { CGPoint(x: window.bounds.minX+x, y: window.bounds.midY) }
-        for (input,x) in [(VisualStep.Input.hover,85.0),(.click,85.0),(.drag(at(375)),210.0),(.drag(at(375)),210.0)] {
+        for (input, x) in [(VisualStep.Input.hover, 85.0), (.click, 85.0), (.drag(at(375)), 210.0), (.drag(at(375)), 210.0)] {
             let point = at(x)
             let screen = try await driver.observe()
             let step = VisualStep(input: input, point: point, label: "trial", expected: .cursor, finishes: true)
@@ -140,7 +141,8 @@ import Synchronization
         child.terminate()
         let receipts = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self).split(separator: "\n").map(String.init)
         let effects = receipts.filter { $0 != "drag" }
-        print("receipts", effects, "drag events", receipts.count-effects.count, "hardware positions", positions.count, "same endpoint", initial==NSEvent.mouseLocation, "agent crossed", intersected, "focus stable", stayed)
+        print("receipts", effects, "drag events", receipts.count-effects.count, "hardware positions", positions.count,
+              "same endpoint", initial == NSEvent.mouseLocation, "agent crossed", intersected, "focus stable", stayed)
         guard effects == ["click", "drop", "cancel"], receipts.count >= 25, stayed, !intersected else { throw Issue("Unexpected effect or focus") }
     }
 }

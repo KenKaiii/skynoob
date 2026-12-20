@@ -1,0 +1,251 @@
+import AppKit
+
+struct WindowControls: Sendable {
+    struct Item: Sendable {
+        var kind: String
+        var name: String
+        var point: CGPoint
+        var enabled = true
+        var selected = false
+        var focused = false
+        var checked: Bool?
+
+        func describe(in frame: Shot) -> String {
+            let x = Int((point.x - frame.bounds.minX) * Double(frame.width) / frame.bounds.width)
+            let y = Int((point.y - frame.bounds.minY) * Double(frame.height) / frame.bounds.height)
+            var text = "\(x),\(y)" + (name.isEmpty ? "" : " " + name.debugDescription)
+            if selected { text += " (selected)" }
+            if focused { text += " (focused)" }
+            if let checked { text += checked ? " (on)" : " (off)" }
+            if !enabled { text += " (disabled)" }
+            return text
+        }
+    }
+
+    var window: WindowKey?
+    var backgroundApp: String?
+    var receivesKeys = false
+    var host: String?
+    var title = ""
+    var items = [Item]()
+
+    var place: String? {
+        let location = host ?? (title.isEmpty ? nil : title.debugDescription)
+        guard let tab = items.first(where: { $0.kind == "Tab" && $0.selected && !$0.name.isEmpty }) else { return location }
+        return (location.map { $0 + ", " } ?? "") + "tab \(tab.name.debugDescription)"
+    }
+
+    func text(in frame: Shot) -> String {
+        guard !frame.bounds.isEmpty, window?.bounds.intersects(frame.bounds) != false else { return "" }
+        var lines = [String]()
+        if let backgroundApp { lines.append("Also visible in \(backgroundApp) (background):") }
+        if let host { lines.append("Current site: \(host)") }
+        else if !title.isEmpty { lines.append("Window: " + title.debugDescription) }
+        var kinds = [String](), groups = [String: [String]]()
+        var remaining = backgroundApp == nil || receivesKeys ? 4_000 : 2_000
+        for item in items where frame.bounds.contains(item.point) {
+            let text = item.describe(in: frame)
+            let cost = text.utf8.count + 2 + (groups[item.kind] == nil ? item.kind.utf8.count + 10 : 0)
+            if cost > remaining { break }
+            remaining -= cost
+            if groups[item.kind] == nil { kinds.append(item.kind) }
+            groups[item.kind, default: []].append(text)
+        }
+        for kind in kinds { lines.append(kind + " centres: " + groups[kind, default: []].joined(separator: "; ")) }
+        return lines.joined(separator: "\n")
+    }
+
+    static func site(_ url: URL?) -> String? {
+        guard let url, ["http", "https"].contains(url.scheme?.lowercased()) else { return nil }
+        return url.host
+    }
+
+    static func name(_ label: String, tab: Bool = false) -> String {
+        let text = label.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        if let host = site(URL(string: text)) { return host }
+        // Tab titles often put the site after a long document title and before a status suffix.
+        let tail = tab ? 80 : 20
+        return text.count <= 44 + tail ? text : text.prefix(40) + "…" + text.suffix(tail)
+    }
+
+    private struct Branch {
+        let element: AXUIElement
+        let clip: CGRect
+        var inTabs = false
+        var inPage = false
+    }
+
+    private struct Attributes {
+        private static let keys = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute, "AXHidden", kAXTitleAttribute,
+                                   kAXDescriptionAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXSelectedAttribute, kAXFocusedAttribute]
+        private let values: [String: AnyObject]
+
+        init?(_ element: AXUIElement) {
+            // One round trip per node keeps the control scan within the same time limit on large windows.
+            var result: CFArray?
+            guard AXUIElementCopyMultipleAttributeValues(element, Self.keys as CFArray, [], &result) == .success,
+                  let list = result as? [AnyObject], list.count == Self.keys.count else { return nil }
+            values = Dictionary(uniqueKeysWithValues: zip(Self.keys, list))
+        }
+
+        func get<T>(_ key: String) -> T? {
+            guard let value = values[key] else { return nil }
+            return AXUIElement.checkedAttribute(value, as: T.self)
+        }
+        var bounds: CGRect? {
+            guard let position: AXValue = get(kAXPositionAttribute), let size: AXValue = get(kAXSizeAttribute),
+                  AXValueGetType(position) == .cgPoint, AXValueGetType(size) == .cgSize else { return nil }
+            var point = CGPoint.zero, extent = CGSize.zero
+            guard AXValueGetValue(position, .cgPoint, &point), AXValueGetValue(size, .cgSize, &extent) else { return nil }
+            return CGRect(origin: point, size: extent)
+        }
+        var label: String {
+            for key in [kAXTitleAttribute, kAXDescriptionAttribute, kAXPlaceholderValueAttribute] {
+                if let text: String = get(key), !text.isEmpty { return text }
+            }
+            return ""
+        }
+    }
+
+    private static let roles: Set<String> = [
+        "AXButton", "AXMenuButton", "AXPopUpButton", "AXMenuItem", "AXLink", "AXCheckBox", "AXRadioButton", "AXSwitch", "AXTab",
+        "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField", "AXSlider", "AXIncrementor", "AXDisclosureTriangle", "AXColorWell",
+        "AXRow", "AXCell", "AXDateField", "AXTimeField", "AXListItem", "AXSplitter"
+    ]
+    private static let panes: Set<String> = ["AXScrollArea", "AXWebArea", "AXTable", "AXOutline", "AXList"]
+
+    private static func children(_ element: AXUIElement, role: String) -> [AXUIElement] {
+        let visible = role == "AXTable" || role == "AXOutline" ? kAXVisibleRowsAttribute : kAXVisibleChildrenAttribute
+        var result: CFArray?
+        let keys = panes.contains(role) || role == "AXTabGroup" ? [visible, kAXChildrenAttribute] : [kAXChildrenAttribute]
+        for key in keys {
+            if AXUIElementCopyAttributeValues(element, key as CFString, 0, 96, &result) == .success, let list = result as? [AXUIElement] { return list }
+        }
+        return []
+    }
+
+    private static func kind(_ branch: Branch, role: String, attributes: Attributes) -> String? {
+        if role == "AXTab" || (role == "AXRadioButton" && (branch.inTabs || attributes.get(kAXSubroleAttribute) == "AXTabButton")) {
+            return branch.inPage ? "PageTab" : "Tab"
+        }
+        if roles.contains(role) { return String(role.dropFirst(2)) }
+        guard !panes.contains(role), !role.isEmpty, role != "AXStaticText" else { return nil }
+        var actions: CFArray?
+        guard AXUIElementCopyActionNames(branch.element, &actions) == .success, let names = actions as? [String],
+              names.contains(kAXPressAction) else { return nil }
+        return "Control"
+    }
+
+    private static func item(_ element: AXUIElement, attributes: Attributes, kind: String, point: CGPoint) -> Item {
+        let label = name(attributes.label, tab: kind == "Tab")
+        var item = Item(kind: kind, name: label, point: point, enabled: attributes.get(kAXEnabledAttribute) ?? true,
+                        selected: attributes.get(kAXSelectedAttribute) ?? false, focused: attributes.get(kAXFocusedAttribute) ?? false)
+        // Never fetch the value of a text input to identify a control.
+        switch kind {
+        case "Tab", "PageTab", "RadioButton": item.selected = item.selected || element.attr(kAXValueAttribute) == true
+        case "CheckBox", "Switch": item.checked = element.attr(kAXValueAttribute)
+        default: break
+        }
+        return item
+    }
+
+    static func sources(front: pid_t?, target: pid_t?, windows: [WindowKey], display: CGRect) -> [pid_t] {
+        var pids = [pid_t]()
+        let normal = windows.filter { $0.level == 0 && display.intersects($0.bounds) }
+        for window in normal {
+            let area = window.bounds.intersection(display)
+            guard !pids.contains(window.pid), !normal.prefix(while: { $0 != window }).contains(where: { $0.bounds.contains(area) }) else { continue }
+            pids.append(window.pid)
+        }
+        // Give the active and last-used apps priority, then include other exposed windows in stacking order.
+        let priority = [front, target == front ? nil : target].compactMap { $0 }.filter { pids.contains($0) }
+        return Array((priority + pids.filter { !priority.contains($0) }).prefix(3))
+    }
+
+    static func visible(front: pid_t?, target: pid_t?, windows: [WindowKey], display: CGRect) async -> [Self] {
+        let pids = sources(front: front, target: target, windows: windows, display: display)
+        return await withTaskGroup(of: Self.self) { group in
+            for pid in pids {
+                group.addTask { read(pid: pid, windows: windows, display: display) }
+            }
+            var results = [pid_t: Self]()
+            for await var controls in group {
+                guard let pid = controls.window?.pid else { continue }
+                if pid != front {
+                    guard !controls.items.isEmpty else { continue }
+                    controls.backgroundApp = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "another app"
+                }
+                controls.receivesKeys = pid == (target ?? front)
+                results[pid] = controls
+            }
+            return pids.compactMap { results[$0] }
+        }
+    }
+
+    static func read(pid: pid_t?, windows: [WindowKey], display: CGRect) -> Self {
+        guard let pid, pid != getpid(), AXIsProcessTrusted() else { return Self() }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let window: AXUIElement = app.attr(kAXFocusedWindowAttribute) ?? app.attr(kAXMainWindowAttribute) else { return Self() }
+        AXUIElementSetMessagingTimeout(window, 0.05)
+        guard let bounds = window.bounds, bounds.intersects(display),
+              let key = windows.first(where: { $0.pid == pid && $0.level == 0 && $0.bounds.integral == bounds.integral }) else { return Self() }
+        let document: String? = window.attr(kAXDocumentAttribute)
+        var result = Self(window: key, host: site(document.flatMap(URL.init(string:))))
+        if result.host == nil { result.title = name(window.title) }
+        let deadline = Marks.now + 0.075
+        var queue = [Branch(element: window, clip: bounds.intersection(display))]
+        var content = [Branch]()
+        var index = 0
+        // Get the window controls first so long lists and web pages can't crowd them out.
+        while index < 360, Marks.now < deadline, !Task.isCancelled {
+            if index == queue.count {
+                guard !content.isEmpty else { break }
+                queue += content
+                content.removeAll(keepingCapacity: true)
+            }
+            let branch = queue[index], element = branch.element
+            index += 1
+            AXUIElementSetMessagingTimeout(element, 0.05)
+            guard let attributes = Attributes(element), let role: String = attributes.get(kAXRoleAttribute), attributes.get("AXHidden") != true else { continue }
+            let rect = attributes.bounds?.intersection(branch.clip)
+            if let rect, rect.isEmpty && panes.contains(role) { continue }
+            if role == "AXWebArea", result.host == nil { result.host = site(element.url) }
+            if let rect, !rect.isEmpty, let kind = kind(branch, role: role, attributes: attributes) {
+                let point = CGPoint(x: rect.midX, y: rect.midY)
+                if key.owns(point, in: windows) {
+                    let control = item(element, attributes: attributes, kind: kind, point: point)
+                    if !control.name.isEmpty || !["Row", "Cell", "Control"].contains(kind) { result.items.append(control) }
+                }
+            }
+            let pane = panes.contains(role)
+            let clip = pane ? rect ?? branch.clip : branch.clip
+            let children = children(element, role: role).map {
+                Branch(element: $0, clip: clip, inTabs: role == "AXTabGroup", inPage: branch.inPage || role == "AXWebArea")
+            }
+            if pane || rect?.isEmpty == true { content += children } else { queue += children }
+        }
+        return result
+    }
+}
+
+extension WindowKey {
+    func owns(_ point: CGPoint, in windows: [WindowKey]) -> Bool {
+        windows.first { $0.level == 0 && $0.bounds.contains(point) } == self
+    }
+}
+
+extension Shot {
+    package func masked(jpeg: Data, keeping windows: [CGRect]) -> Shot {
+        var copy = Shot(jpeg: jpeg, width: width, height: height, bounds: bounds)
+        copy.controls = controls.filter { group in
+            guard let window = group.window else { return false }
+            return windows.contains { $0.integral == window.bounds.integral }
+        }
+        return copy
+    }
+
+    func controlText(in frame: Shot) -> String {
+        controls.map { $0.text(in: frame) }.filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+}

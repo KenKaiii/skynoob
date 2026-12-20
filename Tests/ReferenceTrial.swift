@@ -4,7 +4,7 @@ import WebKit
 // Only the disposable child accepts input. Its receipt is not part of the screen observation.
 @MainActor private final class Surface: NSObject, WKScriptMessageHandler {
     let window = NSWindow(contentRect: CGRect(x: 320, y: 230, width: 985, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
-    func show() {
+    func show() throws {
         window.title = "Reference trial"
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
@@ -23,8 +23,10 @@ import WebKit
         """, baseURL: nil)
         let slots = Array(0..<4).shuffled()
         for (i, name) in ["Notifications", "Library", "Messages", "Tools"].enumerated() {
-            let icon = NSImage(systemSymbolName: ["bell", "books.vertical", "message", "wrench"][i], accessibilityDescription: name)!
-            let button = NSButton(image: icon.withSymbolConfiguration(.init(pointSize: 30, weight: .regular))!, target: self, action: #selector(hit(_:)))
+            let symbol = ["bell", "books.vertical", "message", "wrench"][i]
+            guard let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: name),
+                  let image = icon.withSymbolConfiguration(.init(pointSize: 30, weight: .regular)) else { throw Issue("Missing trial image") }
+            let button = NSButton(image: image, target: self, action: #selector(hit(_:)))
             button.setAccessibilityLabel(name)
             button.setAccessibilityTitle(name)
             button.identifier = NSUserInterfaceItemIdentifier(name)
@@ -37,7 +39,7 @@ import WebKit
         NSApp.activate(ignoringOtherApps: true)
     }
     @objc func hit(_ sender: NSButton) {
-        let name = sender.identifier!.rawValue
+        guard let name = sender.identifier?.rawValue else { print("Missing button identifier"); exit(1) }
         print(name); fflush(stdout)
         let field = NSTextField(labelWithString: name)
         field.font = .systemFont(ofSize: 32)
@@ -57,7 +59,8 @@ import WebKit
         if CommandLine.arguments.contains("--child") {
             app.setActivationPolicy(.regular)
             let surface = Surface()
-            surface.show()
+            do { try surface.show() }
+            catch { print("Trial stopped:", error.localizedDescription); exit(1) }
             Task { try? await Task.sleep(for: .seconds(60)); NSApp.terminate(nil) }
             withExtendedLifetime(surface) { app.run() }
         } else {
@@ -69,7 +72,9 @@ import WebKit
         }
     }
     static func run() async throws {
-        guard CommandLine.arguments.contains("--fixture"), Permissions.canControl(), Permissions.screen(), Permissions.canPost() else { throw Issue("Requires --fixture and existing grants") }
+        guard CommandLine.arguments.contains("--fixture"), Permissions.canControl(), Permissions.screen(), Permissions.canPost() else {
+            throw Issue("Requires --fixture and existing grants")
+        }
         guard NSWorkspace.shared.frontmostApplication?.bundleIdentifier != "com.apple.UserNotificationCenter" else { throw Issue("System alert in front") }
         // ScreenFeed excludes its own app, which must have a window in the shareable content list.
         let panel = NSPanel(contentRect: CGRect(x: 12, y: 30, width: 22, height: 22), styleMask: [.nonactivatingPanel], backing: .buffered, defer: false)
@@ -83,7 +88,9 @@ import WebKit
         defer { feed.stop() }
         var interrupted = false
         var current: Loop?
-        guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel], handler: { event in
+        let events: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                             .leftMouseDragged, .rightMouseDragged, .otherMouseDragged, .scrollWheel]
+        guard let monitor = NSEvent.addGlobalMonitorForEvents(matching: events, handler: { event in
             guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag else { return }
             MainActor.assumeIsolated { interrupted = true; current?.cancel() }
         }) else { throw Issue("No interrupt monitor") }
@@ -101,7 +108,8 @@ import WebKit
             var ready = false
             while now - wait < 35 {
                 guard !interrupted else { throw CancellationError() }
-                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, let view = try feed.latest(), view.key.pid == pid, view.blocks.count >= 5, !view.obstructed { ready = true; break }
+                if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                   let view = try feed.latest(), view.key.pid == pid, view.blocks.count >= 5, !view.obstructed { ready = true; break }
                 try await Task.sleep(for: .milliseconds(80))
             }
             guard ready else { throw Issue("No unobstructed fixture") }

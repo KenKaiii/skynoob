@@ -1,0 +1,115 @@
+import Foundation
+
+extension String {
+    func clipped(_ bytes: Int) -> String {
+        guard utf8.count > bytes else { return self }
+        guard bytes >= 3 else { return "" }
+        var prefix = utf8.prefix(bytes - 3)
+        while String(validating: prefix, as: UTF8.self) == nil, !prefix.isEmpty { prefix = prefix.dropLast() }
+        return String(decoding: prefix, as: UTF8.self) + "…"
+    }
+}
+
+// A projection, never a rewrite of the archive. Rebuilding it on every look also covers switches to a smaller model.
+struct MemoryContext: Sendable {
+    let bytes: Int
+    var pageSize: Int { min(6_000, bytes / 3) }
+
+    func apply(to turn: inout Turn, task: MemoryTask, recent: [MemoryTask], shared: [String], temporary: Bool) {
+        var header = "Current task #\(task.id)" + (temporary ? " (temporary session)" : "")
+        if !shared.isEmpty {
+            let facts = shared.joined(separator: "\n")
+            header += "\nShared preferences:\n" + facts.clipped(min(1_600, bytes / 5))
+        }
+        let room = bytes - header.utf8.count - 260
+        let history = recent.filter { $0.id != task.id }
+        let reserve = history.isEmpty ? 0 : min(room / 4, 6_000)
+        let full = turn.done.reduce(0) { $0 + $1.utf8.count + 1 }
+        if full > room - reserve {
+            turn.done = compact(turn.done, notes: task.notes, limit: room - reserve)
+            header += "\nSteps compacted; recall #\(task.id) for original results."
+        }
+        let left = room - turn.done.reduce(0) { $0 + $1.utf8.count + 1 }
+        turn.earlier = earlier(history, limit: left)
+        if history.count > turn.earlier.count || history.count >= 31 { header += "\nOlder tasks searchable with recall." }
+        turn.memory = header
+    }
+
+    private func compact(_ steps: [String], notes: [Int], limit: Int) -> [String] {
+        guard let last = steps.indices.last else { return [] }
+        var kept = [Int: String](), room = limit
+        func keep(_ index: Int, upTo bytes: Int) {
+            guard kept[index] == nil, room > 40, steps.indices.contains(index) else { return }
+            let line = steps[index].clipped(min(room - 1, bytes))
+            kept[index] = line
+            room -= line.utf8.count + 1
+        }
+        keep(last, upTo: max(pageSize + 30, limit * 2 / 3))
+        for index in notes.reversed() { keep(index, upTo: max(100, limit / 6)) }
+        for index in steps.indices.reversed() where steps[index].contains("FAILED:") { keep(index, upTo: 220) }
+        keep(0, upTo: 180)
+        for index in steps.indices.reversed() { keep(index, upTo: last - index < 3 ? limit / 4 : 160) }
+        // A short last receipt leaves room for the reading immediately before it.
+        for index in kept.keys.sorted(by: >) where room > 3 {
+            guard let previous = kept[index], previous.utf8.count < steps[index].utf8.count else { continue }
+            let expanded = steps[index].clipped(previous.utf8.count + room)
+            room -= expanded.utf8.count - previous.utf8.count
+            kept[index] = expanded
+        }
+        return kept.keys.sorted().compactMap { kept[$0] }
+    }
+
+    private func earlier(_ tasks: [MemoryTask], limit: Int) -> [String] {
+        var result = [String](), room = limit
+        for (index, task) in tasks.enumerated() {
+            guard room > 90 else { break }
+            let cap = min(room - 1, index == 0 ? max(300, limit / 2) : index < 5 ? 1_600 : 360)
+            var line = "#\(task.id) \(task.outcome) · “\(task.request.clipped(max(60, cap / 4)))”"
+            if let pending = task.pending { line += " · may have run without a receipt: " + pending.clipped(120) }
+            if !task.reply.isEmpty { line += "\nAssistant: " + task.reply.clipped(max(80, cap * 2 / 3)) }
+            let notes = task.notes.compactMap { task.steps.indices.contains($0) ? task.steps[$0].clipped(300) : nil }
+            if !notes.isEmpty { line += "\n" + notes.suffix(3).joined(separator: " ").clipped(600) }
+            if !task.steps.isEmpty, index < 6 || task.resumable {
+                let actions = task.steps.indices.filter { !task.notes.contains($0) }
+                let last = actions.suffix(4).map { task.steps[$0].clipped(240) }
+                let first = actions.count > 4 ? [task.steps[actions[0]].clipped(180), "…"] : []
+                if !last.isEmpty { line += " after: " + (first + last).joined(separator: " ") }
+            }
+            let entry = line.clipped(cap)
+            result.append(entry)
+            room -= entry.utf8.count + 1
+        }
+        return result.reversed()
+    }
+}
+
+// Snapshot the words and archive together, but wait for the actual picture before fitting the prompt.
+struct MemorySource: Sendable {
+    let task: MemoryTask
+    let recent: [MemoryTask]
+    let shared: [String]
+    let temporary: Bool
+    let steps: [String]
+}
+
+package struct ContextPlan: Sendable {
+    package let profile: ModelContext
+    let instructions: Int
+    let output: Int
+
+    init(_ profile: ModelContext, instructions: Int = GPTBrain.instructions.utf8.count, output: Int = 0) {
+        self.profile = profile
+        self.instructions = instructions
+        self.output = output
+    }
+    func fit(_ original: Turn, shot: Shot) -> Turn {
+        guard let source = original.source else { return original }
+        let budget = profile.budget(original, shot: shot, instructions: instructions, output: output)
+        var turn = original
+        turn.tools = original.tools.clipped(budget.tools)
+        turn.done = source.steps
+        budget.memory.apply(to: &turn, task: source.task, recent: source.recent, shared: source.shared, temporary: source.temporary)
+        turn.budget = budget
+        return turn
+    }
+}

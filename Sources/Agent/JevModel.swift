@@ -3,14 +3,15 @@ import ImageIO
 
 enum JevFailure: String, Error {
     case key, credits, busy, connection, invalid, limit
-    var message: String {
+    var message: String { message(for: "Jev") }
+    func message(for model: String) -> String {
         switch self {
         case .key: "OpenRouter key rejected · stop and reconnect"
         case .credits: "OpenRouter credits unavailable"
-        case .busy: "Jev rate limited · try later"
-        case .connection: "Jev unavailable · check connection"
-        case .invalid: "Jev returned an invalid decision"
-        case .limit: "Jev session limit reached · stop and reconnect"
+        case .busy: "\(model) rate limited · try later"
+        case .connection: "\(model) unavailable · check connection"
+        case .invalid: "\(model) returned an invalid decision"
+        case .limit: "\(model) session limit reached · stop and reconnect"
         }
     }
 }
@@ -36,20 +37,33 @@ final class JevTransport: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
 
+    static let base = URL(string: "https://openrouter.ai/api/v1")!
+    static let catalogURL = base.appendingPathComponent("models").appending(queryItems: [URLQueryItem(name: "output_modalities", value: "decisions")])
+    func catalog() async -> Data? {
+        var request = URLRequest(url: Self.catalogURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
+        request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        guard let (data, response) = try? await session.data(for: request, delegate: self),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return data
+    }
     func send(_ data: Data) async throws -> Data {
-        var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/decisions")!, cachePolicy: .reloadIgnoringLocalCacheData)
+        var request = URLRequest(url: Self.base.appendingPathComponent("decisions"), cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "POST"
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = data
-        let (reply, response) = try await session.data(for: request, delegate: self)
+        let delegate: any URLSessionTaskDelegate = Marks.attempt ?? self
+        let (reply, response) = try await session.data(for: request, delegate: delegate)
+        Marks.attempt?.update { $0.http = (response as? HTTPURLResponse)?.statusCode }
         try Task.checkCancellation()
         switch (response as? HTTPURLResponse)?.statusCode {
         case 200: return reply
         case 401, 403: throw JevFailure.key
         case 402: throw JevFailure.credits
         case 429: throw JevFailure.busy
-        case 400, 413, 422: throw JevFailure.invalid
+        case 400, 413, 422:
+            if let overflow = ContextOverflow.parse(String(decoding: reply.prefix(2_048), as: UTF8.self)) { throw overflow }
+            throw JevFailure.invalid
         default: throw JevFailure.connection
         }
     }
@@ -217,12 +231,12 @@ actor JevModel: AgentModel {
         if !context.completed.isEmpty {
             questions["finished"] = Self.yes(policy + " Does verifiedThisTurn alone prove every part of the full request? An intermediate step is not completion.")
         }
-        func options(_ key: String, _ values: [String:String], _ instructions: String) {
+        func options(_ key: String, _ values: [String: String], _ instructions: String) {
             guard !values.isEmpty else { return }
-            questions[key] = Self.choice(policy + " " + instructions, values.merging(["none":"No exact match"]) { first,_ in first })
+            questions[key] = Self.choice(policy + " " + instructions, values.merging(["none": "No exact match"]) { first, _ in first })
         }
         options("site", domains, "Which offered domain is the exact website the user wants to visit next? Candidates come from the request, verified visits or system site data. Reject ambiguous, incidental, negated or unfamiliar name-to-domain matches.")
-        var state: [String:Any] = ["userRequest": context.goal, "verifiedThisTurn": context.completed]
+        var state: [String: Any] = ["userRequest": context.goal, "verifiedThisTurn": context.completed]
         state["clarificationOf"] = context.memory.clarification
         if arrived != nil { state["browserVisit"] = "The requested homepage is verified open. Decide only what remains, or complete if the entire request is proven." }
         var targets = [String: String]()
@@ -231,19 +245,20 @@ actor JevModel: AgentModel {
         let transform = CGAffineTransform(scaleX: CGFloat(image.width) / frame.crop.width,
                                           y: CGFloat(image.height) / frame.crop.height)
         questions["visible"] = Self.yes(policy + " Are all visual targets of the first outstanding step uniquely present, enabled and unambiguous, with labels, icons, position and current state agreeing?")
-        questions["source"] = ["type":"box", "instructions":policy + " Tight bounds of the exact visual target to click, point at, edit or start dragging for the first outstanding action."]
-        questions["drop"] = ["type":"box", "instructions":policy + " Tight bounds of the requested drag destination, not the source."]
+        questions["source"] = ["type": "box", "instructions": policy + " Tight bounds of the exact visual target to click, point at, edit or start dragging for the first outstanding action."]
+        questions["drop"] = ["type": "box", "instructions": policy + " Tight bounds of the requested drag destination, not the source."]
         options("app", args.apps.mapValues(\.description), "Which exact application is requested next?")
         options("literal", args.literals, "Pick only the exact text explicitly requested for typing now, without surrounding instructions.")
-        questions["total"] = Self.choice("Requested total for reading or summarizing. Choose one if unspecified; reject unsupported filters.", counts.merging(["none":"Unsupported filter"]) { a,_ in a })
+        questions["total"] = Self.choice("Requested total for reading or summarizing. Choose one if unspecified; reject unsupported filters.",
+                                         counts.merging(["none": "Unsupported filter"]) { a, _ in a })
         for entry in context.entries {
             guard case .item(let item) = entry.source, !item.visual, view.activeRegion.contains(item.bounds) else { continue }
             let box = view.pixels(item.bounds).offsetBy(dx: -frame.crop.minX, dy: -frame.crop.minY)
                 .applying(transform).integral
             let group = item.card.flatMap { context.scene.orderedCards()?.firstIndex(of: $0) }.map { " group=\($0+1)" } ?? ""
-            targets["id\(entry.id)"] = "\(String(reflecting:item.name)) \(item.role) \(item.state) enabled=\(item.enabled)\(group) \(AgentContext.box(box))"
+            targets["id\(entry.id)"] = "\(String(reflecting: item.name)) \(item.role) \(item.state) enabled=\(item.enabled)\(group) \(AgentContext.box(box))"
         }
-        let targetKeys = targets.merging(["unlisted":"Location not on a listed control"]) { first,_ in first }
+        let targetKeys = targets.merging(["unlisted": "Location not on a listed control"]) { first, _ in first }
         if !targets.isEmpty {
             questions["target"] = Self.choice(policy + " Identify the source control independently. Coordinates are image pixels.", targetKeys)
             questions["destination"] = Self.choice(policy + " Identify the intended drop control independently.", targetKeys)

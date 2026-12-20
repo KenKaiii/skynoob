@@ -81,10 +81,11 @@ import WebKit
                 let config = WKWebViewConfiguration()
                 config.websiteDataStore = .nonPersistent()
                 let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1280, height: 850), configuration: config)
-                web.load(URLRequest(url: URL(string: address)!, timeoutInterval: 12))
+                guard let url = URL(string: address) else { throw Issue("Invalid trial address") }
+                web.load(URLRequest(url: url, timeoutInterval: 12))
                 let load = now
                 while web.isLoading && now - load < 16 { try await Task.sleep(for: .milliseconds(100)) }
-                guard !web.isLoading, web.url?.host == URL(string: address)?.host else { print(address, "load skipped"); continue }
+                guard !web.isLoading, web.url?.host == url.host else { print(address, "load skipped"); continue }
                 let oracle = try await web.callAsyncJavaScript("""
                     if (!document.body || document.body.innerText.length < 80) return null;
                     const visible = e => { const r=e.getBoundingClientRect(); return r.width>0 && r.height>0 && r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight && e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)) };
@@ -113,7 +114,8 @@ import WebKit
                 screen.sight = view
                 screen.blocks = view.blocks
                 print(address, "oracle count", boxes.count)
-                await score(request, screen: screen, oracle: boxes.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) }, start: start, negative: boxes.count != 1, web: web)
+                await score(request, screen: screen, oracle: boxes.map { CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]) },
+                            start: start, negative: boxes.count != 1, web: web)
             } catch { print(address, "capture failed", type(of: error)) }
         }
     }

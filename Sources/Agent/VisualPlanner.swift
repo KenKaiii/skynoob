@@ -10,8 +10,14 @@ package struct VisualStep: Equatable, Sendable {
         case tab, left, right, up, down, space, zoomIn, zoomOut
         var code: CGKeyCode {
             switch self {
-            case .tab: 48; case .left: 123; case .right: 124; case .up: 126; case .down: 125
-            case .space: 49; case .zoomIn: 24; case .zoomOut: 27
+            case .tab: 48
+            case .left: 123
+            case .right: 124
+            case .up: 126
+            case .down: 125
+            case .space: 49
+            case .zoomIn: 24
+            case .zoomOut: 27
             }
         }
     }

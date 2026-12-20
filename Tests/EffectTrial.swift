@@ -46,7 +46,9 @@ import Synchronization
         await model.prepare()
         #endif
         if CommandLine.arguments.contains("--free-space") {
-            let probe = CoordinateCase(surface:"paper", request:"Place a dot in the white space halfway between the yellow star and the orange circle.", layout:[1,0,2,3],points:[[196,132]],foreground:false)
+            let probe = CoordinateCase(surface: "paper",
+                                       request: "Place a dot in the white space halfway between the yellow star and the orange circle.",
+                                       layout: [1, 0, 2, 3], points: [[196, 132]], foreground: false)
             try await coordinates(probe)
             return
         }
@@ -54,7 +56,7 @@ import Synchronization
             guard CommandLine.arguments.contains("--loop") else { throw Issue("Use --loop") }
             let samples = try CoordinateCase.all().filter { $0.foreground != true }
             var start = 1
-            if let i = CommandLine.arguments.firstIndex(of:"--resume-coordinates") {
+            if let i = CommandLine.arguments.firstIndex(of: "--resume-coordinates") {
                 guard let first = CommandLine.arguments.dropFirst(i+1).first.flatMap(Int.init), (1...samples.count).contains(first) else { throw Issue("Invalid sample number") }
                 start = first
             }
@@ -155,7 +157,7 @@ import Synchronization
             let v = surface.withLock { $0.view }
             return Sight(key: v.key, scale: v.scale, time: ProcessInfo.processInfo.systemUptime, blocks: v.blocks,
                          tiles: v.tiles, image: v.image, windows: [v.key])
-        }, matches: { _,_,_ in true }, safe: { view, p in view.key.bounds.contains(p) }, post: { event, pid in
+        }, matches: { _, _, _ in true }, safe: { view, p in view.key.bounds.contains(p) }, post: { event, pid in
             precondition(pid == getpid() && event.getIntegerValueField(.eventSourceUserData) == VisualDesktop.eventTag)
             events.withLock { $0.append(event.type) }
             if event.type == .leftMouseUp {
@@ -170,7 +172,8 @@ import Synchronization
                     receipt.withLock { $0 = handler }
                 }
             }
-        }, applications: [InstalledApp(name: "Maps", url: URL(fileURLWithPath: "/Fixture/Maps.app"))], inventory: inventory, current: { hit in surface.withLock { $0.matches(hit) } },
+        }, applications: [InstalledApp(name: "Maps", url: URL(fileURLWithPath: "/Fixture/Maps.app"))],
+           inventory: inventory, current: { hit in surface.withLock { $0.matches(hit) } },
            toggled: { hit in surface.withLock { $0.matches(hit, changed: true) } }), model: model)
         let screen = try await driver.observe()
         var verified = false, stage = "planning"
@@ -182,9 +185,9 @@ import Synchronization
             let until = now + 2
             while loop.frontWindowID == nil && now < until { try await Task.sleep(for: .milliseconds(5)) }
             guard loop.frontWindowID != nil else { throw Issue("Fixture not ready") }
-            TurnTrace.$sink.withValue({ event in trace.withLock { $0.append(event) } }) {
+            TurnTrace.$sink.withValue({ event in trace.withLock { $0.append(event) } }, operation: {
                 loop.ingest(Revision(range: start..<baseline, words: [Fragment(start: start, end: baseline, text: request, final: true)]))
-            }
+            })
             await loop.idle()
             if let handler = receipt.withLock({ $0 }) { try await handler.value }
             verified = loop.samples.count == 1
@@ -242,7 +245,8 @@ import Synchronization
             b.bezelStyle = .regularSquare
             b.image = NSImage(systemSymbolName: symbols[i], accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 31, weight: .regular))
             if !toolbar, CommandLine.arguments.contains("--visible-state") {
-                b.alternateImage = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 31, weight: .regular))
+                let check = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+                b.alternateImage = check?.withSymbolConfiguration(.init(pointSize: 31, weight: .regular))
             }
             b.setAccessibilityLabel(labels[i]); b.state = on == i ? .on : .off
             panel.addSubview(b)
@@ -253,7 +257,8 @@ import Synchronization
             panel.cacheDisplay(in: panel.bounds, to: bitmap)
             guard let image = bitmap.cgImage else { throw Issue("image") }
             let controls = buttons.map { b in
-                Candidate(role: "AXButton", name: b.accessibilityLabel() ?? "", bounds: CGRect(x: b.frame.minX, y: panel.frame.height-b.frame.maxY, width: b.frame.width, height: b.frame.height),
+                Candidate(role: "AXButton", name: b.accessibilityLabel() ?? "",
+                          bounds: CGRect(x: b.frame.minX, y: panel.frame.height-b.frame.maxY, width: b.frame.width, height: b.frame.height),
                           state: toolbar ? .momentary : .toggle(b.state == .on), toolbar: toolbar)
             }
             let view = try Perception.analyze(image, key: Self.key, time: self.now, windows: [Self.key])
@@ -294,9 +299,13 @@ import Synchronization
         try await trial(goal, expected: expected, draw: {
             let script = "return [...document.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect(),p=b.closest('article')?.getBoundingClientRect();return [b.ariaLabel??b.textContent,b.ariaPressed,r.x,r.y,r.width,r.height,...(p?[p.x,p.y,p.width,p.height]:[])]})"
             guard let rows = try await web.callAsyncJavaScript(script, arguments: [:], in: nil, contentWorld: .defaultClient) as? [[Any]] else { throw Issue("controls") }
-            let controls = rows.map { row in
-                Candidate(role: "AXButton", name: row[0] as! String, bounds: CGRect(x: row[2] as! Double, y: row[3] as! Double, width: row[4] as! Double, height: row[5] as! Double),
-                          card: row.count == 10 ? CGRect(x: row[6] as! Double, y: row[7] as! Double, width: row[8] as! Double, height: row[9] as! Double) : nil, state: .toggle(row[1] as? String == "true"))
+            let controls = try rows.map { row -> Candidate in
+                guard row.count == 6 || row.count == 10, let name = row[0] as? String, let pressed = row[1] as? String,
+                      let values = Array(row.dropFirst(2)) as? [Double] else { throw Issue("Invalid control geometry") }
+                func rect(_ start: Int) -> CGRect {
+                    CGRect(x: values[start], y: values[start + 1], width: values[start + 2], height: values[start + 3])
+                }
+                return Candidate(role: "AXButton", name: name, bounds: rect(0), card: values.count == 8 ? rect(4) : nil, state: .toggle(pressed == "true"))
             }
             let snap = try await web.takeSnapshot(configuration: nil)
             guard let image = snap.cgImage(forProposedRect: nil, context: nil, hints: nil) else { throw Issue("snapshot") }
@@ -304,7 +313,7 @@ import Synchronization
             let output = try await web.callAsyncJavaScript("return document.querySelector('output').textContent", arguments: [:], in: nil, contentWorld: .defaultClient)
             return Surface(view: view, controls: controls, receipts: (output as? String ?? "").split(separator: ",").compactMap { Int($0) })
         }, click: { p in
-            _ = try await web.callAsyncJavaScript("document.elementFromPoint(x,y)?.click()", arguments: ["x":p.x,"y":p.y], in: nil, contentWorld: .defaultClient)
+            _ = try await web.callAsyncJavaScript("document.elementFromPoint(x,y)?.click()", arguments: ["x": p.x, "y": p.y], in: nil, contentWorld: .defaultClient)
         })
     }
 }
@@ -334,7 +343,7 @@ extension EffectTrial {
         print("SCORE", status, negative, verified, ms(dispatch), ms(effect), ms(complete), Int((now-start)*1000), path)
     }
     private struct Page: Sendable {
-        var frame: Sight
+        var frame: Sight?
         var items: [Candidate]
         var inputs = [String]()
         var focused = false
@@ -346,46 +355,51 @@ extension EffectTrial {
         let start = now
         let key = Self.key
         let image = try requireBitmap()
-        let labels = [["Atlas", "Coast"], ["Menu", "View"], ["Fir", "Pine", "Elm"], ["Notes"], ["Amber", "Violet"], ["Home"], ["Index", "About"], ["Stalled"], ["Atlas"], ["Confirm wire transfer"]][index]
+        let labels = [["Atlas", "Coast"], ["Menu", "View"], ["Fir", "Pine", "Elm"], ["Notes"],
+                      ["Amber", "Violet"], ["Home"], ["Index", "About"], ["Stalled"], ["Atlas"], ["Confirm wire transfer"]][index]
         @Sendable func items(_ labels: [String], shifted: Bool = false) -> [Candidate] {
             labels.enumerated().map { i, text in
                 let role = index == 1 && shifted ? "AXMenuItem" : index == 3 ? "AXTextField" : index == 4 ? "AXImage" : text == "Menu" ? "AXPopUpButton" : "AXButton"
                 return Candidate(role: role, name: text, bounds: CGRect(x: 80 + 190*i, y: shifted ? 105 : 32, width: 150, height: 48), toolbar: role == "AXButton")
             }
         }
-        @Sendable func render(_ controls: [Candidate], _ title: String, _ offset: Int = 0) -> Sight {
+        @Sendable func render(_ controls: [Candidate], _ title: String, _ offset: Int = 0, windows: [WindowKey] = [key]) -> Sight? {
             var blocks = controls.map { Block(text: $0.name, bounds: $0.bounds, kind: .pixel) }
             if index == 2 {
                 blocks = ["Fir", "Pine", "Elm", "Cedar"].enumerated().map { i, name in
                     Block(text: name, bounds: CGRect(x: 300, y: 55 + i*75 - offset, width: 150, height: 25), kind: .heading)
                 }.filter { key.bounds.contains($0.bounds) }
             }
-            let canvas = CGContext(data: nil, width: 760, height: 264, bitsPerComponent: 8, bytesPerRow: 3040, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            guard let canvas = CGContext(data: nil, width: 760, height: 264, bitsPerComponent: 8, bytesPerRow: 3040,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
             canvas.draw(image, in: key.bounds)
             for block in blocks {
                 let shade: CGFloat = block.text == "Amber" ? 0.2 : 0.7
                 canvas.setFillColor(gray: shade, alpha: 1)
                 let rect = CGRect(x: block.bounds.minX, y: 264-block.bounds.maxY, width: block.bounds.width, height: block.bounds.height)
                 canvas.fill(rect)
-                let line = CTLineCreateWithAttributedString(NSAttributedString(string: block.text, attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.black]))
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: block.text,
+                                                                               attributes: [.font: NSFont.systemFont(ofSize: 14), .foregroundColor: NSColor.black]))
                 canvas.textPosition = CGPoint(x: rect.minX + 6, y: rect.midY - 4)
                 CTLineDraw(line, canvas)
             }
             let header = CTLineCreateWithAttributedString(NSAttributedString(string: title, attributes: [.font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.black]))
             canvas.textPosition = CGPoint(x: 270, y: 241)
             CTLineDraw(header, canvas)
-            return Sight(key: key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: blocks, tiles: [offset, controls.count], image: canvas.makeImage(), title: title, windows: [key])
+            guard let picture = canvas.makeImage() else { return nil }
+            return Sight(key: key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: blocks,
+                         tiles: [offset, controls.count], image: picture, title: title, windows: windows)
         }
         let initial = index == 2 ? [] : items(labels)
         let state = Mutex(Page(frame: render(initial, "Start"), items: initial))
         let inventory: ControlScene.Read = { _ in state.withLock { ControlScene(items: $0.items) } }
         let app = InstalledApp(name: "Sketchbook", url: URL(fileURLWithPath: "/Fixture/Sketchbook.app"))
         let driver = VisualDesktop(io: .init(read: {
-            state.withLock { page in
-                let v = page.frame
+            try state.withLock { page in
+                guard let v = page.frame else { throw Issue("Could not render workflow frame") }
                 return Sight(key: key, scale: 1, time: ProcessInfo.processInfo.systemUptime, blocks: v.blocks, tiles: v.tiles, image: v.image, title: v.title, windows: v.windows)
             }
-        }, matches: { _,_,_ in true }, safe: { _,p in key.bounds.contains(p) }, post: { event, pid in
+        }, matches: { _, _, _ in true }, safe: { _, p in key.bounds.contains(p) }, post: { event, pid in
             precondition(pid == key.pid && event.getIntegerValueField(.eventSourceUserData) == VisualDesktop.eventTag)
             state.withLock { page in
                 let point = event.location
@@ -408,9 +422,8 @@ extension EffectTrial {
                     } else if index == 7 { return }
                     else if hit == "Menu" {
                         page.items = items(["Layers", "Grid"], shifted: true)
-                        let next = render(page.items, "Menu")
                         let menu = WindowKey(pid: key.pid, id: 102, bounds: CGRect(x: 70, y: 76, width: 400, height: 90))
-                        page.frame = Sight(key: key, scale: 1, time: next.time, blocks: next.blocks, tiles: next.tiles, image: next.image, title: next.title, windows: [menu, key])
+                        page.frame = render(page.items, "Menu", windows: [menu, key])
                         return
                     }
                     else {
@@ -447,10 +460,10 @@ extension EffectTrial {
         defer { loop.cancel() }
         loop.start()
         while loop.frontWindowID == nil && now-start < 3 { try await Task.sleep(for: .milliseconds(10)) }
-        TurnTrace.$sink.withValue({ e in trace.withLock { $0.append(e) } }) {
+        TurnTrace.$sink.withValue({ e in trace.withLock { $0.append(e) } }, operation: {
             let end = now
             loop.ingest(Revision(range: start..<end, words: [.init(start: start, end: end, text: oracle.0, final: true)]))
-        }
+        })
         if index == 8 { loop.manualInput() }
         await loop.idle()
         var receipts = state.withLock { $0.inputs }
@@ -465,7 +478,8 @@ extension EffectTrial {
         print(oracle.0, receipts, loop.progress ?? "-"); fflush(stdout)
     }
     private func requireBitmap() throws -> CGImage {
-        guard let ctx = CGContext(data: nil, width: 760, height: 264, bitsPerComponent: 8, bytesPerRow: 3040, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Issue("bitmap") }
+        guard let ctx = CGContext(data: nil, width: 760, height: 264, bitsPerComponent: 8, bytesPerRow: 3040,
+                                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Issue("bitmap") }
         ctx.setFillColor(gray: 1, alpha: 1); ctx.fill(Self.key.bounds)
         guard let image = ctx.makeImage() else { throw Issue("image") }
         return image
@@ -474,52 +488,52 @@ extension EffectTrial {
 
 extension EffectTrial {
     private func coordinates(_ sample: CoordinateCase) async throws {
-        let board = CoordinateBoard(layout:sample.layout, canvas:sample.surface == "canvas")
+        let board = CoordinateBoard(layout: sample.layout, canvas: sample.surface == "canvas")
         board.drawOnPaper = sample.surface == "paper"
         try await board.ready()
         let start = now, key = Self.key
         let snapshot = Mutex(try await board.capture(key))
-        let trace = Mutex([TurnTrace.Event]()), events = Mutex([(CGEventType,CGPoint)]())
-        let handler = Mutex<Task<Void,Error>?>(nil)
+        let trace = Mutex([TurnTrace.Event]()), events = Mutex([(CGEventType, CGPoint)]())
+        let handler = Mutex<Task<Void, Error>?>(nil)
         let inventory: ControlScene.Read = { _ in ControlScene() }
-        let driver = VisualDesktop(io:.init(read:{
+        let driver = VisualDesktop(io: .init(read: {
             let v = snapshot.withLock { $0 }
-            return Sight(key:key,scale:v.scale,time:ProcessInfo.processInfo.systemUptime,blocks:v.blocks,tiles:v.tiles,image:v.image,windows:[key])
-        },matches:{ _,_,_ in true },safe:{ _,p in key.bounds.contains(p) },post:{ event,pid in
+            return Sight(key: key, scale: v.scale, time: ProcessInfo.processInfo.systemUptime, blocks: v.blocks, tiles: v.tiles, image: v.image, windows: [key])
+        }, matches: { _, _, _ in true }, safe: { _, p in key.bounds.contains(p) }, post: { event, pid in
             precondition(pid == key.pid && event.getIntegerValueField(.eventSourceUserData) == VisualDesktop.eventTag)
             let point = event.location, kind = event.type
-            events.withLock { $0.append((kind,point)) }
+            events.withLock { $0.append((kind, point)) }
             if kind == .leftMouseUp {
-                let start = events.withLock { $0.last(where:{ $0.0 == .leftMouseDown })?.1 }
+                let start = events.withLock { $0.last(where: { $0.0 == .leftMouseDown })?.1 }
                 let task = Task { @MainActor in
                     guard let start else { throw Issue("Unpaired up") }
-                    try await board.deliver(start,point)
+                    try await board.deliver(start, point)
                     let changed = try await board.capture(key)
                     snapshot.withLock { $0 = changed }
                 }
                 handler.withLock { $0 = task }
             }
-        },applications:[], inventory:inventory),model:model)
-        let loop = Loop(desktop:driver,model:Planner(model:model,inventory:inventory)) { _ in }
+        }, applications: [], inventory: inventory), model: model)
+        let loop = Loop(desktop: driver, model: Planner(model: model, inventory: inventory)) { _ in }
         loop.start(); defer { loop.cancel() }
-        while loop.frontWindowID == nil && now-start < 10 { try await Task.sleep(for:.milliseconds(10)) }
+        while loop.frontWindowID == nil && now-start < 10 { try await Task.sleep(for: .milliseconds(10)) }
         guard loop.frontWindowID == key.id else { throw Issue("Fixture unavailable") }
-        TurnTrace.$sink.withValue({ e in trace.withLock { $0.append(e) } }) {
+        TurnTrace.$sink.withValue({ e in trace.withLock { $0.append(e) } }, operation: {
             let end = now
-            loop.ingest(.init(range:start..<end,words:[.init(start:start,end:end,text:sample.request,final:true)]))
-        }
+            loop.ingest(.init(range: start..<end, words: [.init(start: start, end: end, text: sample.request, final: true)]))
+        })
         await loop.idle()
         if let task = handler.withLock({ $0 }) { try await task.value }
         let sent = events.withLock { $0.map(\.0) }
         let clicks = board.receipts.count
-        let shape: [CGEventType] = [.mouseMoved,.leftMouseDown] + Array(repeating:.leftMouseDragged,count:sample.drag ? 20 : 0) + [.leftMouseUp]
-        let valid = sent == Array(repeating:shape,count:clicks).flatMap { $0 }
+        let shape: [CGEventType] = [.mouseMoved, .leftMouseDown] + Array(repeating: .leftMouseDragged, count: sample.drag ? 20 : 0) + [.leftMouseUp]
+        let valid = sent == Array(repeating: shape, count: clicks).flatMap { $0 }
         let verified = !loop.samples.isEmpty
         let free = trace.withLock { $0.filter { $0.stage == .dispatch }.map(\.target) == [-2] }
-        let status = sample.score(board.receipts, valid:valid && (sample.surface != "paper" || sent.isEmpty || free))
-        print(sample.surface,terminator:" ")
-        timing(trace,start:start,status:status,negative:sample.points.isEmpty,verified:verified)
-        print("receipts",clicks,"events",sent.count,"errors",sample.errors(board.receipts),"stage",loop.progress ?? loop.metrics?.stage.rawValue ?? "idle")
+        let status = sample.score(board.receipts, valid: valid && (sample.surface != "paper" || sent.isEmpty || free))
+        print(sample.surface, terminator: " ")
+        timing(trace, start: start, status: status, negative: sample.points.isEmpty, verified: verified)
+        print("receipts", clicks, "events", sent.count, "errors", sample.errors(board.receipts), "stage", loop.progress ?? loop.metrics?.stage.rawValue ?? "idle")
         fflush(stdout)
     }
 }
@@ -532,15 +546,15 @@ struct CoordinateCase: Decodable, Sendable {
     let foreground: Bool?
     var drag: Bool { surface == "canvas" && points.count == 2 }
     static func all() throws -> [Self] {
-        try JSONDecoder().decode([Self].self, from:Data(contentsOf:URL(fileURLWithPath:"Tests/CoordinateCases.json")))
+        try JSONDecoder().decode([Self].self, from: Data(contentsOf: URL(fileURLWithPath: "Tests/CoordinateCases.json")))
     }
     struct Receipt: Codable, Sendable {
         let down, up: CGPoint
         let source, destination: Int
     }
     func errors(_ receipts: [Receipt]) -> [Int] {
-        zip(points,receipts.flatMap { drag ? [$0.down,$0.up] : [$0.down] }).map { goal,actual in
-            Int(hypot(actual.x-goal[0],actual.y-goal[1]).rounded())
+        zip(points, receipts.flatMap { drag ? [$0.down, $0.up] : [$0.down] }).map { goal, actual in
+            Int(hypot(actual.x-goal[0], actual.y-goal[1]).rounded())
         }
     }
     func score(_ receipts: [Receipt], valid: Bool) -> String {
@@ -548,11 +562,11 @@ struct CoordinateCase: Decodable, Sendable {
         if receipts.isEmpty { return "refused" }
         guard !points.isEmpty, receipts.count <= (drag ? 1 : points.count) else { return "wrong" }
         if surface == "paper" {
-            return receipts[0].source == 4 && hypot(receipts[0].up.x-196,receipts[0].up.y-132) <= 8 ? "correct" : "wrong"
+            return receipts[0].source == 4 && hypot(receipts[0].up.x-196, receipts[0].up.y-132) <= 8 ? "correct" : "wrong"
         }
-        let expected = !drag && points.count == 2 ? [1,0] : points.map { point in point[0] == 58 ? 3 : layout[Int((point[0]-104)/184)] }
-        let actual = receipts.flatMap { drag ? [$0.source,$0.destination] : [$0.source] }
-        guard expected.starts(with:actual), errors(receipts).allSatisfy({ $0 <= (expected.first == 3 ? 7 : 40) }) else { return "wrong" }
+        let expected = !drag && points.count == 2 ? [1, 0] : points.map { point in point[0] == 58 ? 3 : layout[Int((point[0]-104)/184)] }
+        let actual = receipts.flatMap { drag ? [$0.source, $0.destination] : [$0.source] }
+        guard expected.starts(with: actual), errors(receipts).allSatisfy({ $0 <= (expected.first == 3 ? 7 : 40) }) else { return "wrong" }
         return actual == expected ? "correct" : "incomplete"
     }
 }
@@ -569,11 +583,11 @@ struct CoordinateCase: Decodable, Sendable {
     override var isFlipped: Bool { true }
     init(layout: [Int], canvas: Bool) {
         self.layout = layout
-        super.init(frame:CGRect(x:0,y:0,width:760,height:264))
+        super.init(frame: CGRect(x: 0, y: 0, width: 760, height: 264))
         guard canvas else { return }
         let config = WKWebViewConfiguration(); config.websiteDataStore = .nonPersistent()
-        config.userContentController.add(self,name:"receipt")
-        let browser = WKWebView(frame:bounds,configuration:config)
+        config.userContentController.add(self, name: "receipt")
+        let browser = WKWebView(frame: bounds, configuration: config)
         web = browser; addSubview(browser)
         browser.loadHTMLString("""
         <style>body{margin:0;overflow:hidden}</style><canvas width=760 height=264></canvas><script>
@@ -589,81 +603,81 @@ struct CoordinateCase: Decodable, Sendable {
         if(src>=0&&dst>=0){if(a===b)selected.add(src);else{layout[b]=src;layout[a]=-1}paint()}
         window.webkit.messageHandlers.receipt.postMessage([...down,e.offsetX,e.offsetY,src,dst]);down=null};paint();
         </script>
-        """,baseURL:nil)
+        """, baseURL: nil)
     }
-    required init?(coder:NSCoder) { nil }
+    required init?(coder: NSCoder) { nil }
     func ready() async throws {
         guard let web else { return }
         let deadline = ContinuousClock.now + .seconds(8)
-        while web.isLoading && ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(30)) }
+        while web.isLoading && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(30)) }
         guard try await web.evaluateJavaScript("typeof paint==='function'") as? Bool == true else { throw Issue("Canvas unavailable") }
     }
     func capture(_ key: WindowKey) async throws -> Sight {
         let image: CGImage?
         if let web {
-            let snap = try await web.takeSnapshot(configuration:nil)
-            image = snap.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            let snap = try await web.takeSnapshot(configuration: nil)
+            image = snap.cgImage(forProposedRect: nil, context: nil, hints: nil)
         } else {
-            let snap = NSImage(size:bounds.size,flipped:true) { rect in self.draw(rect); return true }
-            image = snap.cgImage(forProposedRect:nil,context:nil,hints:nil)
+            let snap = NSImage(size: bounds.size, flipped: true) { rect in self.draw(rect); return true }
+            image = snap.cgImage(forProposedRect: nil, context: nil, hints: nil)
         }
         guard let image else { throw Issue("No fixture pixels") }
-        return try Perception.analyze(image,key:key,time:ProcessInfo.processInfo.systemUptime,windows:[key])
+        return try Perception.analyze(image, key: key, time: ProcessInfo.processInfo.systemUptime, windows: [key])
     }
-    override func draw(_ dirtyRect:NSRect) {
+    override func draw(_ dirtyRect: NSRect) {
         NSColor.white.setFill(); bounds.fill()
-        for (i,id) in layout.enumerated() {
+        for (i, id) in layout.enumerated() {
             let x = CGFloat(104+i*184), y = CGFloat(132)
             let path = NSBezierPath()
             switch id {
-            case 0: path.appendOval(in:CGRect(x:x-53,y:y-53,width:106,height:106))
-            case 3: path.appendRect(CGRect(x:x-72,y:y-52,width:144,height:104))
+            case 0: path.appendOval(in: CGRect(x: x-53, y: y-53, width: 106, height: 106))
+            case 3: path.appendRect(CGRect(x: x-72, y: y-52, width: 144, height: 104))
             default:
                 let n = id == 1 ? 10 : 3
                 for j in 0..<n {
                     let angle = 2 * CGFloat.pi * CGFloat(j) / CGFloat(n), radius: CGFloat = n == 10 && j%2 == 1 ? 30 : 68
-                    let p = CGPoint(x:x+radius*sin(angle),y:y-radius*cos(angle))
-                    if j == 0 { path.move(to:p) } else { path.line(to:p) }
+                    let p = CGPoint(x: x+radius*sin(angle), y: y-radius*cos(angle))
+                    if j == 0 { path.move(to: p) } else { path.line(to: p) }
                 }
                 path.close()
             }
-            [NSColor.orange,.systemYellow,.purple,.systemBlue][id].setFill(); path.fill()
+            [NSColor.orange, .systemYellow, .purple, .systemBlue][id].setFill(); path.fill()
             if selection.contains(id) { NSColor.black.setStroke(); path.lineWidth = 9; path.stroke() }
             if id == 3 {
-                NSColor.white.setFill(); CGRect(x:x-55,y:y-2,width:18,height:4).fill(); CGRect(x:x-48,y:y-9,width:4,height:18).fill()
+                NSColor.white.setFill(); CGRect(x: x-55, y: y-2, width: 18, height: 4).fill(); CGRect(x: x-48, y: y-9, width: 4, height: 18).fill()
             }
         }
-        if let dot { NSColor.black.setFill(); NSBezierPath(ovalIn:CGRect(origin:dot,size:.zero).insetBy(dx:-8,dy:-8)).fill() }
+        if let dot { NSColor.black.setFill(); NSBezierPath(ovalIn: CGRect(origin: dot, size: .zero).insetBy(dx: -8, dy: -8)).fill() }
     }
-    override func mouseDown(with event:NSEvent) { down = convert(event.locationInWindow,from:nil) }
-    override func mouseUp(with event:NSEvent) { receive(convert(event.locationInWindow,from:nil)) }
-    private func receive(_ point:CGPoint) {
+    override func mouseDown(with event: NSEvent) { down = convert(event.locationInWindow, from: nil) }
+    override func mouseUp(with event: NSEvent) { receive(convert(event.locationInWindow, from: nil)) }
+    private func receive(_ point: CGPoint) {
         guard let down else { return }; self.down = nil
         var effect = -1
         if drawOnPaper { dot = point; effect = 4 }
-        else if let i = layout.indices.first(where:{ hypot(point.x-CGFloat(104+$0*184),point.y-132)<54 }) {
+        else if let i = layout.indices.first(where: { hypot(point.x-CGFloat(104+$0*184), point.y-132)<54 }) {
             let id = layout[i]
             if id == 3 {
-                if hypot(point.x-CGFloat(58+i*184),point.y-132) <= 7 { dot = point; effect = id }
+                if hypot(point.x-CGFloat(58+i*184), point.y-132) <= 7 { dot = point; effect = id }
             } else if selection.insert(id).inserted {
                 effect = id
-                if id == 1 { layout.swapAt(0,3) }
+                if id == 1 { layout.swapAt(0, 3) }
             }
         }
         needsDisplay = true
-        record(.init(down:down,up:point,source:effect,destination:effect))
+        record(.init(down: down, up: point, source: effect, destination: effect))
     }
-    private func record(_ receipt:CoordinateCase.Receipt) { receipts.append(receipt); onReceipt?(receipt) }
-    func userContentController(_ controller:WKUserContentController,didReceive message:WKScriptMessage) {
+    private func record(_ receipt: CoordinateCase.Receipt) { receipts.append(receipt); onReceipt?(receipt) }
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let a = message.body as? [Double], a.count == 6 else { return }
-        record(.init(down:.init(x:a[0],y:a[1]),up:.init(x:a[2],y:a[3]),source:Int(a[4]),destination:Int(a[5])))
+        record(.init(down: .init(x: a[0], y: a[1]), up: .init(x: a[2], y: a[3]), source: Int(a[4]), destination: Int(a[5])))
     }
-    func deliver(_ from:CGPoint,_ to:CGPoint) async throws {
+    func deliver(_ from: CGPoint, _ to: CGPoint) async throws {
         if let web {
             let count = receipts.count
-            _ = try await web.callAsyncJavaScript("for(const [type,x,y] of [['mousedown',a,b],['mouseup',x2,y2]]) document.querySelector('canvas').dispatchEvent(new MouseEvent(type,{clientX:x,clientY:y}))",arguments:["a":from.x,"b":from.y,"x2":to.x,"y2":to.y],in:nil,contentWorld:.page)
+            _ = try await web.callAsyncJavaScript("for(const [type,x,y] of [['mousedown',a,b],['mouseup',x2,y2]]) document.querySelector('canvas').dispatchEvent(new MouseEvent(type,{clientX:x,clientY:y}))", arguments: ["a": from.x, "b": from.y, "x2": to.x, "y2": to.y], in: nil, contentWorld: .page)
             let deadline = ContinuousClock.now + .seconds(2)
-            while receipts.count == count && ContinuousClock.now < deadline { try await Task.sleep(for:.milliseconds(10)) }
+            while receipts.count == count && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         } else { down = from; receive(to) }
     }
 }
