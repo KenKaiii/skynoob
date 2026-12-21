@@ -11,6 +11,11 @@ package struct Tuning: Sendable, Equatable {
     package var wake = true
     /// Longest side of the picture sent to the model, in pixels.
     package var side = 1176
+    /// Longest side of the picture a decision model is sent, when that is smaller than `side`; 0 sends it the writer's picture.
+    /// The service reads a picture in time that grows with its size. An experiment of 22 December 2026.
+    package var glance = 0
+    /// How hard the picture is compressed, 0 to 1: lower is fewer bytes to send and a rougher picture.
+    package var quality = 0.7
     /// After acting, look again once the screen stops changing, instead of after a fixed pause.
     package var settle = true
     /// Ask a second time when an answer is late, and use whichever comes first.
@@ -32,11 +37,48 @@ package struct Tuning: Sendable, Equatable {
     /// Milliseconds the words must also have stood still by then. The recogniser revises its last words for a few hundred ms after the voice stops:
     /// shorter asks sooner and more often about words that then change, longer asks later and less often.
     package var steady = 250
-    // Experiments: ask sooner on caught-up speech; cache the instructions separately from the picture.
-    package var overlap = false
-    package var prefix = false
     // Independent model experiments; none changes the default request.
-    package var developer = false, requestFirst = false, latency = false
+    package var route = false, pickerFirst = false, dynamic = false
+    package var adaptive = true, forecast = true, screenLead = true
+    /// Speed fixes of 21 December, each measured on its own. `last`: whether a step is the last one is asked in the short form; off adds
+    /// "more work remains, the result needs verification", which made nearly every step ask for one more look.
+    package var last = true
+    /// A step the decision model calls the last one ends the request even when it also forecast a writer look; off forces that look.
+    package var finish = true
+    /// A writer check takes the stream's newest frame like any other look after an action; off takes a slower one-off picture for it.
+    package var checks = true
+    /// On a finished request the writer starts with the decision model instead of after a head start, so a handover costs no wait of its own.
+    package var together = true
+    /// After a decision model's step the writer's plan from the same picture stays in play while the next look is taken: if it begins
+    /// with that step, the rest of it (often just "done") is used, whichever of the two answers first.
+    package var carry = true
+    /// The writer is told to write done in the same reply as the command that completes the request, as the first version was, instead of
+    /// spending a second reply only to say so.
+    package var once = true
+    /// A second attempt at the writer beside a decision model when its reply is late, as the writer alone already gets (`hedge`).
+    package var backup = true
+    /// How weak a decision model's answer is still acted on follows how often the writer has agreed with it (`Trust`); off keeps 0.7.
+    package var trust = true
+    /// That mark set by hand, 0.5 to 0.9, instead of learnt: for trying a value. 0 leaves it alone.
+    package var floor = 0.0
+    /// A scroll the decision model is sure of goes by the usual five notches when it is not sure how far; off hands that step to the writer.
+    package var distance = true
+    /// When the words change after a request was taken as finished and nothing has been done yet, the next look takes the stream's
+    /// newest frame like any first look; off takes a picture of its own for it, which the run log showed costing 0.4 to 1.1 s.
+    package var restart = true
+    /// Questions about the words so far while more are still arriving. Off, the default since 21 December 2026, asks each time the words
+    /// pause: in the owner's log none of 37 such answers was used, and each sent the picture to both models just before the question that mattered.
+    package var ahead = false
+    /// After the voice stops, real silence ends the request only once the recogniser has reported since: it reports a word some time after
+    /// it is said, and 11 of 16 logged requests were asked about without their last words and asked again. The lull still ends it otherwise.
+    package var caught = true
+    /// The wait before a finished request's plan is believed (`lull`) counts from when the voice stopped at the microphone, once the recogniser
+    /// has reported since, instead of from the recogniser's last change, which comes some time after the voice. An experiment of 22 December 2026.
+    package var silence = false
+    /// The decision model is asked twice at once, with the picture and from the list of controls alone, which is a twentieth of the size and
+    /// answered in a third of the time. A sure step on a listed control goes ahead from the list, when that control is what lies at its
+    /// point in its window; saying a request is finished always waits for an answer that saw the picture. On since 22 December 2026.
+    package var listFirst = true
     /// Send the picture before the words, so a service that remembers the start of a request can reuse the picture from the question asked a moment earlier.
     package var first = true
     /// Try once more on a new connection when a kept-open one turns out to have died under a request.
@@ -70,7 +112,9 @@ package struct Tuning: Sendable, Equatable {
         tuning.live = false; tuning.settle = false; tuning.hedge = false; tuning.warm = false
         tuning.priority = false; tuning.speech = false; tuning.accurate = false; tuning.lull = 450
         tuning.endpoint = 0; tuning.first = false; tuning.redial = false; tuning.scroll = false; tuning.read = false; tuning.nowait = false; tuning.tail = false
-        tuning.cursor = false
+        tuning.together = false; tuning.carry = false; tuning.once = false; tuning.backup = false; tuning.trust = false; tuning.restart = false; tuning.distance = false
+        tuning.ahead = true; tuning.caught = false; tuning.listFirst = false
+        tuning.cursor = false; tuning.adaptive = false; tuning.forecast = false; tuning.screenLead = false; tuning.dynamic = false
         tuning.prewarm = false; tuning.typing = false; tuning.credit = false; tuning.deadline = false; tuning.wake = false
         tuning.effort = "low"; tuning.early = "low"; tuning.side = 1568
         return tuning
@@ -99,11 +143,27 @@ package struct Tuning: Sendable, Equatable {
             case "lull": lull = min(max(Int(pair[1]) ?? lull, 50), 2000)
             case "endpoint": endpoint = (Int(pair[1]) ?? endpoint) <= 0 ? 0 : min(max(Int(pair[1]) ?? endpoint, 80), 1000)
             case "steady": steady = min(max(Int(pair[1]) ?? steady, 0), 1000)
-            case "overlap": overlap = on
-            case "prefix": prefix = on
-            case "developer": developer = on
-            case "requestfirst": requestFirst = on
-            case "latency": latency = on
+            case "adaptive": adaptive = on
+            case "forecast": forecast = on
+            case "screenlead": screenLead = on
+            case "dynamic": dynamic = on
+            case "last": last = on
+            case "finish": finish = on
+            case "checks": checks = on
+            case "together": together = on
+            case "carry": carry = on
+            case "once": once = on
+            case "backup": backup = on
+            case "trust": trust = on
+            case "restart": restart = on
+            case "ahead": ahead = on
+            case "caught": caught = on
+            case "listfirst": listFirst = on
+            case "silence": silence = on
+            case "distance": distance = on
+            case "floor": floor = Double(pair[1]).map { $0 <= 0 ? 0 : min(max($0, 0.5), 0.9) } ?? floor
+            case "route": route = on
+            case "pickerfirst": pickerFirst = on
             case "first": first = on
             case "redial": redial = on
             case "scroll": scroll = on
@@ -117,6 +177,8 @@ package struct Tuning: Sendable, Equatable {
             case "snap": snap = on
             case "talk": talk = on
             case "side": side = min(max(Int(pair[1]) ?? side, 320), 3200)
+            case "glance": glance = (Int(pair[1]) ?? glance) <= 0 ? 0 : min(max(Int(pair[1]) ?? glance, 320), 3200)
+            case "quality": quality = min(max(Double(pair[1]) ?? quality, 0.2), 0.95)
             case "effort": effort = pair[1]
             case "early": early = pair[1]
             default: break
@@ -124,6 +186,6 @@ package struct Tuning: Sendable, Equatable {
         }
     }
     package var summary: String {
-        "screen \(live ? "stream" : "one-off")\(live && prewarm ? " + warm frame" : "") · \(typing ? "streamed" : "whole-line") typing · wait credit \(credit ? (deadline ? "through dispatch" : "through parsing") : "off") · \(wake ? "wake on command" : "poll for commands") · picture \(side) px · \(settle ? "settled look" : "fixed pause") · hedge \(hedge ? "on" : "off") · \(warm ? "warm" : "cold") connection · effort \(effort)/\(early) while talking\(priority ? " · priority tier" : "") · \(speech ? (accurate ? "dictation" : "original dictation") : "transcriber") speech engine · endpoint \(endpoint == 0 ? "by lull only" : "\(endpoint) ms of silence, words steady \(steady) ms\(overlap ? " (up to 60 ms if caught up)" : "")") · \(first ? "picture first" : "words first")\(first && prefix ? " + reusable instructions" : "")\(developer ? " · developer instructions" : "")\(requestFirst ? " · request first" : "")\(latency ? " · latency sort" : "") · redial \(redial ? "on" : "off") · local scroll \(scroll ? "on" : "off")\(pages ? " · web pages too" : "")\(loaded ? " · waits for pages to load" : "")\(seek ? " · scroll-to-words ON (experiment)" : "")\(cursor ? "" : " · fixed drag, no preview")\(snap ? " · click snap ON (experiment)" : "")\(talk ? " · talk key" : "")"
+        "screen \(live ? "stream" : "one-off")\(live && prewarm ? " + warm frame" : "") · \(typing ? "streamed" : "whole-line") typing · wait credit \(credit ? (deadline ? "through dispatch" : "through parsing") : "off") · \(wake ? "wake on command" : "poll for commands") · picture \(side) px · \(settle ? "settled look" : "fixed pause") · hedge \(hedge && !route ? "on" : "off")\(route ? " · single route" : "")\(pickerFirst ? " · picker first" : adaptive && !route ? " · adaptive picker" + (forecast ? " + forecast" : "") + (screenLead ? " + screen lead" : "") + (dynamic ? " + dynamic timing" : "") : "") · \(warm ? "warm" : "cold") connection · effort \(effort)/\(early) while talking\(priority ? " · priority tier" : "") · \(speech ? (accurate ? "dictation" : "original dictation") : "transcriber") speech engine · endpoint \(endpoint == 0 ? "by lull only" : "\(endpoint) ms of silence, words steady \(steady) ms") · \(first ? "picture first" : "words first") · redial \(redial ? "on" : "off") · local scroll \(scroll ? "on" : "off")\(pages ? " · web pages too" : "")\(loaded ? " · waits for pages to load" : "")\(seek ? " · scroll-to-words ON (experiment)" : "")\(cursor ? "" : " · fixed drag, no preview")\(snap ? " · click snap ON (experiment)" : "")\(talk ? " · talk key" : "")"
     }
 }

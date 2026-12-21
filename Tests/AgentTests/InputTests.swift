@@ -69,7 +69,7 @@ extension InputTests {
             let raw = try #require(CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: point, mouseButton: .left))
             let event = try #require(NSEvent(cgEvent: raw))
             #expect(OwnerInput.read(event, owner: { $0 == point ? 123 : 456 }) == (type == .mouseMoved ? .movement(123) : .takeover(123)))
-            raw.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
+            raw.setIntegerValueField(.eventSourceUserData, value: Reach.eventTag)
             let tagged = try #require(NSEvent(cgEvent: raw))
             #expect(OwnerInput.read(tagged, owner: { _ in 123 }) == nil)
         }
@@ -82,7 +82,7 @@ extension InputTests {
             key.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
             let held = try #require(NSEvent(cgEvent: key))
             #expect(OwnerInput.read(held) == (code == 53 ? .stop : nil))
-            key.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
+            key.setIntegerValueField(.eventSourceUserData, value: Reach.eventTag)
             let tagged = try #require(NSEvent(cgEvent: key))
             #expect(OwnerInput.read(tagged) == nil && OwnerInput.read(tagged, local: true) == nil)
         }
@@ -107,5 +107,25 @@ extension InputTests {
         state.releaseAll(); state.releaseAll()
         #expect(throws: Agent.Issue.self) { try state.check(token) }
         #expect(events == ["key down", "down", "up", "key up"] && state.aim == nil && state.status.isEmpty)
+    }
+}
+
+extension InputTests {
+    @Test func middleButtonGoesOnlyToTheAddressedWindow() {
+        let target = window
+        var events = [CGEventType]()
+        Reach.$deliver.withValue({ event, pid in
+            events.append(event.type)
+            #expect(pid == target.pid)
+            #expect(event.getIntegerValueField(.mouseEventButtonNumber) == 2)
+            #expect(event.getIntegerValueField(.mouseEventWindowUnderMousePointer) == target.window)
+            #expect(event.getIntegerValueField(.eventSourceUserData) == Reach.eventTag)
+            return true
+        }, operation: {
+            for kind in [CGEventType.otherMouseDown, .otherMouseUp] {
+                #expect(Reach.mouse(kind, CGPoint(x: -40, y: 50), to: target))
+            }
+        })
+        #expect(events == [.otherMouseDown, .otherMouseUp])
     }
 }

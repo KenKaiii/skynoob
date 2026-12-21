@@ -31,8 +31,12 @@ function usage(tasks) {
     blocked: times(known(picker, 'blockedMs')), late: shadow.length, disagreed: shadow.filter(a => a.disagreed).length,
   };
 }
-console.log('all', JSON.stringify(usage(rows)));
-console.log('measured', JSON.stringify(usage(measured)));
+const projection = measured.some(row => row.variant === 'projection');
+if (projection) console.log('HISTORICAL PROJECTION ONLY — not new runs or charges');
+else {
+  console.log('all', JSON.stringify(usage(rows)));
+  console.log('measured', JSON.stringify(usage(measured)));
+}
 for (const path of ['jev', 'clef-flash', 'gpt']) {
   const tasks = measured.filter(row => row.path === path);
   if (!tasks.length) continue;
@@ -46,11 +50,18 @@ for (const path of ['jev', 'clef-flash', 'gpt']) {
     groups.set(id, pair);
   }
   const pairs = [...groups.values()].filter(([a, b]) => a?.outcome === 'correct' && b?.outcome === 'correct');
-  console.log(path, 'correct pairs', pairs.length, '/', groups.size);
+  console.log(path, projection ? 'projected pairs' : 'correct pairs', pairs.length, '/', groups.size);
+  if (tasks.some(row => ['route', 'projection'].includes(row.variant))) {
+    for (const [a, b] of pairs) {
+      const calls = row => row.attempts.map(t => t.route + ':' + (t.terminal ?? 'unknown')).join(',');
+      console.log(a.index, a.job, 'first/goal ms', `${a.firstMs}/${a.goalMs}`, '→', `${b.firstMs}/${b.goalMs}`, calls(a), '→', calls(b));
+    }
+    if (pairs.length !== groups.size) console.log('Unpaired or unsuccessful tasks count toward usage, not timing.');
+  }
   for (const field of ['firstMs', 'goalMs']) {
     const changes = pairs.map(([a, b]) => b[field] - a[field]);
     if (!changes.every(Number.isFinite)) throw Error('Missing time on correct response');
-    const blocks = [1, 2].map(block => rank(changes.filter((_, i) => pairs[i][0].block === block)));
+    const blocks = [...new Set(tasks.map(row => row.block))].sort().map(block => rank(changes.filter((_, i) => pairs[i][0].block === block)));
     console.log(field, ...[0, 1].map(side => times(pairs.map(pair => pair[side][field]))), 'paired', rank(changes), 'blocks', blocks,
       'faster', changes.filter(x => x < 0).length);
   }

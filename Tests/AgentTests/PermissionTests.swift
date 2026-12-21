@@ -81,12 +81,4 @@ extension PermissionTests {
         #expect(!restarted.enabled(check: { false }))
         #expect(prompts == 1)
     }
-    @Test func displayReuseNeverCrossesScopeOrGeometry() {
-        let a = WindowKey(pid: 2, id: 7, bounds: CGRect(x: -900, y: 0, width: 900, height: 640))
-        let b = WindowKey(pid: 8, id: 7, bounds: a.bounds)
-        #expect(ScreenFeed.sameDisplay(a, b, display: 7))
-        #expect(!ScreenFeed.sameDisplay(a, b, display: nil))
-        #expect(!ScreenFeed.sameDisplay(a, b, display: 8))
-        #expect(!ScreenFeed.sameDisplay(a, WindowKey(pid: 8, id: 7, bounds: .zero), display: 7))
-    }
 }

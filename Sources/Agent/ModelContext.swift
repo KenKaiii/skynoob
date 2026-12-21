@@ -3,6 +3,7 @@ import Synchronization
 
 // Keep capability and token estimates per endpoint and model, never conversation data or credentials.
 package final class ModelContext: Sendable {
+    let decisions = ModelPace(), writing = ModelPace()
     struct Limits: Equatable, Sendable {
         let window: Int
         var input: Int?

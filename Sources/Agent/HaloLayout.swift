@@ -68,6 +68,15 @@ package enum HaloLayout {
         return Control(frame: frame, orb: mode.composer ? .zero : top, field: mode.composer ? top : .zero, pill: pill.width == 0 ? .null : centered(pill, y: 0))
     }
 
+    /// A dropdown page of rows stops growing at one height and scrolls inside it, however long its lists get. A form keeps its own size.
+    package static func pageHeight(_ rows: CGFloat, form: Bool = false) -> CGFloat { form ? rows : min(rows, 600) }
+
+    /// A list that grows by use shows its first few on a page it shares with other things, and the whole of it one row away.
+    /// One over the limit is shown rather than hidden behind a row of its own.
+    package static func first<T>(_ all: [T], _ limit: Int = 3) -> (shown: [T], more: Bool) {
+        all.count <= limit + 1 ? (all, false) : (Array(all.prefix(limit)), true)
+    }
+
     // AppKit coordinates, not capture pixels: a second screen can be left of or below zero.
     package static func place(_ size: CGSize, near mic: CGRect, in visible: CGRect, prefer: Side? = nil,
                               avoiding obstacles: [CGRect] = []) -> (frame: CGRect, side: Side) {

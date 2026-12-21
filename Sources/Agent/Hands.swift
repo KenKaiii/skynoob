@@ -29,10 +29,14 @@ struct KeyCombo: Equatable {
         return map
     }()
 
+    static let keyNames = keys.keys.sorted()
     private static let common = [
         "select_all": "cmd+a", "cut": "cmd+x", "copy": "cmd+c", "paste": "cmd+v", "paste_and_match_style": "cmd+shift+alt+v",
         "undo": "cmd+z", "redo": "cmd+shift+z", "find": "cmd+f", "find_next": "cmd+g", "find_previous": "cmd+shift+g",
-        "back": "cmd+[", "forward": "cmd+]",
+        "back": "cmd+[", "forward": "cmd+]", "refresh": "cmd+r", "homepage": "cmd+shift+h",
+        "close_tab": "cmd+w", "reopen_tab": "cmd+shift+t", "minimize": "cmd+m", "fullscreen": "ctrl+cmd+f",
+        "zoom_in": "cmd+=", "zoom_out": "cmd+-", "zoom_reset": "cmd+0", "shift_tab": "shift+tab", "top": "cmd+up", "bottom": "cmd+down",
+        "play_pause": "space", "seek_back": "left", "seek_forward": "right",
         "save": "cmd+s", "close_window": "cmd+w", "new_window": "cmd+n", "new_tab": "cmd+t", "next_tab": "ctrl+tab", "previous_tab": "ctrl+shift+tab"
     ]
     // Only app-directed bindings: never send a system-wide keyboard event to the active session.
@@ -112,6 +116,8 @@ struct Aim: Equatable {
 
 /// Delivers input straight to an app, so the hardware cursor is never moved and focus is never taken.
 @MainActor package enum Reach {
+    /// Marks an event as the agent's own, so it is never taken for the owner's.
+    package nonisolated static let eventTag: Int64 = 0x534B59
     // Not in the public headers. Without the window-local position another app's controls ignore a posted click.
     @TaskLocal static var deliver: @MainActor @Sendable (CGEvent, pid_t) -> Bool = { event, pid in
         guard pid > 0, pid != getpid() else { return false }
@@ -168,12 +174,13 @@ struct Aim: Equatable {
     }
 
     static func mouse(_ type: CGEventType, _ point: CGPoint, to aim: Aim, right: Bool = false, clicks: Int = 1, flags: CGEventFlags = []) -> Bool {
+        let middle = type == .otherMouseDown || type == .otherMouseUp
         guard let setWindowLocation, let event = CGEvent(mouseEventSource: nil, mouseType: type,
-                                                        mouseCursorPosition: point, mouseButton: right ? .right : .left) else { return false }
+                                                        mouseCursorPosition: point, mouseButton: middle ? .center : right ? .right : .left) else { return false }
         event.flags = flags
         if type != .mouseMoved {
             event.setIntegerValueField(.mouseEventClickState, value: Int64(clicks))
-            event.setDoubleValueField(.mouseEventPressure, value: type == .leftMouseUp || type == .rightMouseUp ? 0 : 1)
+            event.setDoubleValueField(.mouseEventPressure, value: type == .leftMouseUp || type == .rightMouseUp || type == .otherMouseUp ? 0 : 1)
         }
         return address(event, aim, point, setWindowLocation)
     }
@@ -190,7 +197,7 @@ struct Aim: Equatable {
             if let window, let field = CGEventField(rawValue: 51) { event.setIntegerValueField(field, value: window) }
             event.flags = flags
             if let text { event.keyboardSetUnicodeString(stringLength: text.utf16.count, unicodeString: Array(text.utf16)) }
-            event.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
+            event.setIntegerValueField(.eventSourceUserData, value: Reach.eventTag)
             guard deliver(event, pid) else { throw Issue("Key delivery failed") }
         }
     }
@@ -202,7 +209,7 @@ struct Aim: Equatable {
         if let field = CGEventField(rawValue: 51) { event.setIntegerValueField(field, value: aim.window) }
         if let field = CGEventField(rawValue: 58) { event.setIntegerValueField(field, value: 1) }
         setWindowLocation(event, CGPoint(x: point.x - aim.bounds.minX, y: point.y - aim.bounds.minY))
-        event.setIntegerValueField(.eventSourceUserData, value: VisualDesktop.eventTag)
+        event.setIntegerValueField(.eventSourceUserData, value: Reach.eventTag)
         return deliver(event, aim.pid)
     }
 
@@ -223,7 +230,7 @@ package enum OwnerInput: Equatable {
 
     @MainActor package static func read(_ event: NSEvent, local: Bool = false, owner: @MainActor (CGPoint) -> pid_t? = Reach.owner(at:)) -> Self? {
         let raw = event.cgEvent
-        guard raw?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag else { return nil }
+        guard raw?.getIntegerValueField(.eventSourceUserData) != Reach.eventTag else { return nil }
         if event.type == .keyDown, event.keyCode == 53 { return .stop }
         guard !local else { return nil }
         let destination = raw.flatMap { pid_t(exactly: $0.getIntegerValueField(.eventTargetUnixProcessID)) }.flatMap { $0 > 0 ? $0 : nil }
@@ -564,9 +571,20 @@ extension Hands {
         let args = call.arguments, op = try args.string("op")
         let modifiers = try KeyCombo.flags(args["modifiers"] == nil ? "" : args.string("modifiers"))
         let button = try args["button"] == nil ? "left" : args.string("button")
+        if op == "click", button == "middle" {
+            let point = try call.point(args["at"]).whole
+            let aim = try destination(point)
+            target = aim.pid
+            let flags = input.flags.union(modifiers)
+            guard Reach.mouse(.otherMouseDown, point, to: aim, flags: flags) else { throw Issue("Middle button down failed") }
+            pointer.press(); pointer.release()
+            guard Reach.mouse(.otherMouseUp, point, to: aim, flags: flags) else { throw Issue("Middle button up failed") }
+            return "middle-clicked in " + name(aim.pid)
+        }
         guard button == "left" || button == "right" else { throw Issue("Unknown button") }
         let right = button == "right"
         switch op {
+        case "volume": return try OutputVolume.apply(args.string("change"))
         case "release": releaseInputs(); guard input.reason.isEmpty else { throw Issue(input.reason) }
         case "keydown", "keyup":
             guard let pid = keyboard, let aim = input.aim ?? (lastAim?.pid == pid ? lastAim : nil) ?? Aim.window(pid) else { throw Issue("No keyboard target window") }

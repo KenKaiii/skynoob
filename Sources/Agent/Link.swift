@@ -82,6 +82,7 @@ package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
             try Task.checkCancellation()
             try beforeSend()
             let attempt = start.flatMap { Marks.current?.begin(.gpt, at: $0) }
+            attempt?.update { $0.bytes = request.httpBody?.count }
             attempt?.sent()
             do {
                 let (bytes, response) = try await withTaskCancellationHandler {
@@ -105,14 +106,25 @@ package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
 
 // One physical request. The delegate retains only timings and fixed categories, never request or response data.
 final class ModelAttempt: NSObject, URLSessionTaskDelegate {
-    enum Route: String, Codable, CaseIterable { case gpt, jev, clef }
+    enum Route: String, Codable, CaseIterable { case gpt, jev, clef, gemini, decision }
     enum Terminal: String, Codable { case completed, deferred, failed, incomplete, canceled, rejected }
+    /// Why a picker left a look to the writer. A fixed label, never anything from the request or the screen.
+    enum Handover: String, Codable { case think, unsure, noTarget = "no target", notListed = "not listed" }
     struct Sample: Codable, Sendable {
         let route: Route
+        var handed: Handover?
         var prepareMs: Int?, connectMs: Int?, uploadMs: Int?, headersMs: Int?, textMs: Int?, stepMs: Int?, endMs: Int?, cancelMs: Int?
         var decisionMs: Int?, blockedMs: Int?, leadMs: Int?, disagreed: Bool?
         var reused: Bool?, http: Int?, won: Bool?, terminal: Terminal?
         var input: Int?, cached: Int?, written: Int?, output: Int?, cost: Double?
+        /// How many bytes the request was: a size, nothing from it.
+        var bytes: Int?
+        /// When it started, in ms after the request began, and what a decision model answered: fixed labels and scores, never words from the request or the screen.
+        var atMs: Int?, chose: String?, sure: Double?, last: Double?, next: String?, nextSure: Double?
+        /// The weakest answer a decision model's step rested on, taken or not, and whether the writer's first command was that same step.
+        var low: Double?, agreed: Bool?
+        /// On a handover, which of its answers was missing or too weak: the name of the question, never what was asked or answered.
+        var weak: String?
         static var times: [(String, KeyPath<Self, Int?>)] {
             [("prepare", \.prepareMs), ("connect", \.connectMs), ("upload", \.uploadMs), ("headers", \.headersMs), ("first text", \.textMs),
              ("first command", \.stepMs), ("decision", \.decisionMs), ("writer blocked", \.blockedMs), ("writer lead before late pick", \.leadMs),
@@ -126,6 +138,11 @@ final class ModelAttempt: NSObject, URLSessionTaskDelegate {
         state = Mutex(Sample(route: route))
     }
     var sample: Sample { state.withLock { $0 } }
+    func sample(since origin: Double) -> Sample {
+        var sample = sample
+        sample.atMs = Marks.ms(start - origin)
+        return sample
+    }
     func update(_ body: (inout Sample) -> Void) { state.withLock { body(&$0) } }
     func sent() { update { $0.prepareMs = Marks.ms(Marks.now - start) } }
     // Text, headers, first step and end are offsets from send, not additive phases.

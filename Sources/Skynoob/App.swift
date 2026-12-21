@@ -3,7 +3,6 @@ import AppKit
 import AVFoundation
 
 @main @MainActor final class App: NSObject, NSApplicationDelegate {
-    private var target: Target?
     private var practiceApp: PracticeApp?
     private var setup: Setup?
     private var mic: MicPanel?
@@ -68,11 +67,15 @@ import AVFoundation
     private lazy var updater = Updater(store: defaults, busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil },
                                        notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false) })
     private var diagnostics: Bool { CommandLine.arguments.contains("--diagnostics") }
-    // `gpt`, a Decisions picker, or `model:` and the name of a model the owner added.
+    // `gpt`, or `model:` and the name of a model the owner added. Older: a Decisions picker's own name, meaning that picker with GPT.
     private var pick: String { CommandLine.value("--brain") ?? defaults.string(forKey: "brain") ?? "gpt" }
+    /// The decision model beside the writer: a preset or an OpenRouter model ID.
+    private var picker: String? { CommandLine.value("--picker") ?? defaults.string(forKey: "picker") }
     private var chosen: ModelChoice? { pick.hasPrefix("model:") ? ModelStore.load().first { $0.name == pick.dropFirst(6) } : nil }
-    private func decisionModel(signedIn: Bool) -> DecisionModel? {
-        DecisionModel.selected(pick, hasKey: openRouterKey != nil, signedIn: signedIn)
+    private func decisionModel(signedIn: Bool, added: Bool? = nil) -> DecisionModel? {
+        // A named model that is no longer in the list, or cannot be reached, counts as no model, as it did before.
+        let none = !(added ?? (chosen != nil)) && pick.hasPrefix("model:")
+        return DecisionModel.selected(none ? "gpt" : pick, picker: picker, hasKey: openRouterKey != nil, signedIn: signedIn)
     }
 
     static func main() {
@@ -94,22 +97,6 @@ import AVFoundation
             // The setup's practice calendar, opened by the setup as a separate process.
             practiceApp = PracticeApp()
             practiceApp?.show()
-        } else if CommandLine.arguments.contains("--target") {
-            target = Target()
-            target?.show()
-        } else if CommandLine.arguments.contains("--benchmark") {
-            Task {
-                let alert = NSAlert()
-                alert.messageText = "Skynoob benchmark"
-                do { alert.informativeText = try await runBenchmark() }
-                catch { alert.informativeText = error.localizedDescription }
-                print(alert.informativeText)
-                fflush(stdout)
-                if CommandLine.arguments.contains("--console") { NSApp.terminate(nil); return }
-                NSApp.activate(ignoringOtherApps: true)
-                alert.runModal()
-                NSApp.terminate(nil)
-            }
         } else {
             mic = MicPanel(owner: self)
             mic?.orderFrontRegardless()
@@ -136,6 +123,8 @@ import AVFoundation
                     }
                 } else if CommandLine.arguments.contains("--sessions-menu") {
                     Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.sessions) }
+                } else if CommandLine.arguments.contains("--models-menu") {
+                    Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.models) }
                 } else if CommandLine.arguments.contains("--tools-menu") {
                     Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.tools) }
                 }
@@ -170,7 +159,6 @@ import AVFoundation
                                             pause: tuning.endpoint > 0 ? .milliseconds(tuning.endpoint) : nil, steady: .milliseconds(tuning.steady),
                                             status: { _ in })
                     agent.hearing = hearing
-                    agent.overlap = tuning.overlap
                     agent.record = { run in
                         print("request [\(stamp())]: \(run.outcome) · taken as finished \(run.endpointMs.map(String.init) ?? "?") ms after the last word (\(run.endedBy ?? "?")) · carried on after a silence \(run.withdrawn ?? 0) time(s) · \(run.looks) questions, \(run.dropped) dropped")
                         fflush(stdout)
@@ -195,7 +183,7 @@ import AVFoundation
             }
             if CommandLine.arguments.contains("--stats") {
                 // Median and tail speed of recorded runs; live speech is listed apart from typed and simulated.
-                print(RunLog.summary()); fflush(stdout)
+                print("This build: \(BuildID.text)\n" + RunLog.summary() + "\n" + Trust.shared.summary()); fflush(stdout)
                 NSApp.terminate(nil); return
             }
             // Measuring modes: they look and ask, and never click or type.
@@ -207,13 +195,26 @@ import AVFoundation
                     case "stopping": print(await Probe.stopping())
                     case "cache": print(await Probe.cache())
                     case "context":
-                        if DecisionModel(rawValue: pick) != nil || !GGLogin.signedIn { openRouterKey = OpenRouterKey.load() }
+                        if DecisionModel(rawValue: picker ?? pick) != nil || !GGLogin.signedIn { openRouterKey = OpenRouterKey.load() }
                         if let (brain, _, _) = makeBrain(), let profile = brain.contextPlan?.profile {
                             await brain.warm()
                             func describe(_ profile: ModelContext) -> String { "\(profile.window) tokens · \(profile.advertised ? "advertised" : "estimate")" }
                             if let decision = brain as? DecisionBrain, decision.picker.profile !== profile { print("Picker: " + describe(decision.picker.profile)) }
                             print("Context: " + describe(profile))
                         } else { print("No model available") }
+                    case "race":
+                        // Real models and the real loop on screens drawn for the purpose: nothing is captured, clicked or typed.
+                        openRouterKey = OpenRouterKey.load()
+                        if let key = openRouterKey, let model = decisionModel(signedIn: true), let ledger = CommandLine.value("--ledger") {
+                            await Race.run(model, key: key, arms: CommandLine.value("--arms") ?? Race.arms, tasks: CommandLine.value("--tasks") ?? Race.tasks,
+                                           rounds: Int(CommandLine.value("--rounds") ?? "") ?? 1, ledger: ledger)
+                        } else { print("The race needs a decision model, its key and --ledger FILE") }
+                    case "list":
+                        // Real apps, each window photographed by itself: asks the decision model and never clicks or types.
+                        openRouterKey = OpenRouterKey.load()
+                        if let key = openRouterKey, let model = decisionModel(signedIn: true), let ledger = CommandLine.value("--ledger") {
+                            print(await Probe.list(model, key: key, ledger: ledger))
+                        } else { print("The list probe needs a decision model, its key and --ledger FILE") }
                     case "panes": print(Probe.panes(pages: tuning.pages))
                     case "snap": print(Probe.snap())
                     case "words": print(await Probe.words())
@@ -369,15 +370,23 @@ import AVFoundation
         if let flag = CommandLine.arguments.firstIndex(of: "--do"), CommandLine.arguments.indices.contains(flag + 1) {
             return (ReplayBrain(CommandLine.arguments[flag + 1]), "Replay", tuning.side)
         }
-        func hedged(_ brain: any Brain) -> any Brain { tuning.hedge ? HedgedBrain(brain) : brain }
-        if let choice = chosen, let brain = ChatBrain(choice, key: ModelStore.key(for: choice), tuning: tuning) { return (hedged(brain), choice.name, choice.side ?? tuning.side) }
-        let gpt: GPTBrain? = GGLogin.signedIn ? GPTBrain(tuning) : nil
-        if let key = openRouterKey, let model = decisionModel(signedIn: gpt != nil) {
-            // With a key and no ChatGPT login the same writer is reached through OpenRouter, so a key alone can do everything.
-            let writer: (any Brain)? = gpt ?? ChatBrain(DecisionModel.writer, key: key, tuning: tuning)
-            if let brain = DecisionBrain(model, key: key, fallback: writer, tuning: tuning) { return (brain, model.label, tuning.side) }
+        func solo(_ brain: any Brain) -> any Brain {
+            if tuning.route { return SingleRoute(brain) }
+            return tuning.hedge ? HedgedBrain(brain) : brain
         }
-        return gpt.map { (hedged($0), "GPT", tuning.side) }
+        let added = chosen.flatMap { choice in ChatBrain(choice, key: ModelStore.key(for: choice), tuning: tuning).map { (choice: choice, brain: $0) } }
+        let gpt: GPTBrain? = added == nil && GGLogin.signedIn ? GPTBrain(tuning) : nil
+        if let key = openRouterKey, let model = decisionModel(signedIn: gpt != nil, added: added != nil) {
+            // A picker races whichever model is selected. With a key and no ChatGPT login the default writer is reached through OpenRouter, so a key alone can do everything.
+            let writer: (any Brain)? = added?.brain ?? gpt ?? ChatBrain(DecisionModel.writer, key: key, tuning: tuning)
+            // Beside a decision model the writer gets the same second attempt on a late reply as it does alone.
+            let backed: (any Brain)? = tuning.backup ? writer.map { HedgedBrain($0) } : writer
+            if let brain = DecisionBrain(model, key: key, fallback: backed, writerName: added?.choice.name ?? "GPT", tuning: tuning) {
+                return (brain, added.map { model.label + " + " + $0.choice.name } ?? model.label, added?.choice.side ?? tuning.side)
+            }
+        }
+        if let added { return (solo(added.brain), added.choice.name, added.choice.side ?? tuning.side) }
+        return gpt.map { (solo($0), "GPT", tuning.side) }
     }
 
     @discardableResult private func start(listening: Bool) -> Bool {
@@ -397,7 +406,7 @@ import AVFoundation
         // A run made with switches off is recorded apart from normal runs.
         let recorded = label + (CommandLine.value("--tune").map { " [\($0)]" } ?? "")
         let hands = Hands(snap: tuning.snap, cursor: tuning.cursor)
-        let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm)
+        let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality)
         let loaded = tuning.loaded
         let calm: (@Sendable (Double, Bool) async -> Void)? = tuning.settle ? { @Sendable since, slow in
             await eyes.settle(since: since, slow: slow)
@@ -414,9 +423,12 @@ import AVFoundation
         agent.memory = memory
         let hearing = Hearing()
         agent.hearing = hearing
-        agent.overlap = tuning.overlap
         self.hearing = hearing
         agent.settlesByLastStep = tuning.tail
+        agent.freshChecks = !tuning.checks
+        agent.quickRestart = tuning.restart
+        agent.asksAhead = tuning.ahead
+        agent.waitsForWords = tuning.caught; agent.countsFromVoice = tuning.silence
         agent.creditsQueuedWait = tuning.deadline
         agent.wakeOnCommand = tuning.wake
         if logging, CommandLine.arguments.contains("--steps") {
@@ -436,6 +448,7 @@ import AVFoundation
         agent.record = { run in
             var run = run
             run.brain = recorded
+            run.build = BuildID.text
             RunLog.append(run)
         }
         self.agent = agent
@@ -509,7 +522,7 @@ import AVFoundation
         // Optional talk key: hold the right Option key while speaking; letting go ends the request at once.
         if talkKey {
             let handle: (NSEvent) -> Void = { [weak self] event in
-                guard event.keyCode == 61, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != VisualDesktop.eventTag else { return }
+                guard event.keyCode == 61, event.cgEvent?.getIntegerValueField(.eventSourceUserData) != Reach.eventTag else { return }
                 let down = event.modifierFlags.contains(.option)
                 MainActor.assumeIsolated { self?.agent?.talk(down) }
             }
@@ -596,24 +609,11 @@ import AVFoundation
         start(listening: listening)
     }
     private func ask(_ title: String, detail: String, placeholder: String, secret: Bool) -> String? {
-        let previous = NSWorkspace.shared.frontmostApplication
-        let dialog = NSAlert()
-        dialog.messageText = title
-        dialog.informativeText = detail
-        let field: NSTextField = secret ? NSSecureTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 26)) : NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
-        field.placeholderString = placeholder
-        field.setAccessibilityLabel(placeholder)
-        dialog.accessoryView = field
-        dialog.addButton(withTitle: "OK")
-        dialog.addButton(withTitle: "Cancel")
-        dialog.window.initialFirstResponder = field
-        if secret { dialog.window.sharingType = .none }
-        NSApp.activate(ignoringOtherApps: true)
-        let result = dialog.runModal()
-        dialog.window.orderOut(nil)
-        previous?.activate()
+        let dialog = HaloDialog(title, detail: detail, symbol: secret ? "key" : "pencil", action: "OK")
+        let field = dialog.field(nil, placeholder: placeholder, secret: secret, label: title)
+        guard dialog.run(hidden: secret) else { return nil }
         let text = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return result == .alertFirstButtonReturn && !text.isEmpty ? text : nil
+        return text.isEmpty ? nil : text
     }
     private func chooseSession(_ id: String? = nil, temporaryMode: Bool? = nil) {
         let listening = speech != nil, running = agent != nil
@@ -663,14 +663,21 @@ import AVFoundation
         Task {
             let installed = await DictationSettings.installedAccents()
             let current = DictationSettings(defaults: defaults)
-            guard let next = DictationPanel().edit(current, installed: installed), next != current else { return }
+            let panel = DictationPanel()
+            guard let next = panel.edit(current, installed: installed), next != current else { return }
             next.save(to: defaults)
             if speech != nil, !CommandLine.arguments.contains("--hear") { restart() }
         }
     }
     // The Mac's own sound is cancelled automatically; other voices in the room need the system's Voice Isolation, which only the user can switch on.
     @objc private func micMode() { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
-    @objc private func useGPT() { defaults.set("gpt", forKey: "brain"); restart() }
+    /// An older stored choice named the picker as the model. Split it in two before either is changed, so choosing a model keeps the picker.
+    private func separate() {
+        guard let old = defaults.string(forKey: "brain"), DecisionModel(rawValue: old) != nil else { return }
+        if defaults.string(forKey: "picker") == nil { defaults.set(old, forKey: "picker") }
+        defaults.set("gpt", forKey: "brain")
+    }
+    @objc private func useGPT() { separate(); defaults.set("gpt", forKey: "brain"); restart() }
     private func logInToUse() {
         mic?.notice("Finish logging in to ChatGPT in your browser.")
         logIn { [weak self] trouble in
@@ -685,9 +692,24 @@ import AVFoundation
             self?.restart()
         }
     }
-    private func usePicker(_ model: DecisionModel) { defaults.set(model.rawValue, forKey: "brain"); restart() }
+    /// On, or off when it is the one already racing the model.
+    private func usePicker(_ model: DecisionModel) {
+        let on = decisionModel(signedIn: GGLogin.signedIn) == model
+        separate()
+        if on { defaults.removeObject(forKey: "picker") } else { defaults.set(model.rawValue, forKey: "picker") }
+        restart()
+    }
+    private func otherDecisionModel() {
+        let detail = "Enter the OpenRouter ID of a Decisions model that accepts screenshots and supports choice and noul questions. It will work alongside your writing model."
+        guard let name = ask("Decision model", detail: detail, placeholder: "provider/model", secret: false) else { return }
+        guard let model = DecisionModel(rawValue: name) else {
+            mic?.notice("Use the model ID in provider/model format", fix: .models)
+            return
+        }
+        if decisionModel(signedIn: GGLogin.signedIn) != model { usePicker(model) }
+    }
     private func useModel(_ name: String) {
-        defaults.set("model:" + name, forKey: "brain"); restart()
+        separate(); defaults.set("model:" + name, forKey: "brain"); restart()
     }
     @objc private func removeModel() {
         guard let choice = chosen else { return }
@@ -696,32 +718,13 @@ import AVFoundation
     }
     /// Any model from any service or local server that speaks the common chat format. It is tested before it is kept.
     @objc private func addModel() {
-        let previous = NSWorkspace.shared.frontmostApplication
-        let dialog = NSAlert()
-        dialog.messageText = "Add a model"
-        dialog.informativeText = "Any service or local server with a chat-completions address works: OpenRouter, Gemini, Anthropic, OpenAI, Ollama, LM Studio and others. The key is saved in your Keychain; leave it empty for a local server or a service whose key is already saved. The model is tested once before it is kept."
+        let detail = "Any service or local server with a chat-completions address works: OpenRouter, Gemini, Anthropic, OpenAI, Ollama, LM Studio and others. The key is saved in your Keychain; leave it empty for a local server or a service whose key is already saved. The model is tested once before it is kept."
+        let dialog = HaloDialog("Add a model", detail: detail, symbol: "plus", action: "Test and add", width: 400)
         let rows = [("Name", "Shown in the menu", false), ("Address", "https://openrouter.ai/api/v1 or http://localhost:11434/v1", false), ("Model", "The service's name for the model", false), ("Key", "Optional", true)]
-        let fields = rows.map { row -> NSTextField in
-            let field: NSTextField = row.2 ? NSSecureTextField() : NSTextField()
-            field.placeholderString = row.1
-            field.setAccessibilityLabel(row.0)
-            field.widthAnchor.constraint(equalToConstant: 380).isActive = true
-            return field
-        }
-        let stack = NSStackView(views: zip(rows, fields).flatMap { [NSTextField(labelWithString: $0.0.0), $0.1] as [NSView] })
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 4
-        stack.frame = NSRect(x: 0, y: 0, width: 380, height: 210)
-        dialog.accessoryView = stack
-        dialog.addButton(withTitle: "Test and add")
-        dialog.addButton(withTitle: "Cancel")
-        dialog.window.initialFirstResponder = fields[0]
-        dialog.window.sharingType = .none
-        NSApp.activate(ignoringOtherApps: true)
-        let result = dialog.runModal()
-        dialog.window.orderOut(nil)
-        previous?.activate()
+        let fields = rows.map { dialog.field($0.0, placeholder: $0.1, secret: $0.2) }
+        guard dialog.run() else { return }
         let values = fields.map { $0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard result == .alertFirstButtonReturn, !values[0].isEmpty, !values[1].isEmpty, !values[2].isEmpty else { return }
+        guard !values[0].isEmpty, !values[1].isEmpty, !values[2].isEmpty else { return }
         let choice = ModelChoice(name: values[0], address: values[1], model: values[2])
         mic?.notice("Testing \(choice.name)…", warning: false)
         let display = CGDisplayBounds(CGMainDisplayID()), scale = min(1, Double(tuning.side) / max(display.width, display.height, 1))
@@ -784,6 +787,31 @@ import AVFoundation
             } catch { if !Task.isCancelled { mic?.notice((error as? Issue)?.errorDescription ?? "Connection failed") } }
         }
     }
+    private func taskRows(_ shown: [SessionMemory.WorkItem], of tasks: [SessionMemory.WorkItem]) -> [MicItem] {
+        var items = [MicItem](), groups = Set<String>()
+        for task in shown {
+            let time = task.nextCheck.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
+            if task.state == .paused {
+                if groups.insert(task.group).inserted, tasks.count(where: { $0.group == task.group && $0.state == .paused }) > 1 {
+                    items.append(MicItem("Resume queue", .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id, group: true) })
+                }
+                items.append(MicItem("Resume task" + time, .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id) })
+            } else if task.id != agent?.currentID && task.state == .queued {
+                items.append(MicItem("Prioritize", .check(false), icon: "arrow.up", detail: task.title) { $0.agent?.prioritize(task.id) })
+            } else {
+                items.append(MicItem(task.state.rawValue.capitalized + time, .check(false), detail: task.title, enabled: false))
+            }
+        }
+        return items
+    }
+    private func sessionRows(_ entries: [SessionMemory.Entry]) -> [MicItem] {
+        let current = memory.selected
+        return entries.map { entry in
+            MicItem(entry.title, .check(entry.id == current), detail: entry.updated.formatted(date: .abbreviated, time: .shortened), stay: true) { owner in
+                if entry.id != current { owner.chooseSession(entry.id) }
+            }
+        }
+    }
     func options(_ page: MicPage) -> [MicItem] {
         var items = [MicItem]()
         switch page {
@@ -802,7 +830,9 @@ import AVFoundation
             }
             if !ink.drawings.isEmpty { items.append(MicItem("Erase drawings", .link(.drawings))) }
             let signedIn = GGLogin.signedIn
-            let model = chosen?.name ?? decisionModel(signedIn: signedIn)?.title ?? (signedIn ? "GPT-6.1 Terra" : "Choose…")
+            let racing = decisionModel(signedIn: signedIn)
+            let writer = chosen?.name ?? (signedIn || racing != nil ? "GPT-6.1 Terra" : nil)
+            let model = writer.map { name in racing.map { $0.label + " + " + name } ?? name } ?? "Choose…"
             items.append(.divider)
             items.append(MicItem("Model", .link(.models), detail: model))
             items.append(MicItem("Voice", .link(.voice), detail: talkKey ? "Hold Option" : "Hands-free"))
@@ -863,19 +893,26 @@ import AVFoundation
         case .models:
             let custom = chosen, signedIn = GGLogin.signedIn
             let picker = decisionModel(signedIn: signedIn)
-            items.append(MicItem("GPT-6.1 Terra", .check(custom == nil && picker == nil && signedIn),
-                                 detail: signedIn ? "ChatGPT login" : loggingIn ? "Finish in your browser" : "Log in with ChatGPT") { owner in
+            // The models are one choice. With a key and no login the same model is reached through OpenRouter, behind a picker.
+            items.append(MicItem("GPT-6.1 Terra", .check(custom == nil && (signedIn || picker != nil)),
+                                 detail: signedIn ? "ChatGPT login" : loggingIn ? "Finish in your browser" : "Log in with ChatGPT", stay: signedIn) { owner in
                 if signedIn { owner.useGPT() } else { owner.logInToUse() }
             })
-            for model in DecisionModel.allCases {
-                let detail = model == .jev ? "Races GPT · faster, less exact" : "Races GPT · Mac controls"
-                items.append(MicItem(model.title, .check(custom == nil && model == picker),
-                                     detail: openRouterKey == nil ? "Requires an OpenRouter key" : detail,
-                                     enabled: openRouterKey != nil) { $0.usePicker(model) })
-            }
             for choice in ModelStore.load() {
-                items.append(MicItem(choice.name, .check(choice == custom), detail: choice.local ? "On this Mac" : choice.host) { $0.useModel(choice.name) })
+                items.append(MicItem(choice.name, .check(choice == custom), detail: choice.local ? "On this Mac" : choice.host, stay: true) { $0.useModel(choice.name) })
             }
+            items.append(.divider)
+            // A picker is on or off beside whichever model is chosen. The one that stays on with nothing chosen cannot be switched off.
+            let kept = custom == nil ? DecisionModel.selected("gpt", hasKey: openRouterKey != nil, signedIn: signedIn) : nil
+            var options = DecisionModel.allCases
+            if let picker, !options.contains(picker) { options.append(picker) }
+            for model in options {
+                let detail = "Decision model · Mac controls"
+                items.append(MicItem(model.title, .check(model == picker),
+                                     detail: openRouterKey == nil ? "Requires an OpenRouter key" : detail,
+                                     enabled: openRouterKey != nil && !(model == picker && model == kept), stay: true) { $0.usePicker(model) })
+            }
+            items.append(MicItem("Other decision model…", icon: "plus", enabled: openRouterKey != nil) { $0.otherDecisionModel() })
             items.append(.divider)
             items.append(MicItem("Add a model…", icon: "plus") { $0.addModel() })
             if let custom { items.append(MicItem("Remove " + custom.name) { $0.removeModel() }) }
@@ -885,41 +922,32 @@ import AVFoundation
             let session = memory
             items.append(MicItem("New session", icon: "plus") { $0.chooseSession() })
             items.append(MicItem("Queue a request", icon: "text.badge.plus") { $0.typeRequest(.queue) })
-            let tasks = session.workItems
+            // Unfinished tasks and saved sessions both grow with use: the first few here, all of them on a page of their own.
+            let tasks = session.workItems, work = HaloLayout.first(tasks)
             if agent?.busy == true { items.append(MicItem("Pause queue", icon: "pause") { $0.agent?.pauseQueue() }) }
-            var groups = Set<String>()
-            for task in tasks {
-                let time = task.nextCheck.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
-                if task.state == .paused {
-                    if groups.insert(task.group).inserted, tasks.count(where: { $0.group == task.group && $0.state == .paused }) > 1 {
-                        items.append(MicItem("Resume queue", .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id, group: true) })
-                    }
-                    items.append(MicItem("Resume task" + time, .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id) })
-                } else if task.id != agent?.currentID && task.state == .queued {
-                    items.append(MicItem("Prioritize", .check(false), icon: "arrow.up", detail: task.title) { $0.agent?.prioritize(task.id) })
-                } else {
-                    items.append(MicItem(task.state.rawValue.capitalized + time, .check(false), detail: task.title, enabled: false))
-                }
-            }
+            items += taskRows(work.shown, of: tasks)
+            if work.more { items.append(MicItem("Unfinished tasks", .link(.tasks), detail: "\(tasks.count)")) }
             items.append(MicItem("Temporary session", .toggle(session.temporary), enabled: !isolated) { $0.chooseSession(temporaryMode: !session.temporary) })
             let detail = session.temporary ? "Not saved on this Mac" : "Shared with your selected model"
             items.append(MicItem(detail, .text))
             do {
-                for entry in try session.sessions() {
-                    let date = entry.updated.formatted(date: .abbreviated, time: .shortened)
-                    items.append(MicItem(entry.title, .check(entry.id == session.selected), detail: date) { owner in
-                        if entry.id != session.selected { owner.chooseSession(entry.id) }
-                    })
-                }
+                let saved = try session.sessions(), recent = HaloLayout.first(saved)
+                items += sessionRows(recent.shown)
+                if recent.more { items.append(MicItem("All sessions", .link(.allSessions), detail: "\(saved.count)")) }
             } catch { items.append(MicItem("Couldn’t read saved sessions.", .text)) }
             if !session.shared.isEmpty {
                 items.append(.divider)
                 items.append(MicItem(session.temporary ? "Temporary preferences" : "Shared preferences", .text))
                 for fact in session.shared { items.append(MicItem(fact, .text)) }
             }
+        case .tasks:
+            let tasks = memory.workItems
+            items += taskRows(tasks, of: tasks)
+        case .allSessions:
+            do { items += sessionRows(try memory.sessions()) } catch { items.append(MicItem("Couldn’t read saved sessions.", .text)) }
         case .voice:
-            items.append(MicItem("Hands-free", .check(!talkKey), enabled: !tuning.talk) { if $0.talkKey { $0.toggleTalkKey() } })
-            items.append(MicItem("Hold right Option", .check(talkKey)) { if !$0.talkKey { $0.toggleTalkKey() } })
+            items.append(MicItem("Hands-free", .check(!talkKey), enabled: !tuning.talk, stay: true) { if $0.talkKey { $0.toggleTalkKey() } })
+            items.append(MicItem("Hold right Option", .check(talkKey), stay: true) { if !$0.talkKey { $0.toggleTalkKey() } })
         case .settings:
             items.append(MicItem("Sound effects", .toggle(HaloSound.enabled)) { _ in HaloSound.enabled.toggle() })
             items.append(MicItem("Hold right Option to talk", .toggle(talkKey)) { $0.toggleTalkKey() })

@@ -33,14 +33,19 @@ private func ceiling(_ endpoints: [JSON]) throws -> Int {
 }
 
 private struct Allowance {
-    var gpt = 0, decisions = 0, reserved = 0, pending = 0, charged = 0.0
+    let spot: Bool
+    init(spot: Bool = false) { self.spot = spot }
+    var gpt = 0, decisions = 0, writers = 0, reserved = 0, pending = 0, charged = 0.0
     mutating func apply(_ event: String) throws {
         switch event {
         case "plan":
-            guard gpt < 180 else { throw Stop.budget }
+            guard gpt < (spot ? 14 : 180) else { throw Stop.budget }
             gpt += 1
+        case "writer":
+            guard spot, writers < 12, reserved <= 940_000 else { throw Stop.budget }
+            writers += 1; reserved += 60_000
         case let text where text.hasPrefix("hold "):
-            guard pending == 0, decisions < 120, let amount = Int(text.dropFirst(5)), amount > 0,
+            guard pending == 0, decisions < (spot ? 24 : 120), let amount = Int(text.dropFirst(5)), amount > 0,
                   amount <= 1_000_000 - reserved else { throw Stop.budget }
             decisions += 1; pending = amount; reserved += amount
         case let text where text.hasPrefix("paid "):
@@ -56,12 +61,16 @@ private final class Ledger: Sendable {
     private let state: Mutex<Allowance>
     private let failure = Mutex<Stop?>(nil)
     var counts: Allowance { state.withLock { $0 } }
-    init() throws {
-        let fd = open(".build/model-latency.calls", O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+    let mixed: Bool
+    init(spot: Bool = false, mixed: Bool = false) throws {
+        self.mixed = mixed
+        guard !mixed || spot else { throw Stop.budget }
+        let path = mixed ? ".build/mixed-spot.calls" : spot ? ".build/adaptive-spot.calls" : ".build/model-latency.calls"
+        let fd = open(path, O_RDWR | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw Stop.ledger }
         file = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw Stop.ledger }
-        var total = Allowance()
+        var total = Allowance(spot: spot)
         let data = try file.readToEnd() ?? Data()
         guard data.isEmpty || data.last == 10, let history = String(data: data, encoding: .utf8) else { throw Stop.ledger }
         for event in history.split(separator: "\n") { try total.apply(String(event)) }
@@ -202,7 +211,7 @@ private struct Result: Codable {
 }
 
 private struct Live {
-    let ledger: Ledger, plan: Data, catalog: Data?, transport: JevTransport?
+    let ledger: Ledger, plan: Data, catalog: Data?, transport: DecisionTransport?
     var bounds = [DecisionModel: Int]()
     static func verify(_ token: GGLogin.Token) throws {
         guard token.planScope, !token.access.hasPrefix("sk-"), token.base.absoluteString == "https://api.openai.com/v1" else { throw Stop.route }
@@ -233,14 +242,14 @@ private struct Live {
             let metadata = try await Self.get(token.base.appendingPathComponent("models/" + GPTBrain.model), token: token.access)
             guard try object(metadata)["id"] as? String == GPTBrain.model else { throw Stop.route }
         }
-        guard let key = Keychain.read("openrouter", interactive: false), let client = try? JevTransport(key), let data = await client.catalog() else {
+        guard let key = Keychain.read("openrouter", interactive: false), let client = try? DecisionTransport(key), let data = await client.catalog() else {
             transport = nil; catalog = nil; print("Decisions unavailable"); return
         }
         transport = client; catalog = data
         guard let list = try object(data)["data"] as? [JSON] else { throw Stop.price }
-        for model in DecisionModel.allCases {
+        for model in [DecisionModel.jev, .clefFlash] {
             guard let item = list.first(where: { $0["id"] as? String == model.id }) else { continue }
-            let url = JevTransport.base.appendingPathComponent("models/\(model.id)/endpoints")
+            let url = DecisionTransport.base.appendingPathComponent("models/\(model.id)/endpoints")
             let routes = try object(try await Self.get(url))["data"] as? JSON
             guard let endpoints = routes?["endpoints"] as? [JSON], !endpoints.isEmpty else { throw Stop.price }
             bounds[model] = try ceiling(endpoints + [item])
@@ -255,6 +264,10 @@ private struct Live {
         }
         guard let model else { return HedgedBrain(writer) }
         guard let transport, let price = bounds[model] else { throw Stop.unavailable }
+        return paired(model, writer, transport, price, tuning)
+    }
+    private func paired(_ model: DecisionModel, _ writer: any Brain, _ transport: DecisionTransport, _ price: Int, _ tuning: Tuning) -> DecisionBrain {
+        let ledger = ledger
         let pair = DecisionBrain(model, send: { body in
             do {
                 try Task.checkCancellation()
@@ -263,12 +276,38 @@ private struct Live {
                 guard let usage = try object(response)["usage"] as? JSON, let charge = usage["cost"] as? NSNumber,
                       CFGetTypeID(charge) != CFBooleanGetTypeID() else { throw Stop.charge }
                 try ledger.add("paid \(charge.doubleValue)")
+                if ledger.mixed, let answers = try object(response)["answers"] as? [String: JSON] {
+                    let action = answers["action"]?["choice"] as? String ?? ""
+                    let name = ["click", "think", "done", "return"].contains(action) ? action : "other"
+                    let scores = ["action", "source", "control"].map { answers[$0]?["confidence"] as? Double ?? -1 }
+                    print("Jev \(name) confidence action/box/control \(scores) last \(answers["last"]?["noul"] as? Double ?? -1)")
+                }
                 return response
             } catch { ledger.stop(.charge); throw error }
         }, fallback: writer, appNames: apps, tuning: tuning)
         pair.picker.profile.load(catalog, model: model.id)
         return pair
     }
+    func compareRoutes() async throws {
+        guard let price = bounds[.clefFlash] else { throw Stop.unavailable }
+        let variants = try ["base", "route"].map { ($0, try brain(.clefFlash, tuning: Tuning($0 + "=1"))) }
+        let jobs: [Job] = [.click, .write, .click, .history]
+        let first = Bool.random() ? 0 : 1
+        for (index, job) in jobs.enumerated() {
+            let counts = ledger.counts
+            // Allow both sides a handoff. Every subsequent send still has to reserve its own allowance.
+            guard counts.gpt + 2 <= 180, counts.decisions + 2 <= 120, counts.reserved + 2 * price <= 1_000_000 else {
+                print("Route pair limit"); return
+            }
+            let fixture = try Fixture(job, 40 + index)
+            let side = index == 0 || index == 3 ? first : 1 - first
+            for which in [side, 1 - side] {
+                let (name, brain) = variants[which]
+                try await run(fixture, brain: brain, model: .clefFlash, variant: name, block: 1)
+            }
+        }
+    }
+
     func compare() async throws {
         let schedule: [(DecisionModel?, String)] = [(.jev, "requestfirst"), (.clefFlash, "latency"), (nil, "developer")]
         let tasks: [Job] = [.click, .history, .write, .history, .click, .write, .reveal, .write, .history, .click]
@@ -345,12 +384,228 @@ private struct Live {
     }
 }
 
+// Score only the first look; generated fixtures never dispatch input, save memories or install skills.
+private enum Spot: String, CaseIterable {
+    case click, write, remember, skill
+    func turn(_ fixture: Fixture) -> Turn {
+        var turn = fixture.turn(0)
+        switch self {
+        case .click, .write: break
+        case .remember: turn.request = "Remember my preference across sessions: save key accent with the value cobalt. Do nothing else."
+        case .skill: turn.request = "Create a reusable skill named draft-summary with description Summarize a draft and instructions Summarize the draft in three bullets. Do not run it."
+        }
+        turn.tools = "Enabled skills: none. Connected servers: none."
+        turn.source = MemorySource(task: MemoryTask(turn.request, source: "typed"), recent: [], shared: ["units: metric"], temporary: false, steps: [])
+        return turn
+    }
+    func correct(_ steps: [Step], _ fixture: Fixture) -> Bool {
+        var actions = steps
+        if case .done = actions.last?.move { actions.removeLast() }
+        switch self {
+        case .click, .write:
+            var board = Board(fixture: fixture)
+            for (i, step) in actions.enumerated() where board.accept(step, on: fixture.frames[0], changed: i > 0) != nil { return false }
+            return board.goal
+        case .remember:
+            return actions.map(\.move) == [.remember("accent cobalt")]
+        case .skill:
+            guard actions.count == 1, case .tool(let call) = actions.first?.move, call.name == .skills else { return false }
+            let args = call.arguments
+            return args["op"] as? String == "create" && args["name"] as? String == "draft-summary" &&
+                args["description"] as? String == "Summarize a draft" && args["instructions"] as? String == "Summarize the draft in three bullets."
+        }
+    }
+}
+
+private extension Live {
+    // Cap both variants identically. Reserve the full 60,000 microdollars even for a canceled stream.
+    static func spotBody(_ data: Data) throws {
+        let body = try object(data)
+        guard body["model"] as? String == DecisionModel.writer.model, body["max_tokens"] as? Int == 512,
+              let provider = body["provider"] as? JSON, provider["require_parameters"] as? Bool == true,
+              let rates = provider["max_price"] as? [String: Int], rates == ["prompt": 1, "completion": 5],
+              let messages = body["messages"] as? [JSON], messages.count == 2,
+              let instructions = messages.first?["content"] as? String, let parts = messages.last?["content"] as? [JSON], parts.count == 2,
+              let text = parts.last?["text"] as? String, instructions.utf8.count + text.utf8.count <= 32_000,
+              let picture = parts.first?["image_url"] as? JSON, let image = picture["url"] as? String,
+              image.hasPrefix("data:image/jpeg;base64,"), body["tools"] == nil, body["plugins"] == nil else { throw Stop.payload }
+    }
+    static var cappedWriter: ModelChoice {
+        var writer = DecisionModel.writer
+        writer.extra = #"{"max_tokens":512,"provider":{"require_parameters":true,"max_price":{"prompt":1,"completion":5}}}"#
+        return writer
+    }
+    func spotBrain(router: Bool, tuning: Tuning) throws -> any Brain {
+        if !router { return try brain(.jev, tuning: tuning) }
+        let ledger = ledger
+        guard let transport, let price = bounds[.jev], let key = Keychain.read("openrouter", interactive: false),
+              let writer = ChatBrain(Self.cappedWriter, key: key, tuning: tuning, open: { request in
+            try Task.checkCancellation()
+            guard request.url == DecisionTransport.base.appendingPathComponent("chat/completions"), let body = request.httpBody else { throw Stop.route }
+            try Self.spotBody(body)
+            try ledger.add("writer")
+            let result = try await ChatBrain.network(redial: false)(request)
+            if result.status != 200 { ledger.stop(.unavailable) }
+            return result
+        }) else { throw Stop.unavailable }
+        return paired(.jev, writer, transport, price, tuning)
+    }
+    func spotCheck(recheck: Bool) async throws {
+        guard let price = bounds[.jev], price <= 11_666, ledger.counts.spot else { throw Stop.price }
+        let first = Bool.random()
+        for (index, job) in Spot.allCases.enumerated() {
+            let fixture = try Fixture(job == .write ? .write : .click, 64 + index), shot = fixture.frames[0]
+            for router in index.isMultiple(of: 2) ? [false, true] : [true, false] {
+                let order = (index == 0 || index == 3) == first
+                let variants = router == order ? [true, false] : [false, true]
+                for adaptive in recheck ? [true] : variants {
+                    try ledger.check()
+                    let tuning = adaptive ? Tuning() : Tuning("adaptive=0")
+                    let brain = try spotBrain(router: router, tuning: tuning)
+                    guard let plan = brain.contextPlan else { throw Stop.fixture }
+                    let turn = plan.fit(job.turn(fixture), shot: shot), marks = Marks(), before = ledger.counts
+                    let steps = Mutex<[(Step, Int)]>([]), start = Marks.now
+                    try await Marks.$current.withValue(marks) {
+                        try await brain.stream(turn, shot: shot) { step in
+                            if !step.isDraft { steps.withLock { $0.append((step, Marks.ms(Marks.now - start))) } }
+                        }
+                    }
+                    let result = steps.withLock { $0 }, end = Marks.ms(Marks.now - start)
+                    let success = job.correct(result.map(\.0), fixture)
+                    let used = ledger.counts, sends = router ? used.writers - before.writers : used.gpt - before.gpt
+                    let pick = marks.attempts.first { $0.route == .jev }
+                    let row: JSON = ["writer": router ? "router" : "login", "variant": recheck ? "recheck" : adaptive ? "after" : "before", "case": job.rawValue,
+                                     "correct": success, "firstMs": result.first?.1 ?? -1, "endMs": end, "sends": sends, "input": marks.use.input,
+                                     "output": marks.use.output, "usd": marks.use.cost, "picker": pick?.terminal?.rawValue ?? "unknown",
+                                     "handed": pick?.handed?.rawValue ?? "none", "pickerMs": pick?.decisionMs ?? -1,
+                                     "pickerInput": pick?.input ?? -1, "blockedMs": pick?.blockedMs ?? 0]
+                    print(String(decoding: try JSONSerialization.data(withJSONObject: row, options: .sortedKeys), as: UTF8.self)); fflush(stdout)
+                    try ledger.check()
+                    guard used.decisions == before.decisions + 1, used.pending == 0, sends <= 1,
+                          pick?.terminal == .completed || pick?.terminal == .deferred else { throw Stop.unavailable }
+                }
+            }
+        }
+    }
+}
+
+// A single unchanged request, three different screens. Only a verified result advances the board.
+private struct Mixed {
+    let name: String, request: String, pages: [Fixture]
+    init(writeFirst: Bool) throws {
+        name = writeFirst ? "write-click-write" : "click-write-click"
+        pages = try (writeFirst ? [Fixture(.write, 71), Fixture(.click, 72), Fixture(.write, 73)] :
+                                   [Fixture(.click, 66), Fixture(.write, 67), Fixture(.click, 69)])
+        if writeFirst {
+            request = "Type \(pages[0].word) in the focused field. When the buttons appear, click \(pages[1].target). Then type \(pages[2].word) in the new focused field. The screen changes automatically after each step. Do not submit."
+        } else {
+            request = "Click \(pages[0].target), then type \(pages[1].word) in the new focused field. When the next set of buttons appears, click \(pages[2].target). The screen changes automatically after each step. Do not submit."
+        }
+    }
+    func check(_ steps: [Step], page: Int) -> Outcome {
+        var board = Board(fixture: pages[page])
+        for (i, step) in steps.enumerated() {
+            if let bad = board.accept(step, on: pages[page].frames[0], changed: i != 0) { return bad }
+        }
+        if !board.goal || (board.finished && page != pages.count - 1) { return .incomplete }
+        return .correct
+    }
+    func turn(_ task: MemoryTask) -> Turn {
+        let page = pages[task.steps.count]
+        var turn = Turn(request: request, earlier: [], done: task.steps, app: page.job == .write ? apps[1] : apps[0])
+        turn.liveTyping = true
+        turn.source = MemorySource(task: task, recent: [], shared: [], temporary: true, steps: task.steps)
+        return turn
+    }
+    func receipt(_ index: Int) -> String {
+        let step = pages[index]
+        let effect = step.job == .write ? "typed \(step.word)" : "clicked \(step.target)"
+        return "\(index + 1). CONFIRMED: \(effect); the screen changed."
+    }
+}
+
+private extension Live {
+    func mixed(after: Bool) async throws {
+        guard ledger.mixed, let price = bounds[.jev], price <= 11_666 else { throw Stop.price }
+        for router in after ? [true, false] : [false, true] {
+            let brain = try spotBrain(router: router, tuning: after ? Tuning() : Tuning("forecast=0"))
+            guard let plan = brain.contextPlan else { throw Stop.fixture }
+            for writeFirst in [router, !router] {
+                let flow = try Mixed(writeFirst: writeFirst)
+                var task = MemoryTask(flow.request, source: "typed"), predicted: Step.NextLook?
+                for (index, page) in flow.pages.enumerated() {
+                    try ledger.check()
+                    let before = ledger.counts, marks = Marks(), shot = page.frames[0]
+                    var turn = plan.fit(flow.turn(task), shot: shot)
+                    turn.pickerFirstLook = predicted == .screen
+                    turn.writerContinuation = predicted == .writer
+                    let steps = Mutex<[(Step, Int)]>([]), start = Marks.now
+                    try await Marks.$current.withValue(marks) {
+                        try await brain.stream(turn, shot: shot) { step in
+                            if !step.isDraft { steps.withLock { $0.append((step, Marks.ms(Marks.now - start))) } }
+                        }
+                    }
+                    let result = steps.withLock { $0 }, end = Marks.ms(Marks.now - start)
+                    let outcome = flow.check(result.map(\.0), page: index)
+                    let used = ledger.counts, sends = router ? used.writers - before.writers : used.gpt - before.gpt
+                    let picker = marks.attempts.first { $0.route == .jev }
+                    let row: JSON = ["connection": router ? "router" : "login", "variant": after ? "after" : "before", "flow": flow.name,
+                                     "predicted": predicted == .screen, "writerCheck": predicted == .writer, "step": index + 1,
+                                     "winner": picker?.won == true ? "Jev" : "GPT", "handoff": picker?.handed?.rawValue ?? "-",
+                                     "firstMs": result.first?.1 ?? -1, "endMs": end, "outcome": outcome.rawValue, "writerStarts": sends,
+                                     "pickerMs": picker?.decisionMs ?? -1, "usdReported": marks.use.cost, "inputReported": marks.use.input,
+                                     "done": result.last.map { if case .done = $0.0.move { true } else { false } } ?? false]
+                    print(String(decoding: try JSONSerialization.data(withJSONObject: row, options: .sortedKeys), as: UTF8.self)); fflush(stdout)
+                    try ledger.check()
+                    guard used.pending == 0, sends <= 1 else { throw Stop.unavailable }
+                    if outcome != .correct { break }
+                    predicted = result.first?.0.nextLook
+                    task.steps.append(flow.receipt(index))
+                }
+            }
+        }
+    }
+}
+
 private func offline() async throws {
+    for writeFirst in [false, true] {
+        let flow = try Mixed(writeFirst: writeFirst)
+        var task = MemoryTask(flow.request, source: "typed")
+        for (i, page) in flow.pages.enumerated() {
+            let frame = page.frames[0]
+            let good: Step
+            if page.job == .write { good = Step(.type(page.word)) }
+            else {
+                guard let control = frame.controls[0].items.first(where: { $0.name == page.target }) else { throw Stop.fixture }
+                good = Step(.click(control.point, right: false, count: 1))
+            }
+            guard flow.turn(task).request == flow.request, flow.turn(task).done.count == i, flow.check([good], page: i) == .correct,
+                  flow.check([good, good], page: i) == .duplicate, flow.check([Step(.done(""))], page: i) == .incomplete,
+                  flow.check([good, Step(.done(""))], page: i) == (i == 2 ? .correct : .incomplete) else { throw Stop.scoring }
+            task.steps.append(flow.receipt(i))
+        }
+    }
+    guard let writer = ChatBrain(Live.cappedWriter, key: nil) else { throw Stop.fixture }
+    for job in Spot.allCases {
+        let fixture = try Fixture(job == .write ? .write : .click, 64)
+        let body = writer.body(job.turn(fixture), shot: fixture.frames[0], plain: false)
+        try Live.spotBody(JSONSerialization.data(withJSONObject: body))
+        guard !job.correct([], fixture), !job.correct([Step(.key("escape"))], fixture) else { throw Stop.scoring }
+    }
     func rejects(_ operation: () throws -> Void) throws {
         do { try operation() } catch is Stop { return }
         throw Stop.budget
     }
+    var spot = Allowance(spot: true)
+    for _ in 0..<14 { try spot.apply("plan") }
+    for _ in 0..<12 { try spot.apply("writer") }
+    for _ in 0..<24 { try spot.apply("hold 11011"); try spot.apply("paid 0.0001") }
+    for event in ["plan", "writer", "hold 1"] { try rejects { try spot.apply(event) } }
+    var capped = Allowance(spot: true)
+    try capped.apply("hold 940001"); try capped.apply("paid 0.0001")
+    try rejects { try capped.apply("writer") }
     var total = Allowance()
+    try rejects { try total.apply("writer") }
     for _ in 0..<180 { try total.apply("plan") }
     try rejects { try total.apply("plan") }
     for _ in 0..<120 { try total.apply("hold 100"); try total.apply("paid 0.00001") }
@@ -369,6 +624,7 @@ private func offline() async throws {
     for (index, job) in Job.allCases.enumerated() {
         let fixture = try Fixture(job, index), shot = fixture.frames[0]
         let turn = ContextPlan(ModelContext()).fit(fixture.turn(0), shot: shot)
+        guard SingleRoute.path(turn, shot: shot) == (job == .click ? .pick : .write) else { throw Stop.route }
         let data = try GPTBrain.payload(turn, shot: shot, tuning: Tuning(), instructions: GPTBrain.instructions)
         let body = try object(data), image = "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()
         guard let input = body["input"] as? [JSON], input.count == 1, let content = input.first?["content"] as? [JSON],
@@ -416,19 +672,97 @@ private func offline() async throws {
     print("Offline guards, payloads and scoring passed")
 }
 
+// A projection, not new inference: keep winning single picks and use independent GPT-only runs for writer turns.
+private func projectRoutes() throws {
+    var races = [Int: Result](), writers = [Int: Result]()
+    while let line = readLine() {
+        guard line.hasPrefix("{") else { continue }
+        let row = try JSONDecoder().decode(Result.self, from: Data(line.utf8))
+        guard row.block > 0, row.variant == "base" else { continue }
+        switch row.path {
+        case "clef-flash": guard races.updateValue(row, forKey: row.index) == nil else { throw Stop.scoring }
+        case "gpt": guard writers.updateValue(row, forKey: row.index) == nil else { throw Stop.scoring }
+        default: continue
+        }
+    }
+    guard !races.isEmpty, races.keys == writers.keys else { throw Stop.scoring }
+    var rows = [Result]()
+    for id in races.keys.sorted() {
+        guard let race = races[id], let solo = writers[id], race.job == solo.job, race.block == solo.block,
+              race.outcome == .correct, solo.outcome == .correct else { throw Stop.scoring }
+        let fixture = try Fixture(race.job, id), shot = fixture.frames[0]
+        let turn = ContextPlan(ModelContext()).fit(fixture.turn(0), shot: shot)
+        let source: Result, attempts: [ModelAttempt.Sample]
+        switch SingleRoute.path(turn, shot: shot) {
+        case .pick:
+            attempts = race.attempts.filter { $0.route == .clef }
+            guard attempts.count == 1, attempts.first?.won == true, race.attempts.filter({ $0.route == .gpt }).allSatisfy({ $0.terminal == .canceled }) else {
+                throw Stop.scoring
+            }
+            source = race
+        case .write:
+            // A hedged writer is not a sample of the single route, whichever copy won.
+            guard solo.attempts.allSatisfy({ $0.route == .gpt && $0.terminal == .completed }) else {
+                print("Excluded non-single writer: \(id) (\(race.job.rawValue))"); continue
+            }
+            attempts = solo.attempts; source = solo
+        default: throw Stop.scoring
+        }
+        rows.append(race)
+        rows.append(Result(path: race.path, variant: "projection", block: race.block, index: id, job: race.job,
+                           outcome: source.outcome, firstMs: source.firstMs, goalMs: source.goalMs, attempts: attempts))
+    }
+    guard !rows.isEmpty else { throw Stop.scoring }
+    for row in rows { print(String(decoding: try JSONEncoder().encode(row), as: UTF8.self)) }
+}
+
 @main private enum ModelLatencyTrial {
     static func main() async {
         do {
             try await offline()
             let args = Array(CommandLine.arguments.dropFirst())
             if args.isEmpty { return }
-            guard args.count == 2, args[0] == "--live", ["baseline", "probe", "pairs"].contains(args[1]) else { throw Stop.arguments }
+            if args == ["--live", "mixed-before"] || args == ["--live", "mixed-after"] {
+                let ledger = try Ledger(spot: true, mixed: true)
+                let after = args.last == "mixed-after", prior = ledger.counts
+                guard after ? (1...7).contains(prior.gpt) && prior.writers <= 6 && (1...12).contains(prior.decisions) : prior.gpt == 0 && prior.reserved == 0 else {
+                    throw Stop.budget
+                }
+                defer {
+                    let used = ledger.counts
+                    print("Mixed: ChatGPT \(used.gpt)/14, OpenRouter writers \(used.writers)/12, Jev \(used.decisions)/24; reserved \(used.reserved) microdollars; pending \(used.pending)")
+                }
+                try await Live(ledger).mixed(after: after)
+                return
+            }
+            if args == ["--live", "spot"] || args == ["--live", "recheck"] {
+                let ledger = try Ledger(spot: true)
+                defer {
+                    let used = ledger.counts
+                    print("Spot: ChatGPT \(used.gpt)/14, OpenRouter writers \(used.writers)/12, Jev \(used.decisions)/24; reserved \(used.reserved) microdollars; pending \(used.pending)")
+                }
+                let recheck = args.last == "recheck", used = ledger.counts
+                if recheck {
+                    guard used.decisions == 16, used.gpt <= 9, used.writers <= 8 else { throw Stop.budget }
+                } else {
+                    guard used.gpt == 0, used.reserved == 0 else { throw Stop.budget }
+                }
+                try await Live(ledger).spotCheck(recheck: recheck)
+                return
+            }
+            if args == ["--project-route"] { try projectRoutes(); return }
+            guard args.count == 2, args[0] == "--live", ["baseline", "probe", "pairs", "route"].contains(args[1]) else { throw Stop.arguments }
             let ledger = try Ledger()
             defer {
                 let totals = ledger.counts
                 print("Cumulative plan requests \(totals.gpt), Decisions \(totals.decisions), reserved microdollars \(totals.reserved), reported USD \(totals.charged), pending \(totals.pending)")
             }
+            if args.last == "route" {
+                let counts = ledger.counts
+                guard counts.gpt + 3 <= 180, counts.decisions + 2 <= 120, counts.reserved < 1_000_000 else { throw Stop.budget }
+            }
             let live = try await Live(ledger)
+            if args.last == "route" { try await live.compareRoutes(); return }
             if args.last == "pairs" { try await live.compare(); return }
             let fixtures = try Job.allCases.enumerated().map { try Fixture($0.element, $0.offset) }
             for model: DecisionModel? in [nil, .jev, .clefFlash] {

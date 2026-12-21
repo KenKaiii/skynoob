@@ -9,6 +9,7 @@ struct WindowControls: Sendable {
         var selected = false
         var focused = false
         var checked: Bool?
+        var bounds: CGRect?
 
         func describe(in frame: Shot) -> String {
             let x = Int((point.x - frame.bounds.minX) * Double(frame.width) / frame.bounds.width)
@@ -33,6 +34,12 @@ struct WindowControls: Sendable {
         let location = host ?? (title.isEmpty ? nil : title.debugDescription)
         guard let tab = items.first(where: { $0.kind == "Tab" && $0.selected && !$0.name.isEmpty }) else { return location }
         return (location.map { $0 + ", " } ?? "") + "tab \(tab.name.debugDescription)"
+    }
+
+    func label(at point: CGPoint) -> String? {
+        let hits = items.filter { !$0.name.isEmpty && ($0.bounds?.contains(point) ?? ($0.point == point)) }
+        guard let first = hits.first, hits.allSatisfy({ $0.name == first.name }) else { return nil }
+        return first.name
     }
 
     func text(in frame: Shot) -> String {
@@ -214,7 +221,8 @@ struct WindowControls: Sendable {
             if let rect, !rect.isEmpty, let kind = kind(branch, role: role, attributes: attributes) {
                 let point = CGPoint(x: rect.midX, y: rect.midY)
                 if key.owns(point, in: windows) {
-                    let control = item(element, attributes: attributes, kind: kind, point: point)
+                    var control = item(element, attributes: attributes, kind: kind, point: point)
+                    control.bounds = rect
                     if !control.name.isEmpty || !["Row", "Cell", "Control"].contains(kind) { result.items.append(control) }
                 }
             }
@@ -226,6 +234,20 @@ struct WindowControls: Sendable {
             if pane || rect?.isEmpty == true { content += children } else { queue += children }
         }
         return result
+    }
+}
+
+extension WindowControls {
+    /// Whether a listed control is what lies at its own point in its app's window. A sheet, a banner or a menu drawn over a control is not
+    /// on the list, and a step taken from the list alone would land on that instead. The app itself is asked, so what other apps have in
+    /// front does not matter: the list already leaves out what another window covers. True when the app cannot say.
+    static func onTop(_ place: CGRect, at point: CGPoint, pid: pid_t) -> Bool {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success, let found, let frame = found.bounds else { return true }
+        // The control itself or something inside it. Anything larger is around it or over it, and the picture is left to tell which.
+        return place.insetBy(dx: -3, dy: -3).contains(frame)
     }
 }
 
@@ -243,6 +265,35 @@ extension Shot {
             return windows.contains { $0.integral == window.bounds.integral }
         }
         return copy
+    }
+
+    /// The same picture with every listed control inside one place (screen points) left off the list, as a list that missed it would be.
+    package func unlisted(_ place: CGRect) -> Shot {
+        var copy = self
+        copy.controls = controls.map { group in
+            var group = group
+            group.items.removeAll { place.insetBy(dx: -2, dy: -2).contains($0.point) }
+            return group
+        }
+        return copy
+    }
+    /// How many controls are listed, how many of them inside one place, and how much text the list comes to.
+    package func listed(in place: CGRect? = nil) -> Int {
+        controls.reduce(0) { $0 + $1.items.count(where: { place?.insetBy(dx: -2, dy: -2).contains($0.point) ?? true }) }
+    }
+    package var listBytes: Int { controlText(in: self).utf8.count }
+    /// How many listed controls are what lies at their own point in their window (`WindowControls.onTop`), of how many that have a place.
+    package var onTop: (held: Int, of: Int) {
+        var held = 0, all = 0
+        for group in controls {
+            guard let pid = group.window?.pid else { continue }
+            for item in group.items {
+                guard let place = item.bounds else { continue }
+                all += 1
+                if WindowControls.onTop(place, at: item.point, pid: pid) { held += 1 }
+            }
+        }
+        return (held, all)
     }
 
     func controlText(in frame: Shot) -> String {

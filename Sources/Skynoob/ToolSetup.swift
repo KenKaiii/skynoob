@@ -1,7 +1,7 @@
 import Agent
 import AppKit
 
-@MainActor private final class SetupField: NSView {
+@MainActor final class SetupField: NSView {
     var focused = false { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {

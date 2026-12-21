@@ -216,7 +216,7 @@ private actor MonitorScript: Brain {
             defer { if !sent { gate.rejected = true } }
             guard target == pid, process.isRunning else { print("Not the child PID"); return false }
             guard let field = CGEventField(rawValue: 51), event.getIntegerValueField(field) == Int64(id) else { print("Wrong window ID"); return false }
-            guard event.getIntegerValueField(.eventSourceUserData) == VisualDesktop.eventTag else { print("Missing agent tag"); return false }
+            guard event.getIntegerValueField(.eventSourceUserData) == Reach.eventTag else { print("Missing agent tag"); return false }
             guard WindowKey.desktop().contains(window) else { print("Window moved"); return false }
             guard !WindowInput.userBusy, NSEvent.mouseLocation == initial else { print("Hardware in use"); return false }
             let front = NSWorkspace.shared.frontmostApplication?.processIdentifier

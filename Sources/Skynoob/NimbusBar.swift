@@ -18,6 +18,8 @@ import QuartzCore
         let bright = Nimbus.accent, deep = Nimbus.color(0x984a1a)
         return NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? bright : deep }
     }()
+    // What is written on Ember: night on the bright gold, frost on the deep amber.
+    static let onAccent = NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? Nimbus.night : Nimbus.frost }
     static let body = NSFont.systemFont(ofSize: 14)
     static let status = NSFont.systemFont(ofSize: 13, weight: .medium)
     static let request = NSFont.systemFont(ofSize: 15)

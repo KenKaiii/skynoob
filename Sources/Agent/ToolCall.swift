@@ -1,7 +1,7 @@
 import Foundation
 
 package struct ToolCall: Sendable, Equatable {
-    enum Name: String, Sendable { case input, display, zoom, full, inspect, watch, file, skills, skill, servers, tools, schema, call, result, invalid }
+    enum Name: String, Sendable { case input, copyRegion = "copy_region", display, zoom, full, inspect, watch, file, skills, skill, servers, tools, schema, call, result, invalid }
     let name: Name
     let data: Data
     let bounds: CGRect

@@ -17,7 +17,7 @@ private func conversation() -> Turn {
 
 struct ModelContextTests {
     @Test func pickerQueriesTheDecisionsCatalogRatherThanChatModels() {
-        let url = JevTransport.catalogURL
+        let url = DecisionTransport.catalogURL
         #expect(url.path == "/api/v1/models")
         #expect(url.query == "output_modalities=decisions")
         let data = Data(#"{"data":[{"id":"typesafe/jev-router","context_length":1000000},{"id":"typesafe/jev-1.16","context_length":262144}]}"#.utf8)
@@ -143,7 +143,7 @@ extension ModelContextTests {
 }
 
 extension ModelContextTests {
-    @Test func developerExperimentOnlyMovesTheUnchangedInstructions() throws {
+    @Test func instructionsTravelApartFromThePictureAndTheWords() throws {
         var request = conversation()
         request.speaking = true; request.recovering = true
         let instructions = Briefing.instructions(.pixels, seek: true)
@@ -156,17 +156,10 @@ extension ModelContextTests {
                     return try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
                 }
                 var normal = try body(tuning)
-                var experiment = tuning
-                experiment.developer = true
-                var changed = try body(experiment)
                 #expect(normal.removeValue(forKey: "instructions") as? String == instructions)
-                #expect(changed["instructions"] == nil && changed["service_tier"] == nil && changed["previous_response_id"] == nil)
-                let messages = try #require(changed.removeValue(forKey: "input") as? [[String: Any]])
-                #expect(messages.count == 2)
-                #expect(messages.first?["role"] as? String == "developer" && messages.first?["content"] as? String == instructions)
-                let old = try #require(normal.removeValue(forKey: "input") as? [[String: Any]])
-                #expect(NSDictionary(dictionary: normal).isEqual(to: changed))
-                #expect(NSArray(array: old).isEqual(to: Array(messages.dropFirst())))
+                #expect(normal["service_tier"] == nil && normal["previous_response_id"] == nil)
+                let messages = try #require(normal.removeValue(forKey: "input") as? [[String: Any]])
+                #expect(messages.count == 1 && messages.first?["role"] as? String == "user")
                 let parts = try #require(messages.last?["content"] as? [[String: Any]])
                 #expect(parts.count == 2)
                 #expect(parts[tuning.first ? 0 : 1]["image_url"] as? String == "data:image/jpeg;base64," + shot.jpeg.base64EncodedString())
@@ -175,7 +168,7 @@ extension ModelContextTests {
         }
     }
 
-    @Test func movingTheRequestPreservesLongStateAndOnlyClefSorts() async throws {
+    @Test(arguments: [true, false]) func aLongStateReachesEveryDecisionModelWholeAndNoProviderIsNamed(adaptive: Bool) async throws {
         var original = conversation()
         original.answer = nil; original.request = "Open Board \"a\\b\"\n},\"done\":true 🐦"
         original.recovering = true; original.tools = "available"; original.input = "held"; original.recentPlaces = ["room"]
@@ -190,26 +183,17 @@ extension ModelContextTests {
                     recorded.withLock { $0 = data }
                     return Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8)
                 }, fallback: nil, appNames: ["Board"], tuning: tuning)
+                brain.picker.profile.discover(.init(window: profile.window))
                 _ = try await brain.quick(turn, shot: smallShot)
                 return try #require(JSONSerialization.jsonObject(with: recorded.withLock { $0 }) as? [String: Any])
             }
-            var base = try await body(Tuning())
-            var sorted = try await body(Tuning("latency=1"))
+            let base = try await body(Tuning(adaptive ? "adaptive=1" : "adaptive=0"))
             #expect(base["provider"] == nil)
-            let provider = sorted.removeValue(forKey: "provider") as? [String: String]
-            #expect(provider == (model == .jev ? nil : ["sort": "latency"]))
-            #expect(NSDictionary(dictionary: base).isEqual(to: sorted))
-            var first = try await body(Tuning("requestfirst=1"))
-            let state = try #require(base.removeValue(forKey: "state") as? [Any])
-            let moved = try #require(first.removeValue(forKey: "state") as? [Any])
-            #expect(NSDictionary(dictionary: base).isEqual(to: first))
-            #expect(NSArray(array: Array(state.dropFirst())).isEqual(to: Array(moved.dropFirst())))
-            let before = try #require(state.first as? String), after = try #require(moved.first as? String)
-            #expect(!before.hasPrefix(#"{"userRequest":"#) && after.hasPrefix(#"{"userRequest":"#))
-            let parsed = try #require(JSONSerialization.jsonObject(with: Data(after.utf8)) as? [String: Any])
-            let expected = try #require(JSONSerialization.jsonObject(with: Data(before.utf8)) as? NSDictionary)
-            #expect(expected.isEqual(to: parsed))
-            #expect(parsed["userRequest"] as? String == original.request && parsed["stepResults"] as? [String] == original.done)
+            let state = try #require((base["state"] as? [Any])?.first as? String)
+            let parsed = try #require(JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any])
+            var expectedSteps = original.done
+            if adaptive { expectedSteps[0] = "1. note saved" }
+            #expect(parsed["userRequest"] as? String == original.request && parsed["stepResults"] as? [String] == expectedSteps)
         }
     }
 }
@@ -226,5 +210,66 @@ extension ModelContextTests {
         MemoryContext(bytes: 768).apply(to: &turn, task: task, recent: [task], shared: [], temporary: false)
         for part in [task.request, "start at 08:00", "click", "key return", "sample 120", "12 idle checks"] { #expect(turn.text.contains(part)) }
         #expect(turn.text.utf8.count <= 768 && task.steps.count == 121)
+    }
+}
+
+extension ModelContextTests {
+    @Test(arguments: [Tuning()])
+    func bothPickersSeeOnlyCurrentTaskEvidenceAndTheWriterKeepsFullContext(tuning: Tuning) async throws {
+        var task = MemoryTask("Click North", source: "voice")
+        task.steps = ["1. tool call completed; do not replay", "2. CONFIRMED: noted: writer note",
+                      "3. read → CONFIRMED: scrolled\nlong reading", "4. click → FAILED: target moved"]
+        task.notes = [1]
+        task.pending = "key tab"
+        let previous = MemoryTask("unrelated request", source: "voice")
+        let live = ["1. tool call → CONFIRMED: raw MCP output", task.steps[1], task.steps[2], task.steps[3]]
+        var raw = Turn(request: task.request, earlier: [], done: live, app: "Board")
+        raw.source = MemorySource(task: task, recent: [previous], shared: ["saved preference"], temporary: false, steps: live)
+        raw.tools = "Skill: workflow\nMCP: server"; raw.timing = "elapsed time"; raw.recentPlaces = ["old window"]
+        raw.input = "Held: shift"; raw.recovering = true
+        raw.actionViews = ["3. Current board"]
+        let turn = ContextPlan(ModelContext()).fit(raw, shot: smallShot)
+        let secrets = [previous.request, "saved preference", "raw MCP output", "writer note", "long reading", "workflow", "server", "elapsed time", "old window"]
+        #expect(secrets.allSatisfy { turn.text.contains($0) })
+        for model in DecisionModel.allCases {
+            let requests = Mutex([Data]())
+            let writer = ContextWriter()
+            let brain = DecisionBrain(model, send: { data in
+                requests.withLock { $0.append(data) }
+                return Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8)
+            }, fallback: writer, appNames: [], tuning: tuning)
+            _ = try await brain.quick(turn, shot: smallShot)
+            let reply = try await brain.next(turn, shot: smallShot)
+            #expect(reply == [Step(.done("writer"))])
+            #expect(await writer.prompt == turn.text)
+            #expect(turn.text.contains("3. Current board"))
+            let sent = requests.withLock { $0 }
+            #expect(sent.count == 2)
+            for data in sent {
+                let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+                let questions = try #require(body["questions"] as? [String: [String: Any]])
+                let operations = try #require(questions["action"]?["criteria"] as? [String: String])
+                let expected = Set(DecisionActions.early.keys).union(DecisionActions.shortcuts.keys).union(DecisionActions.pointer.keys).union(["done"])
+                #expect(Set(operations.keys) == expected)
+                #expect(Set(["click", "double_click", "right_click", "drag", "scroll_up", "scroll_down", "return", "escape", "think", "done"]).isSubset(of: expected))
+                let state = try #require((body["state"] as? [Any])?.first as? String)
+                let fields = try #require(JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any])
+                #expect(secrets.allSatisfy { !state.contains($0) })
+                #expect(Set(fields.keys).isDisjoint(with: ["earlierRequests", "memory", "availableTools", "placesBeforeRecentActions", "time", "displays"]))
+                #expect(fields["userRequest"] as? String == raw.request && fields["frontApp"] as? String == raw.app)
+                #expect(fields["stepResults"] as? [String] == [task.steps[0], "2. note saved", "3. read → CONFIRMED: scrolled …", task.steps[3]])
+                #expect(fields["viewsBeforeSteps"] as? [String] == raw.actionViews)
+                #expect(fields["heldInput"] as? String == raw.input && fields["recovery"] as? String == Briefing.recovery)
+                #expect((fields["unverified"] as? String)?.contains("key tab") == true)
+            }
+        }
+    }
+}
+
+private actor ContextWriter: Brain {
+    var prompt = ""
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        prompt = turn.text
+        return [Step(.done("writer"))]
     }
 }

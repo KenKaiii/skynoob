@@ -45,7 +45,7 @@ extension CommandLine {
 
     struct Target { let app: String; let label: String; let frame: CGRect }
     /// Labelled controls that are really visible in an app's front window, read from the accessibility tree as the ground truth.
-    static func targets(in name: String, display: CGRect) -> (window: CGRect, found: [Target]) {
+    static func targets(in name: String, display: CGRect, covered: Bool = false) -> (window: CGRect, found: [Target]) {
         guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name }) else { return (.zero, []) }
         let root = AXUIElementCreateApplication(app.processIdentifier)
         guard let window: AXUIElement = root.attr(kAXFocusedWindowAttribute) ?? root.attr(kAXMainWindowAttribute)
@@ -61,7 +61,7 @@ extension CommandLine {
                 .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty } ?? ""
             guard label.count >= 1, label.count <= 28 else { continue }
             // Something else on top of it would make the picture and the ground truth disagree.
-            guard Reach.owner(at: CGPoint(x: box.midX, y: box.midY)) == app.processIdentifier else { continue }
+            guard covered || Reach.owner(at: CGPoint(x: box.midX, y: box.midY)) == app.processIdentifier else { continue }
             found.append(Target(app: name, label: label, frame: box))
         }
         let counts = Dictionary(grouping: found, by: \.label).mapValues(\.count)
@@ -183,6 +183,90 @@ extension CommandLine {
             lines.append("  \(name): \(hits[name] ?? 0)/\(asked[name] ?? 0) on target · first command \(row(first[name] ?? [])) · whole reply median \(rank(whole[name] ?? [], 0.5)) ms")
             for miss in (misses[name] ?? []).prefix(4) { lines.append("      miss: \(miss)") }
         }
+        return lines.joined(separator: "\n")
+    }
+    /// Whether a step can be taken from the list of controls alone on real apps (`Tuning.listFirst`). Nothing is clicked. Each app's front
+    /// window is photographed by itself, so nothing else on the screen is in the picture. For each labelled control the decision model is
+    /// asked to click it three ways: with the picture, from the list alone, and from the list with that control left off it, where the only
+    /// right answer is to leave the step to the picture. `--web` keeps only the page inside a browser window, without the browser's own bars.
+    /// `--sight` asks with the picture only, for trying a picture size (`--tune side=…` or `glance=…`). An app written as `Name=words` is
+    /// only looked at when its front window's title has those words, so a window that was not opened for the check is never photographed.
+    static func list(_ model: DecisionModel, key: String, ledger: String) async -> String {
+        let display = CGDisplayBounds(CGMainDisplayID())
+        let apps = (CommandLine.value("--apps") ?? "Calculator").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        let wanted = Int(CommandLine.value("--n") ?? "") ?? 8, web = CommandLine.arguments.contains("--web"), sightOnly = CommandLine.arguments.contains("--sight")
+        let tuning = Tuning(CommandLine.value("--tune") ?? "")
+        guard let meter = Race.Meter(model, key: key, ledger: ledger, tuning: tuning) else { return "probe list: the ledger or the key could not be opened" }
+        await meter.brain.warm()
+        let eyes = Eyes(live: false, side: tuning.side, quality: tuning.quality)
+        struct Tally { var asked = 0, hit = 0, left = 0, wrong = 0, times = [Int](), notes = [String]() }
+        var seen = Tally(), listed = Tally(), missing = Tally(), absent = Tally(), agreed = 0, both = 0
+        var lines = [String]()
+        for entry in apps {
+            let name = String(entry.prefix { $0 != "=" }), expected = entry.contains("=") ? String(entry.drop { $0 != "=" }.dropFirst()) : nil
+            guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name }) else { lines.append("  \(name): not running"); continue }
+            let root = AXUIElementCreateApplication(app.processIdentifier)
+            guard let window: AXUIElement = root.attr(kAXFocusedWindowAttribute) ?? root.attr(kAXMainWindowAttribute) else { lines.append("  \(name): no window"); continue }
+            if let expected, (window.attr(kAXTitleAttribute) as String?)?.localizedCaseInsensitiveContains(expected) != true {
+                lines.append("  \(name): its front window is not the one opened for this check, so it was not looked at"); continue
+            }
+            var inside: CGRect?
+            if web {
+                // The page alone: a browser's bars carry bookmarks and tabs that are the owner's.
+                var queue = [window], count = 0
+                while inside == nil, !queue.isEmpty, count < 600 {
+                    let element = queue.removeFirst(); count += 1
+                    if element.attr(kAXRoleAttribute) as String? == "AXWebArea" { inside = element.bounds } else { queue += element.attr(kAXChildrenAttribute) ?? [] }
+                }
+                guard inside != nil else { lines.append("  \(name): no page found in its window"); continue }
+            }
+            let shot: Shot
+            do { shot = try await eyes.alone(app.processIdentifier, inside: inside) }
+            catch { lines.append("  \(name): \((error as? Issue)?.errorDescription ?? "could not be photographed")"); continue }
+            if let folder = CommandLine.value("--keep") { try? shot.jpeg.write(to: URL(fileURLWithPath: folder).appendingPathComponent("list-\(name).jpg")) }
+            let found = targets(in: name, display: display, covered: true).found.filter { inside?.contains($0.frame) ?? true }
+            let step = max(1, found.count / wanted)
+            let picked = Array(stride(from: 0, to: found.count, by: step).map { found[$0] }.prefix(wanted))
+            let top = shot.onTop
+            lines.append("  \(name): \(shot.listed()) controls listed (\(top.held) of \(top.of) are what lies at their own point) in \(shot.listBytes) bytes, picture \(shot.jpeg.count / 1024) KB, \(found.count) labelled controls, \(picked.count) asked about")
+            for target in picked {
+                guard meter.left >= 3 else { lines.append("  budget reached"); break }
+                let turn = Turn(request: "Click “\(target.label)” in \(target.app).", earlier: [], done: [], app: target.app)
+                func ask(_ shot: Shot, sightless: Bool, into tally: inout Tally) async -> Bool? {
+                    let began = now()
+                    tally.asked += 1
+                    guard let steps = try? await meter.brain.quick(turn, shot: shot, sightless: sightless) else { tally.left += 1; return nil }
+                    tally.times.append(ms(now() - began))
+                    if case .click(let point, _, _)? = steps.first?.move, target.frame.insetBy(dx: -3, dy: -3).contains(point) { tally.hit += 1; return true }
+                    tally.wrong += 1
+                    tally.notes.append("“\(target.label)” in \(target.app): \(steps.first.map { String(String(describing: $0.move).prefix(48)) } ?? "nothing")")
+                    return false
+                }
+                let known = shot.listed(in: target.frame) > 0
+                let bySight = await ask(shot, sightless: false, into: &seen)
+                if sightOnly { print("  \(target.app) “\(target.label)” sight \(bySight.map { $0 ? "hit" : "miss" } ?? "left")"); fflush(stdout); continue }
+                let byList = known ? await ask(shot, sightless: true, into: &listed) : await ask(shot, sightless: true, into: &absent)
+                _ = await ask(shot.unlisted(target.frame), sightless: true, into: &missing)
+                if known, let byList, let bySight { both += 1; if byList == bySight { agreed += 1 } }
+                print("  \(target.app) “\(target.label)” sight \(bySight.map { $0 ? "hit" : "miss" } ?? "left") · list \(byList.map { $0 ? "hit" : "miss" } ?? "left")\(known ? "" : " (not on the real list)")"); fflush(stdout)
+            }
+        }
+        func row(_ name: String, _ tally: Tally, right: String) -> String {
+            var text = "  \(name): \(tally.asked) asked · \(right == "hit" ? tally.hit : tally.left) right (\(right == "hit" ? "on the control" : "left to the picture")) · "
+            text += right == "hit" ? "\(tally.left) left to the writer or the picture · \(tally.wrong) wrong" : "\(tally.wrong) acted anyway"
+            if !tally.times.isEmpty { text += " · answer \(Self.row(tally.times))" }
+            for note in tally.notes.prefix(5) { text += "\n      wrong: \(note)" }
+            return text
+        }
+        lines.insert("Steps from the list alone on real apps (\(apps.map { $0.prefix { $0 != "=" } }.joined(separator: ", "))\(web ? "; the page only" : ""); each window photographed by itself; nothing was clicked):", at: 0)
+        lines.append(row("With the picture", seen, right: "hit"))
+        if !sightOnly {
+            lines.append(row("From the list alone", listed, right: "hit"))
+            lines.append(row("From the list, control taken off it", missing, right: "left"))
+            if absent.asked > 0 { lines.append(row("From the list, control never on it", absent, right: "left")) }
+            lines.append("  Both answered with a step \(both) times; same verdict \(agreed)")
+        }
+        lines.append("  " + meter.total)
         return lines.joined(separator: "\n")
     }
     private actor Box {

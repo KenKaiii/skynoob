@@ -108,8 +108,9 @@ package final class Eyes: Sendable {
     private let live: Bool
     private let side: Double
     private let prewarm: Bool
-    package init(live: Bool = true, side: Int = 1568, prewarm: Bool = true) {
-        self.live = live; self.side = Double(side); self.prewarm = prewarm
+    private let quality: Double
+    package init(live: Bool = true, side: Int = 1568, prewarm: Bool = true, quality: Double = 0.7) {
+        self.live = live; self.side = Double(side); self.prewarm = prewarm; self.quality = quality
     }
 
     static func activeDisplay(in windows: [WindowKey] = WindowKey.desktop()) -> CGDirectDisplayID {
@@ -159,10 +160,48 @@ package final class Eyes: Sendable {
         let began = Marks.now
         let data = NSMutableData()
         guard let writer = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { throw Issue("Could not encode the screen") }
-        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: 0.7] as CFDictionary)
+        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(writer) else { throw Issue("Could not encode the screen") }
         Marks.note("encode", since: began, phase: .encode)
         return Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
+    }
+
+    /// One app's front window by itself on an empty screen, with its controls read as if it were in front: for a check on a real app that
+    /// must show nothing else of the owner's. The window is photographed alone, so what lies over or beside it is never in the picture.
+    /// `inside` keeps one part of the window (screen points) and leaves out the rest, picture and controls alike.
+    package func alone(_ pid: pid_t, inside: CGRect? = nil) async throws -> Shot {
+        guard CGPreflightScreenCaptureAccess() else { throw Issue("Screen Recording is off · right-click to enable") }
+        let display = CGDisplayBounds(CGMainDisplayID()), app = AXUIElementCreateApplication(pid)
+        // Every window is looked through, on this desktop or another: the check must not depend on what the owner has in front.
+        let everywhere = WindowKey.visible(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
+        guard let window: AXUIElement = app.attr(kAXFocusedWindowAttribute) ?? app.attr(kAXMainWindowAttribute), let frame = window.bounds,
+              display.contains(frame), let key = everywhere.first(where: { $0.pid == pid && $0.level == 0 && $0.bounds.integral == frame.integral })
+        else { throw Issue("No whole window of that app on the main display") }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let source = content.windows.first(where: { $0.windowID == key.id }) else { throw Issue("That window cannot be photographed") }
+        let (width, height) = size(display)
+        let scale = Double(width) / display.width
+        let config = SCStreamConfiguration()
+        config.width = Int((frame.width * scale).rounded()); config.height = Int((frame.height * scale).rounded())
+        config.showsCursor = false; config.capturesAudio = false; config.ignoreShadowsSingleWindow = true
+        let image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: source), configuration: config)
+        guard let canvas = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Issue("Could not draw the picture") }
+        canvas.setFillColor(CGColor(gray: 0.25, alpha: 1))
+        canvas.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        func place(_ rect: CGRect) -> CGRect {
+            CGRect(x: (rect.minX - display.minX) * scale, y: Double(height) - (rect.maxY - display.minY) * scale, width: rect.width * scale, height: rect.height * scale)
+        }
+        let kept = inside.map { $0.intersection(frame) } ?? frame
+        canvas.clip(to: place(kept))
+        canvas.draw(image, in: place(frame))
+        guard let whole = canvas.makeImage() else { throw Issue("Could not draw the picture") }
+        var shot = try encode(whole, bounds: display)
+        var controls = WindowControls.read(pid: pid, windows: [key], display: display)
+        controls.receivesKeys = true
+        controls.items.removeAll { !kept.contains($0.point) }
+        shot.windows = [key]; shot.controls = [controls]
+        return shot
     }
 
     /// Starts the screen stream ahead of the first look. Does nothing when the stream is switched off.
@@ -199,6 +238,7 @@ package final class Eyes: Sendable {
 
     package func capture(target: pid_t? = nil, uncached: Bool = false) async throws -> Shot {
         guard CGPreflightScreenCaptureAccess() else { throw Issue("Screen Recording is off · right-click to enable") }
+        let began = Marks.now
         let windows = WindowKey.desktop()
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let layout = ScreenLayout.current()
@@ -215,9 +255,13 @@ package final class Eyes: Sendable {
             guard let (image, area) = await picture(of: display, limit: side) else { throw Issue("Could not capture zoomed region") }
             shot = try encode(image, bounds: area)
         } else { shot = try await (uncached ? once(id) : capture(on: id)) }
+        // The picture, and then how much longer the look waited for the list of controls.
+        let pictured = Marks.now
+        Marks.current?.measure(.picture, since: began, until: pictured)
         shot.layout = layout; shot.displayID = id
         shot.windows = windows.filter { $0.bounds.intersects(display) }
         let fresh = await controls
+        Marks.current?.measure(.controls, since: pictured)
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { shot.controls = fresh }
         return shot
     }
@@ -394,5 +438,22 @@ package final class Eyes: Sendable {
             if now - since >= most { return }
             try? await Task.sleep(for: .milliseconds(8))
         }
+    }
+}
+
+extension Shot {
+    /// The same look with fewer pixels: the picture is made smaller and everything else, the screen it shows and the controls on it, is kept,
+    /// so a position read off the smaller picture is the same place on the screen. Nil when it is already that small or cannot be read.
+    func scaled(to side: Int, quality: Double) -> Shot? {
+        guard side > 0, side < max(width, height), let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                             kCGImageSourceThumbnailMaxPixelSize: side] as CFDictionary) else { return nil }
+        let data = NSMutableData()
+        guard let writer = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { return nil }
+        CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
+        guard CGImageDestinationFinalize(writer) else { return nil }
+        var copy = Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
+        copy.windows = windows; copy.controls = controls; copy.layout = layout; copy.displayID = displayID
+        return copy
     }
 }

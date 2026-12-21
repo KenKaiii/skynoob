@@ -100,6 +100,27 @@ struct MemorySource: Sendable {
     let steps: [String]
 }
 
+extension Turn {
+    // The picker refits from source, so clearing the writer's rendered text alone would bring the session back.
+    var forDecision: Turn {
+        // The archive has tool receipts instead of raw replies. A reading's first line describes the scroll, the rest is OCR.
+        var steps = source?.steps ?? done
+        if let task = source?.task, !task.steps.isEmpty { steps = task.steps }
+        for index in source?.task.notes ?? [] where steps.indices.contains(index) { steps[index] = "\(index + 1). note saved" }
+        for index in steps.indices {
+            if let end = steps[index].firstIndex(where: \.isNewline) { steps[index] = String(steps[index][..<end]) + " …" }
+        }
+        var view = Turn(request: request, speaking: speaking, answer: answer, earlier: [], done: steps, app: app)
+        view.input = input
+        view.actionViews = actionViews
+        view.update = update; view.navigationCheck = navigationCheck
+        view.decisionContinuation = decisionContinuation
+        view.recovering = recovering
+        if let source { view.source = MemorySource(task: source.task, recent: [], shared: [], temporary: source.temporary, steps: steps) }
+        return view
+    }
+}
+
 package struct ContextPlan: Sendable {
     package let profile: ModelContext
     let instructions: Int

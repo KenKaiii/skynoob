@@ -76,3 +76,18 @@ extension VisionToolTests {
         await #expect(throws: Agent.Issue.self) { try await watch.value }
     }
 }
+
+extension VisionToolTests {
+    @MainActor @Test func imageCopyUsesTheRequestedRegionAndANamedPasteboard() throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let bitmap = try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 100, pixelsHigh: 100, bitsPerSample: 8,
+                                                  samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let data = try #require(bitmap.representation(using: .png, properties: [:]))
+        let source = Shot(jpeg: data, width: 100, height: 100, bounds: CGRect(x: 30, y: 70, width: 100, height: 100))
+        let call = ToolCall.parse(#"copy_region {"region":[[10,20],[60,90]]}"#, shot: source)
+        _ = try source.copyRegion(call, to: board)
+        let output = try #require(board.data(forType: .png).flatMap(NSBitmapImageRep.init(data:)))
+        #expect(output.pixelsWide == 51 && output.pixelsHigh == 71)
+    }
+}

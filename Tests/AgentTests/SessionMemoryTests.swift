@@ -72,12 +72,17 @@ private actor MemoryBrain: Brain {
         #expect(String(decoding: body, as: UTF8.self).contains("oak was taller"))
         #expect(Briefing.request(turn, shot: frame, .pixels).contains("units: metric"))
         let sent = Mutex("")
-        let picker = JevBrain(send: { data in
-            sent.withLock { $0 = String(decoding: data, as: UTF8.self) }
-            return Data(#"{"answers":{"action":{"choice":"return","confidence":1}}}"#.utf8)
-        }, fallback: nil)
-        _ = try await picker.next(turn, shot: frame)
-        #expect(sent.withLock { $0.contains("42 metres") && $0.contains("units: metric") })
+        for adaptive in [false, true] {
+            let picker = DecisionBrain(send: { data in
+                sent.withLock { $0 = String(decoding: data, as: UTF8.self) }
+                return Data(#"{"answers":{"action":{"choice":"return","confidence":1}}}"#.utf8)
+            }, fallback: nil, tuning: adaptive ? Tuning() : Tuning("adaptive=0"))
+            _ = try await picker.next(turn, shot: frame)
+            let payload = sent.withLock { $0 }
+            #expect(payload.contains("42 metres") == !adaptive)
+            #expect(payload.contains("units: metric") == !adaptive)
+            #expect(payload.contains(turn.request))
+        }
     }
 
     @Test func interruptedTaskWaitsForExplicitResumeAndGetsANewPicture() async throws {

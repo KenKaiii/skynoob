@@ -1,5 +1,6 @@
 import Foundation
 import Network
+import Synchronization
 import Testing
 @testable import Agent
 
@@ -124,5 +125,23 @@ import Testing
         // The same model the login gives, at the one address the OpenRouter key is kept for.
         #expect(DecisionModel.writer.model == "openai/gpt-6.1-terra" && DecisionModel.writer.coordinates == .pixels)
         #expect(ModelStore.account(for: DecisionModel.writer) == "openrouter")
+    }
+
+    @Test func severalWhoFindTheSignInStaleWaitForOneRenewal() async {
+        let renewal = OneAtATime(), runs = Mutex(0)
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<5 {
+                group.addTask {
+                    await renewal.run {
+                        runs.withLock { $0 += 1 }
+                        try? await Task.sleep(for: .milliseconds(80))
+                    }
+                }
+            }
+        }
+        #expect(runs.withLock { $0 } == 1)
+        // The next one to ask afterwards gets a run of its own.
+        await renewal.run { runs.withLock { $0 += 1 } }
+        #expect(runs.withLock { $0 } == 2)
     }
 }

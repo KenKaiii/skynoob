@@ -6,6 +6,7 @@ enum MicPage: String {
     case addServer = "Add MCP server", token = "Server token", importSkills = "Import skills"
     case tools = "Tools", files = "Session files", skills = "Skills", servers = "MCP servers"
     case main = "Skynoob", models = "Model", voice = "Voice", sessions = "Sessions", settings = "Settings", drawings = "Erase drawings", timings = "Last request"
+    case tasks = "Unfinished tasks", allSessions = "All sessions"
 }
 
 @MainActor struct MicItem {
@@ -15,11 +16,33 @@ enum MicPage: String {
     let icon: String?
     let detail: String?
     let enabled: Bool
+    /// A choice among options leaves its page open and redrawn, so another can be made straight after.
+    let stay: Bool
     let run: ((App) -> Void)?
-    init(_ title: String, _ kind: Kind = .button, icon: String? = nil, detail: String? = nil, enabled: Bool = true, run: ((App) -> Void)? = nil) {
-        self.title = title; self.kind = kind; self.icon = icon; self.detail = detail; self.enabled = enabled; self.run = run
+    init(_ title: String, _ kind: Kind = .button, icon: String? = nil, detail: String? = nil, enabled: Bool = true, stay: Bool = false, run: ((App) -> Void)? = nil) {
+        self.title = title; self.kind = kind; self.icon = icon; self.detail = detail; self.enabled = enabled; self.stay = stay; self.run = run
     }
     static var divider: MicItem { MicItem("", .separator) }
+    /// What the row shows. A row that shows the same after a change is left as it is.
+    var look: String {
+        let state = switch kind {
+        case .button: "button"
+        case .link(let page): "link " + page.rawValue
+        case .toggle(let on): "toggle \(on)"
+        case .check(let on): "check \(on)"
+        case .separator: "separator"
+        case .text: "text"
+        }
+        return [state, title, detail ?? "", icon ?? "", String(enabled)].joined(separator: "\u{1}")
+    }
+    /// Which row of its page this is, so its view stays in place while what it shows changes.
+    var slot: String {
+        switch kind {
+        case .separator: "separator"
+        case .text: "text"
+        default: "row " + title
+        }
+    }
     var height: CGFloat {
         switch kind {
         case .separator: 13
@@ -35,7 +58,7 @@ enum MicPage: String {
 }
 
 @MainActor private final class MenuButton: NSButton {
-    let item: MicItem
+    private(set) var item: MicItem
     var keyboardFocus = false { didSet { needsDisplay = true } }
     var selected = false { didSet { needsDisplay = true } }
     private var hover: NSTrackingArea?
@@ -46,6 +69,18 @@ enum MicPage: String {
         self.item = item
         super.init(frame: frame)
         title = ""; isBordered = false; focusRingType = .none
+        build()
+    }
+    /// Takes the row's new state and place. It is laid out again only when it shows something different.
+    func show(_ next: MicItem, frame: CGRect) {
+        let changed = next.look != item.look || frame.size != self.frame.size
+        item = next; self.frame = frame
+        if changed { build() }
+    }
+    private func build() {
+        for view in subviews { view.removeFromSuperview() }
+        setAccessibilityRole(.button); setAccessibilityValue(nil); toolTip = nil
+        detail.alignment = .natural
         isEnabled = item.enabled
         let label = [item.title, item.detail].compactMap { $0 }.joined(separator: ", ")
         setAccessibilityLabel(label)
@@ -144,10 +179,14 @@ enum MicPage: String {
 @MainActor final class MicMenu: HaloSurface {
     private let scroll = NSScrollView()
     private var buttons = [MenuButton]()
+    /// The views of the page showing, by row, so a change to the page redraws only the rows it touches.
+    private var rows = [String: [NSView]]()
     private weak var selected: MenuButton?
     private weak var owner: App?
     private var side: HaloLayout.Side?
     private var monitors = [Any]()
+    /// True while a switch or a choice is carried out: restarting the agent closes the menu, and this page is to stay.
+    private var holding = false
     var didHide: (() -> Void)?
     private(set) var page: MicPage = .main
     override var canBecomeKey: Bool { true }
@@ -157,6 +196,7 @@ enum MicPage: String {
         case .files, .skills, .servers: .tools
         case .addServer, .token: .servers
         case .importSkills: .skills
+        case .tasks, .allSessions: .sessions
         default: .main
         }
     }
@@ -170,7 +210,9 @@ enum MicPage: String {
     }
 
     func show(_ destination: MicPage, for owner: App, near mic: CGRect, in visible: CGRect, avoiding obstacles: [CGRect]) {
-        let keeping = destination == page && isVisible && setup != nil
+        // The page already showing is brought up to date where it stands: no entrance, no scroll back to the top, rows kept.
+        let same = destination == page && isVisible
+        let keeping = same && setup != nil
         if !keeping { makeFirstResponder(nil); setup = nil }
         self.owner = owner; page = destination; title = page.rawValue
         var items = owner.options(page)
@@ -185,42 +227,58 @@ enum MicPage: String {
         }
         let height = items.reduce(CGFloat(0)) { $0 + $1.height } + (setup?.frame.height ?? 0)
         let wide = setup != nil || page == .servers || page == .skills
-        let size = CGSize(width: wide ? formWidth : page == .timings ? 360 : 276, height: height + 16)
+        let size = CGSize(width: wide ? formWidth : page == .timings ? 360 : 276, height: HaloLayout.pageHeight(height + 16, form: setup != nil))
         let layout = HaloLayout.place(size, near: mic, in: visible, prefer: isVisible ? side : nil, avoiding: obstacles)
         side = layout.side
-        let bounds = layout.frame
-        setFrame(bounds, display: false)
+        let bounds = layout.frame, moved = frame != bounds
+        if moved { setFrame(bounds, display: false) }
         root.frame = glass.bounds
         scroll.frame = root.bounds.insetBy(dx: 8, dy: 8)
         let width = scroll.contentSize.width
-        let list = MenuContent(frame: CGRect(x: 0, y: 0, width: width, height: height))
-        buttons.removeAll(); selected = nil
+        let list = (same ? scroll.documentView as? MenuContent : nil) ?? MenuContent()
+        list.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        var old = scroll.documentView === list ? rows : [:]
+        let held = selected
+        rows.removeAll(); buttons.removeAll()
         var y: CGFloat = 0
         for item in items {
             let row = CGRect(x: 0, y: y, width: width, height: item.height)
+            var spare: NSView?
+            if let first = old[item.slot]?.first { spare = first; old[item.slot]?.removeFirst() }
+            let view: NSView
             switch item.kind {
             case .separator:
-                let line = NSView(frame: CGRect(x: 10, y: y + 6, width: width - 20, height: 1))
+                let line = spare ?? NSView()
+                line.frame = CGRect(x: 10, y: y + 6, width: width - 20, height: 1)
                 line.wantsLayer = true; line.layer?.backgroundColor = HaloInk.rule.cgColor
-                list.addSubview(line)
+                view = line
             case .text:
-                let field = NSTextField(wrappingLabelWithString: item.title)
+                let field = spare as? NSTextField ?? NSTextField(wrappingLabelWithString: item.title)
+                if field.stringValue != item.title { field.stringValue = item.title }
                 field.maximumNumberOfLines = 2; field.lineBreakMode = wide ? .byWordWrapping : .byTruncatingTail
                 field.font = .systemFont(ofSize: 13); field.textColor = HaloInk.secondary
                 field.toolTip = item.title; field.frame = row.insetBy(dx: 12, dy: 6)
-                list.addSubview(field)
+                view = field
             default:
-                let button = MenuButton(item, frame: row)
+                let button = spare as? MenuButton ?? MenuButton(item, frame: row)
+                button.show(item, frame: row)
                 button.target = self; button.action = #selector(choose(_:))
-                list.addSubview(button)
                 if button.isEnabled { buttons.append(button) }
+                view = button
             }
+            if view.superview !== list { list.addSubview(view) }
+            rows[item.slot, default: []].append(view)
             y += item.height
         }
-        if let setup { setup.setFrameOrigin(CGPoint(x: 0, y: y)); list.addSubview(setup) }
-        scroll.documentView = list
-        list.scroll(.zero)
-        invalidateShadow()
+        for view in old.values.joined() { view.removeFromSuperview() }
+        if let held, !buttons.contains(where: { $0 === held }) { held.selected = false; held.keyboardFocus = false; selected = nil }
+        if let setup {
+            setup.setFrameOrigin(CGPoint(x: 0, y: y))
+            if setup.superview !== list { list.addSubview(setup) }
+        }
+        if scroll.documentView !== list { scroll.documentView = list }
+        if !same { list.scroll(.zero) }
+        if moved || !same { invalidateShadow() }
         if !isVisible {
             if CommandLine.arguments.contains("--diagnostics") { orderFrontRegardless() }
             else { makeKeyAndOrderFront(nil) }
@@ -234,7 +292,9 @@ enum MicPage: String {
             }) { monitors.append(local) }
         }
         if let setup, isKeyWindow { makeFirstResponder(setup.firstInput) }
-        if !keeping { glass.reveal(side == .above ? -5 : 5) }
+        if !same { glass.reveal(side == .above ? -5 : 5) }
+        // The scroller hides itself, so show it once when there is more below.
+        if !same, height > scroll.contentSize.height { scroll.flashScrollers() }
     }
 
     override func resignKey() {
@@ -242,7 +302,7 @@ enum MicPage: String {
         if !monitors.isEmpty { hide() }
     }
     func hide() {
-        guard isVisible || !monitors.isEmpty else { return }
+        guard !holding, isVisible || !monitors.isEmpty else { return }
         for token in monitors { NSEvent.removeMonitor(token) }
         monitors.removeAll()
         if let setup { makeFirstResponder(nil); setup.removeFromSuperview(); self.setup = nil }
@@ -256,12 +316,18 @@ enum MicPage: String {
         guard let owner else { return }
         let item = button.item
         if case .link(let destination) = item.kind { item.run?(owner); owner.openMenu(destination); return }
-        if case .toggle = item.kind {
+        var stays = item.stay
+        if case .toggle = item.kind { stays = true }
+        if stays {
+            holding = true
             item.run?(owner)
+            holding = false
             let offset = scroll.documentVisibleRect.origin
             owner.openMenu(page)
             scroll.documentView?.scroll(offset)
-            select(buttons.first { $0.item.title == item.title })
+            let chosen = buttons.first { $0.item.title == item.title }
+            select(chosen)
+            if let chosen { chosen.scrollToVisible(chosen.bounds) }
             return
         }
         hide()

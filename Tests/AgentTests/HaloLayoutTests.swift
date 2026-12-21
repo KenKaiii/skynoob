@@ -70,6 +70,19 @@ import Testing
         }
     }
 
+    @Test func aPageOfManyRowsStopsGrowingAndAListShowsItsFirstFew() {
+        let display = CGRect(x: 0, y: 0, width: 1512, height: 944)
+        let mic = HaloLayout.control(.menu, at: HaloLayout.home(in: display), in: display).frame
+        let rows: CGFloat = 47 + 70 * 52
+        let page = HaloLayout.place(CGSize(width: 276, height: HaloLayout.pageHeight(rows)), near: mic, in: display).frame
+        #expect(page.height == 600 && display.contains(page))
+        #expect(HaloLayout.pageHeight(434) == 434)
+        #expect(HaloLayout.pageHeight(rows, form: true) == rows)
+        let many = HaloLayout.first(Array(1...70)), few = HaloLayout.first(Array(1...4))
+        #expect(many.shown == [1, 2, 3] && many.more)
+        #expect(few.shown == [1, 2, 3, 4] && !few.more)
+    }
+
     @Test func dropdownFlipsAndKeepsItsSideForSubpages() {
         let mic = CGRect(x: -120, y: -270, width: 68, height: 68)
         let root = HaloLayout.place(menu, near: mic, in: screen)

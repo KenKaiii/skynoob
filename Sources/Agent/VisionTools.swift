@@ -34,6 +34,15 @@ extension Shot {
         let list = layout.monitors.map { "\($0.id):\(box($0.bounds))" }.joined(separator: "; ")
         return "\nDisplays id:origin size in Mac points: \(list). Viewing \(displayID) \(box(bounds)). Use picture coordinates only."
     }
+    @MainActor func copyRegion(_ call: ToolCall, to board: NSPasteboard) throws -> String {
+        let rect = try call.region()
+        guard let image = crop(rect), let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
+            throw Issue("Screen region unavailable")
+        }
+        board.clearContents()
+        guard board.setData(png, forType: .png) else { throw Issue("Could not copy the screen region") }
+        return "copied the screen region to the clipboard"
+    }
     func crop(_ rect: CGRect) -> CGImage? {
         guard let src = CGImageSourceCreateWithData(jpeg as CFData, nil), let image = CGImageSourceCreateImageAtIndex(src, 0, nil), !bounds.isEmpty else { return nil }
         let area = rect.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
