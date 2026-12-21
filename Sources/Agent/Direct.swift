@@ -1886,7 +1886,9 @@ private struct ActionTrail {
                         stats.actions += 1
                         stats.loop.measure(.action, since: began)
                         receipt(result, for: step, observed: call.name != .input)
-                        stats.steps.append(StepRecord(atMs: Marks.ms(began - (firstWord ?? stats.began)), kind: step.kind, ms: Marks.ms(clock - began), failed: recovering, look: thought.number))
+                        stats.steps.append(StepRecord(
+                            atMs: Marks.ms(began - (firstWord ?? stats.began)), kind: step.kind, ms: Marks.ms(clock - began),
+                            failed: recovering, look: thought.number))
                         if recovering { stats.failed += 1 }
                         if recovering || (call.name != .input && call.name != .copyRegion) { try await close(thought) }
                         continue
@@ -2012,7 +2014,9 @@ private struct ActionTrail {
                         if case .wait = step.move { stats.loop.measure(.wait, since: began) }
                         else { stats.loop.measure(.action, since: began) }
                         receipt(result, for: step.moreText ? Step(.type(typed)) : step, observed: observed)
-                        stats.steps.append(StepRecord(atMs: Marks.ms(began - (firstWord ?? stats.began)), kind: step.kind, ms: Marks.ms(clock - began), failed: recovering, look: thought.number))
+                        stats.steps.append(StepRecord(
+                            atMs: Marks.ms(began - (firstWord ?? stats.began)), kind: step.kind, ms: Marks.ms(clock - began),
+                            failed: recovering, look: thought.number))
                         // The hint belongs to the delivered action, including when its typing came in fragments.
                         nextLook = complete && !recovering ? step.nextLook : nil
                         trace?(done[done.count - 1])
