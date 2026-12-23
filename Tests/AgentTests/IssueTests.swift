@@ -63,3 +63,16 @@ import Testing
         }
     }
 }
+
+struct KeyCheckTests {
+    @Test func onlyAClearNoCountsAgainstAKey() {
+        func verdict(_ status: Int?, _ body: String = "") -> DecisionFailure? { OpenRouterKey.verdict(status, Data(body.utf8)) }
+        #expect(verdict(401) == .key && verdict(403) == .key)
+        #expect(verdict(nil) == .connection)
+        #expect(verdict(503) == nil && verdict(429) == nil)
+        #expect(verdict(200, #"{"data":{"limit_remaining":null}}"#) == nil)
+        #expect(verdict(200, #"{"data":{"limit_remaining":3.5}}"#) == nil)
+        #expect(verdict(200, #"{"data":{"limit_remaining":0}}"#) == .credits)
+        #expect(verdict(200, "not json") == nil)
+    }
+}

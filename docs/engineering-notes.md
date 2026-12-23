@@ -28,11 +28,11 @@ The default signing identity is `Apple Development`. Override `SIGN_IDENTITY` fo
 - **First run.** A new owner gets a setup: welcome, the three permissions, a model, one practice request, then the mark flies up to where the control lives. `--setup [welcome|access|model|practice|ready]` shows it again from that step. The practice is one button: “Try it” hands the real agent one request, “Put lunch with Sam on Friday at noon”, on a small calendar that belongs to the setup. Nothing is typed or said there. The calendar runs as a separate small app inside the bundle (`Contents/Helpers/Skynoob Practice.app`, the same program under another bundle ID), because screenshots leave out every window that shares Skynoob's own identity. It reports what was added on its standard output, and the setup believes that rather than the agent's “done”. The agent is only given the controls of ordinary windows, so the calendar comes to the front as one while the agent works and floats over the setup again afterwards. The agent's written answer is not shown during the practice, and a first attempt that adds nothing is tried once more without a word. `--setup practice --try` presses the button by itself. Checked on 20 December 2026 on the signed build, button press only, Clef Flash through OpenRouter: one run failed before the calendar had its own identity (the model never saw it) and one while the calendar still floated (the model was given none of its controls); after both fixes 5 of 5 runs added the event, the calendar reporting it about 2.5 to 3.5 s after the press (polled twice a second), and a sixth pressed on the real button went on to the last screen with no window left behind. The second attempt was not seen live. The music is synthesised in the app (`Ambience.swift`); the mute button in the corner is remembered.
 - **Look.** The mark is Orbit, a glass sphere with a tilted ring and a small moon riding it, in Ember: gold to amber on a near-black brown. While it works the globe stays upright and the rings carry the action: they swell, lights chase round them and the moon laps faster, while on the globe the three dots rise in turn, its weather drifts and its inner light breathes. The app draws its own icon and the installer's background (`--art FOLDER`), which `build.sh` and `dmg.sh` use, so they always match the mark on screen.
 
-- **Use.** Hover over Nimbus to reveal the glass field without taking focus. Click to type, or click the mic to listen. The bars respond to your voice. Click the orb to switch back to typing, or the square to stop. Drag to move it. Click **⋯** beside the mic, or right-click or Control-click Nimbus for options. Errors appear in separate pills. To mute the chimes, choose **Settings → Sound effects**. **Type a request** opens the same inline field. Press Return to send, or click the mic to switch to voice. Work starts on the first clear words. Before something that cannot be undone and reaches other people, spends money or destroys data, the model asks one yes-or-no question and waits; that is the model's call, not a keyword list. The microphone uses system voice processing to cancel the Mac’s own audio. If echo cancellation can’t start, the mic stays off and a notice explains why. Voices that do not come from the Mac, such as a TV or other people, are still heard; right-click → **Microphone mode…** opens the system picker where Voice Isolation reduces them.
+- **Use.** Hover over Nimbus to reveal the glass field without taking focus. Click to type, or click the mic to listen. The bars respond to your voice. Click the orb to switch back to typing, or the square to stop. Drag to move it. Click **⋯** beside the mic, or right-click or Control-click Nimbus for options. Errors appear in separate pills. To mute the chimes, choose **Settings → Sound effects**. **Type a request** opens the same inline field. Press Return to send, or click the mic to switch to voice. Work starts on the first clear words. Before something that cannot be undone and reaches other people, spends money or destroys data, the model asks one yes-or-no question and waits; that is the model's call, not a keyword list. The microphone uses system voice processing to cancel the Mac’s own audio. If echo cancellation can’t start, the mic stays off and a notice explains why. Voices that do not come from the Mac, such as a TV or other people, are still heard; right-click → **Voice → Microphone mode…** opens the system picker where Voice Isolation reduces them.
 - **Change direction.** Speak a correction or type it in **Update task** and press Return. Skynoob keeps the goal, earlier corrections, results and queue, drops the unfinished plan and looks again. **Reply to Skynoob** answers the current question. If the task or question changes under a draft, Return keeps it unsent. Clear the field to start again. **⋯ → Replace task** pauses the old queue and starts a separate request; **Sessions → Queue a request** adds one instead.
 - **Interrupt or take over.** Move the mouse over the active target to release held input and pause. After 500 ms without further movement there, work can continue from a new picture. Moving does not answer a question or erase a scheduled check. A fresh click or keystroke in a target app, including one being watched, pauses the **whole queue** until you resume it in **Sessions**. Using other apps does not cancel work. Partial actions may already have reached the app; Skynoob reports that uncertainty instead of replaying commands.
 - **Stop.** Press Escape **once**, even while typing in Nimbus, or use the square. This stops work and listening without quitting. Saying “stop” or “cancel” alone also stops; “wait” alone pauses work but keeps listening. Only mouse movement allows automatic continuation.
-- **Dictation.** Right-click Nimbus → **Settings → Dictation…**. Automatic matches the Mac’s region when an accent for its language is installed for both speech engines. Pick another installed accent if it suits your voice better. Edit the local vocabulary (one short phrase per line, up to 100); clear it to turn hints off. Saving a change restarts listening. Skynoob reserves the installed accent for both speech engines before listening, without downloading speech assets. Apple Dictation can revise words until the parallel stop recogniser marks the end of a phrase. Only the timing and lone interruptions come from that recogniser; planning still starts on the first partial words. `--tune accurate=0` compares the original system locale, frequent finals and no hints.
+- **Dictation.** Right-click Nimbus → **Voice → Dictation…**. Automatic matches the Mac’s region when an accent for its language is installed for both speech engines. Pick another installed accent if it suits your voice better. Edit the local vocabulary (one short phrase per line, up to 100); clear it to turn hints off. Saving a change restarts listening. Skynoob reserves the installed accent for both speech engines before listening. Speech the Mac does not have yet is downloaded once, in the setup or when listening first starts. Apple Dictation can revise words until the parallel stop recogniser marks the end of a phrase. Only the timing and lone interruptions come from that recogniser; planning still starts on the first partial words. `--tune accurate=0` compares the original system locale, frequent finals and no hints.
 - **On-screen replies.** Answers and confirmation questions appear in glass next to what they refer to. Replies and labels render Markdown locally, including emphasis, lists, headings, quotes and code. Links display their text without opening anything. Without a position, Skynoob uses the last target or your pointer when the reply starts. Hover and click the upper-left **×** to dismiss. Closing a question cancels the pending request. Right-click the mic to page through long replies. A new request replaces the reply. Answer a confirmation by speaking or with **Reply to Skynoob**.
 - **Drawings.** Ask “Circle the button and show me what it does” or “Highlight the total.” The model can draw freehand, lines, arrows, circles, boxes, polygons and highlights with seven pens, and write labels next to what it means. Marks follow their window, stay out of screenshots sent to the model and let clicks pass through. They have no countdown: they hide with their window and are removed when it closes. Hover a mark and click its upper-left **×**, ask to erase it, or right-click the mic to erase one, the front window’s drawings or all of them. Stopping clears the overlay.
 - **Models.** Default: GPT-6.1 Terra through a ChatGPT login. **Log in with ChatGPT** in the setup or under **Model** opens ChatGPT's own login in the browser and gives Skynoob its own login (kept in the login Keychain, renewed by Skynoob, listed under its own name at `chatgpt.com/settings/usage`). Without one, the sign-in GG Coder keeps in `~/.gg/auth.json` is used (read only; GG Coder's own code renews it). The setup offers two ways in and no model choice: ChatGPT, or an OpenRouter key (marked Recommended). With a key and no ChatGPT login, Jev picks and GPT-6.1 Terra writes through OpenRouter, so a key alone does everything. Added 20 December 2026: the request is accepted by ChatGPT's login page under the name Skynoob and the parts are tested (`SignInTests`), but no full login in the browser, and no request on a key alone, has been run yet. Optional: Jev 1.16 through OpenRouter races the selected model on every look and wins when a click or scroll is enough; it is faster and has clicked the wrong neighbouring button in every check so far. Clef Flash is a different picker with the same handoff. Added 20 December 2026: right-click Nimbus → **Model** lists the models as one choice and, below them, Jev and Clef Flash as on or off beside whichever model is chosen, GPT-6.1 Terra or one you added (`--picker clef-flash`, with `--brain model:Name` for the model; the older `--brain clef-flash` still means Clef Flash with GPT). Such a run is recorded as, for example, `Clef Flash + Haiku`, and both services receive every look. With a key, no ChatGPT login and no added model chosen, Jev stays on, because that writer is only reached behind a picker. Clef Flash sees the screenshot and chooses among controls located by the Mac for that picture, rather than predicting a box. Uncertain or missing targets go to the selected model. **Last request** shows which model supplied the steps, and `--stats` counts why a picker handed over (`think`, `unsure`, `no target`, `not listed`: labels only). Use `--probe point --with clef-flash --mask` to test the picker without a writer or actual clicks; each of its lines also gives the input tokens the service reported and the size in bytes of each part of the request. The OpenRouter key is kept in the login Keychain and is reused only at `https://openrouter.ai/api/v1`. Added services have one key per endpoint, including scheme, port and base path. If you used a build with host-only keys, re-enter the key once with **Add a model…**. Old keys are left untouched because their endpoint cannot be verified. While you talk up to four questions overlap, roughly two a second, so a spoken request uses several times more model calls than a typed one.
@@ -1275,3 +1275,394 @@ Both arms got the same `compare` run wrong (the dearer room marked). The service
 **The end-of-speech model** was not added. It needs the owner's own voice to say anything more than the offline trial did, it would add a 17 MB third-party model to the app and a line to the run log, and the same log now says the owner pauses mid-request in three requests of five, which is the case it got wrong most.
 
 **Also changed.** The race takes `side` in an arm's switches (the drawn screen made smaller, as the app would send it). The race's ledger had its caps raised as above. Older tests that script one decision reply a look and count the calls are kept on `listfirst=0`, the single question they were written for; the two-question path has its own tests.
+
+### Three areas from the first live runs with controls first — 22 December 2026, evening
+
+The owner used the rebuilt copy, said it felt faster and asked for three areas to be worked on, paid tests allowed: later steps in longer requests, heavy screenshots, and the looks thrown away while they pause. Four kinds of evidence below, kept apart: **the owner's run log** (live speech, timings and labels only), **the race** (the real loop and both real models on drawn screens of 190 KB, typed), **the real-window check** (`--probe list`, real apps opened for it with generated content, each window photographed by itself, nothing clicked) and **a count of controls** (`--probe top`, no model).
+
+**The live log on that build.** 8 spoken requests, all finished, 17 actions, none failed, every call answered. First action a median 1314 ms after the voice (860 to 2184, 7 timed requests) against 2300 ms (10) and 2217 ms (5) on the two builds before. The list answer came back in a median 612 ms (21 answers), the pictured one in 1544 ms (12), the writer's reply in 2000 ms (15). The list answer led the step 4 times, and those requests acted 0.86 to 1.0 s after the voice; 15 of 21 list answers handed over (11 unsure of the action, 4 `think`). Time from one step ending to the next, all 24 requests of 21 and 22 December: 2389 ms when the writer led it (12 steps), 1540 ms when the pictured decision did (8), 825 ms from the list (1).
+
+**Later steps.**
+
+- *The writer was asked late after a quick step.* While a kept plan is still being written (`carry`), the next look's writer got the 650 ms head start instead of being asked at once. With controls first the list answer comes back before that, hands over, and nothing starts the writer until the timer: on the new build it happened on 3 looks, all 3 needed the writer, each waited 651 ms. `beside` (on by default) asks that writer at once as well. A writer's reply to the newer picture still waits for the kept plan, as before.
+- *Whole turns spent on `wait`.* 4 of the 25 later steps in the live log were a `wait`, 11% of the time between steps: the look is taken 150 ms after a step when nothing has changed by then, a page that only starts to change later is photographed too early, and the writer spends a turn to say so. Not changed. Retaking a look when the screen changes after its picture would cost about a second wherever the first picture was good enough, which on pages that keep loading pictures is most of the time, and asking speculatively would pay for a second set of calls on those same pages; the browser's own "loading" state is the `loaded` switch, which stays off by the owner's earlier word.
+- *A hint for the next step, tried and removed.* The writer could end a reply with `then WORDS`, the step it expects after the next screenshot, and the decision model was told so on that look. In a trial of six runs the writer wrote none: its replies either end in `done` or are overtaken by the decision model. And where the next target can be named ahead, the decision model finds it from the request anyway (in the race it leads later steps from the list at 0.53 to 0.61 s); where it hands over, the target depends on a screen nobody has seen yet. The command, the instruction line and the switch are gone again.
+
+**Heavy screenshots.** Live requests with a picture were a median 281 KB (350 at the 90th percentile, 378 the largest) and took 318 ms to send (534 at the 90th). The line that evening: 24 Mbit/s up, 40 ms idle latency, and 2.1 s of latency once the uplink is saturated, so anything queued behind a picture waits. In the race the time to send did follow the size: 256 ms for 202 KB and 114 ms for 104 KB.
+
+| typed, 11 tasks three times, every run correct (33/33 an arm) | request | sent in | decision with picture | writer's reply | first action | finished, median (p90) |
+| - | -: | -: | -: | -: | -: | -: |
+| `quality=0.7`, the default until now | 202 KB | 256 ms | 1307 ms | 1829 ms | 591 ms | 2066 ms (3785) |
+| `quality=0.5`, the default from here | 104 KB | 114 ms | 1093 ms | 1632 ms | 655 ms | **1820 ms** (3428) |
+| the same with `beside` | 104 KB | 135 ms | 1100 ms | 1562 ms | 609 ms | **1734 ms** (2963) |
+
+Summed task medians 26.6 s, 23.0 s and 22.0 s. The first action does not move because it comes from the list, which carries no picture. `beside` cost 2.27 writer starts a request against 2.06. An earlier race the same evening (6 multi-step tasks four times, 24/24 correct an arm): finished 2510 ms at 0.7, 2095 ms at 0.5, and 2240 ms for `beside` at 0.7 with a worse 90th percentile (3925 against 3505) and 2.67 writer starts against 2.12; `beside` is the smaller and the noisier of the two gains.
+
+What had kept `quality` at 0.7 was that nothing showed small text stays readable. The real-window check, both weights in turn, on a generated page of 36 links and 12 small buttons in 11-pixel type (Safari, the page alone) and on Calculator, Dictionary and Font Book; "right" is a first command that is a click inside the control's real frame:
+
+| asked to click a named control, with the picture | `quality=0.7` | `quality=0.5` |
+| - | -: | -: |
+| writer, small-type page | 48 of 48 | 32 of 32 |
+| writer, three apps | 64 of 69 | 43 of 46 |
+| decision model, small-type page | 25 of 64 | 44 of 96 |
+| decision model, three apps | 91 of 161 | 68 of 130 |
+
+No difference either way that these counts can show. What they do show again is how weak the decision model's pictured answer is on small real controls, about half right at either weight and less on small type, which is what the list going first and `Trust` are for. **What is not shown:** the pictures in this check are one window on an empty screen (19 to 53 KB), lighter than the owner's screens, and nothing here is live use. `--tune quality=0.7` is the older weight.
+
+`--probe list` takes `--writer` with `--sight` since that day, which asks the writer through the owner's sign-in instead of the decision model.
+
+**The looks thrown away during pauses.** 7 of 8 requests on the new build were asked about before the words had settled, 19 looks in all, because a real silence of 0.11 to 0.2 s ends a request and people pause that long between phrases. Measured, it costs little: the look that is used starts a median 153 ms after the voice stops (201 at the 90th percentile), a thrown-away look ran a median 193 ms, and of the 48 calls started for them 4 were answered. Requests sent right after two or more cancelled pictures did take longer to send (524 against 352 ms to the decision model, 343 against 212 ms to the writer, six cases each), which fits the line's behaviour under load. Holding the pictures back for a moment at such a silence would save that and cost the same moment on every real end, so nothing was changed. The earlier idea of an end-of-speech model has nothing left to win here: the end is already found in 0.15 s.
+
+**A sure list step that waited for the picture.** One live request had a list answer of 0.98 for a click and still acted only when the pictured answer came, 0.76 s later: the third rule (`WindowControls.onTop`) had not passed it. `--probe top` counts, in the front window of each running app, how many listed controls pass and what kind of thing the app named instead; counts and kinds, never a label. In the owner's Brave window 84 of 100 passed: 9 tabs and 4 toolbar menus did not, the app naming a group or link 12 to 16 times their size at their point. Letting a step through when what was named is a small strip around the control and holds the control was tried: it let none of them through, because the group Brave names is neither above nor below the tab in its tree, and it was taken out again. On the generated page the rule as it stands flagged all 20 controls under a banner whether or not accessibility could see the banner (one with text and a button, one hidden from it, one plain box) and passed 99 of 101 without one. So tabs and toolbar menus in that browser wait for the picture: slower, not wrong. An attempt in the run log now carries `covered` when that happens, so the owner's own use will say how often.
+
+**The ledger.** Two dollars may be held since that evening, 300 millionths a decision call, 6,600 decision calls and 13,000 writer starts: one call for the small-type page cost just over the 200 held for it and stopped the check, and the open hold was written off as `unknown`. At the end of the day: 4766 decision calls, $0.6381 reported, 3031 writer starts, 106.3 cents held.
+
+### Another kind of picture file — 22 December 2026, late
+
+The owner asked whether the screenshot could go as a smaller kind of file. On one real pane of the owner's screen at 1176 pixels (kept on the Mac and deleted afterwards, nothing sent): the JPEG at 0.5 that is sent today is 102 KB and takes 2 ms to make; at about the same sharpness (luminance PSNR 37.4 dB) AVIF is about 40 KB in 32 ms, HEIC 48 KB in 25 ms and WebP 51 KB, in 13 ms at the encoder's quicker setting. PNG is 506 KB.
+
+**What the services take**, asked with real calls (`--probe list --sight`, Calculator, nothing clicked). The decision model's service refuses AVIF and HEIC with HTTP 400 and says it "accepts only base64 data URL images in PNG or JPEG format", which rules out WebP there as well. The writer through the ChatGPT sign-in refuses AVIF and HEIC ("unsupported image format") and accepts WebP. macOS writes JPEG, PNG, HEIC and AVIF itself and does not write WebP.
+
+**WebP for the writer alone, raced** (typed requests, drawn screens of 190 KB grain, 33 runs an arm, all 99 correct; the decision model kept its JPEG and the lighter copy was made off to the side; `JPEG again` is the default a second time, to show the noise):
+
+| arm | writer's request | its upload (90th) | writer's reply | finished (90th) | first action |
+|---|---|---|---|---|---|
+| JPEG, the default | 105 KB | 124 ms (273) | 1464 ms | 1792 ms (2800) | 605 ms |
+| JPEG again | 105 KB | 120 ms (246) | 1527 ms | 1836 ms (2960) | 616 ms |
+| WebP for the writer | 37 KB | 51 ms (115) | 1350 ms | 1792 ms (2753) | 638 ms |
+
+The writer's upload is about 70 ms shorter and its reply about 0.1 s sooner, where the two identical arms differ by 63 ms. The finish does not move at the median and neither does the first action: both mostly come from the decision model, which keeps its JPEG. The trial made the WebP with a command-line encoder on this Mac, which adds the cost of starting a process to every picture; a library inside the app would not.
+
+**Small text on real windows**, the writer asked to click a named control, each window photographed by itself: a generated page of 36 links and 12 buttons in 11-pixel type, 24 of 24 with JPEG and 24 of 24 with WebP; Calculator, Dictionary and Font Book, 24 of 27 against 23 of 27, the misses in both being disabled or already selected controls that it declined to click, and Font Book's search field, which it clicked beside.
+
+### WebP for the writer, built in — 22 December 2026, late
+
+The owner chose to add the encoder. It is libwebp 1.6.0 through the package `SDWebImage/libwebp-Xcode` at exactly 1.6.0 (`Package.resolved` holds the commit; its submodule is Google's own v1.6.0 commit, 4fa2191), linked into the app, which grows by 0.37 MB. Its licence is in `Licenses/` and `build.sh` puts it in the app. `Sources/Agent/LightPicture.swift` makes the file; `--tune webp=0` is the JPEG as before.
+
+**How it runs.** The WebP is started before the JPEG is made, off to the side, so part of its time passes while the look is still reading the controls. Only the ChatGPT writer is sent it; a decision model, an added model and the writer through OpenRouter keep the JPEG. A WebP that cannot be made is a JPEG. A request turned down as a whole (`GPTBrain.turnedDown`), before any command came through, is asked once more with the JPEG, and if that is taken the JPEG is sent for the rest of the run. That second path is tested with scripted refusals, not with the service.
+
+**The encoder's settings**, timed in a release build on two drawn pages of small type at 1176 by 764 (15 runs, medians, 1.4 ms of preparation not included; sharpness is luminance PSNR):
+
+| setting | everyday page | busy page |
+|---|---|---|
+| JPEG 0.5, what was sent | 127 KB, 2.0 ms, 38.0 dB | 332 KB, 3.8 ms, 33.3 dB |
+| WebP 60, method 0 | 86 KB, 9.9 ms, 40.5 dB | 236 KB, 18.4 ms, 35.8 dB |
+| WebP 60, method 2, the default | 73 KB, 18.3 ms, 39.4 dB | 224 KB, 30.1 ms, 35.4 dB |
+| WebP 60, method 4 | 70 KB, 33.4 ms, 39.9 dB | 211 KB, 53.7 ms, 35.9 dB |
+
+At about 1 ms a KB, method 0 and method 2 come out about even and method 4 loses. The encoder's own two-thread mode would save 2 to 3 ms; the package does not switch it on and a build flag for it was not added.
+
+**Raced in the real build** (typed requests, drawn screens of 190 KB grain, 33 runs an arm, all 99 correct):
+
+| arm | writer's request | its upload (90th) | writer's reply | finished, median (90th) | finished, mean | first action |
+|---|---|---|---|---|---|---|
+| JPEG | 105 KB | 161 ms (308) | 1646 ms | 1895 ms (3031) | 2120 ms | 630 ms |
+| JPEG again | 105 KB | 116 ms (279) | 1552 ms | 2043 ms (3047) | 2166 ms | 618 ms |
+| WebP, the default | 37 KB | 29 ms (123) | 1524 ms | 1778 ms (3349) | 2176 ms | 612 ms |
+
+The upload is about 0.1 s shorter. The finish is lowest at the median and no better at the mean or the 90th percentile, so no gain in the whole request is shown. The drawn grain shrinks more as WebP than a real screen does (a real pane went from 102 to 51 KB), so a live upload should gain less than this.
+
+**Small text on real windows**, asked as before: the page of 11-pixel type 24 of 24 with WebP (24 of 24 with JPEG earlier the same day); Calculator, Dictionary and Font Book 23 of 27 against 24 of 27 with JPEG, the same misses as in the trial.
+
+**What is not shown:** the owner's live use. The ledger after the race: 5670 decision calls, $0.7298 reported, 3497 writer starts, 133.5 cents held.
+
+### The small waits in a look and in the input — 22 December 2026, last
+
+From the owner's log on the build before (14 spoken runs): the list of controls kept a look waiting a median 43 ms after its picture; the look after going back took its own picture in 284 ms where the stream has one in 7; a writer's command that was ready waited 40 ms for a pictured answer in 7 of 30 looks that were used; and `Task.sleep` ends 1 to 5 ms late, several times a click. Five switches, each on by default and off with `--tune name=0`:
+
+- `ready`: the controls are read ahead while the words arrive and in the last 60 ms of the wait after a step. What was read is used only if nothing was done since and the windows look the same (`Sketch.swift`: one brightness for every 4 by 4 pixels, judged per app). The window in front and the one being worked in must be unchanged; a window behind that was moving on its own already, such as a playing video, may go on moving.
+- `wide`: eight elements of a window are asked about at once and put back in order, instead of one after another.
+- `history`: the look after going back or forward uses the stream. The wait before it ends 150 ms after the window being worked in last changed, or after 430 ms.
+- `handed`: once the list answer has left a look to others, a writer's command that is ready is taken at once.
+- `brisk`: short waits end on time (`Pause.swift`), and the wait after a shortcut or a scroll is paid only if more input follows.
+
+**Local timings** on a disposable window with scripted input, no model, the final code; a video or another app was moving behind it. Median / 90th percentile in ms, 30 an arm:
+
+| | native, before | native, after | web page, before | web page, after |
+|---|---|---|---|---|
+| look when the words end | 38 / 43 | 26 / 34 | 40 / 46 | 26 / 35 |
+| click | 63 / 66 | 57 / 61 | 63 / 65 | 57 / 63 |
+| click to the next look taken | 196 / 206 | 181 / 188 | 196 / 203 | 179 / 186 |
+| back to the next look taken | 428 / 437 | 351 / 448 | 431 / 438 | 351 / 455 |
+| shortcut | 46 / 47 | 1 / 2 | 45 / 47 | 1 / 2 |
+| scroll, 5 notches | 53 / 56 | 37 / 40 | 53 / 56 | 36 / 39 |
+| typing 40 characters | 123 / 125 | 93 / 93 | 122 / 124 | 93 / 93 |
+
+After going back, the list of controls was out of date in 26 of 60 looks before and in none after. What was read ahead was used in 43 of 60 looks. Going back is slower at the 90th percentile, because a page that takes 330 ms to come back is waited for.
+
+**On a Mac with every core busy** (80 clicks an arm): the first version looked before the click had taken effect 7 times where the old code never did. The wait counted from the start of a click, and a slow click used it up; it now lasts at least 95 ms from the click's end, and that left 1 in 80. The list missed controls 11 times before and twice after. A click's 90th percentile is worse there (109 against 76 ms), its median better (59 against 62).
+
+**Raced** (generated screens, real models; the old switches off against on):
+
+| | runs an arm | correct before / after | first action | finished |
+|---|---|---|---|---|
+| typed, 14 tasks | 56 | 56 / 55 | 626 → 630 ms | 1891 → 1767 ms (mean 2057 → 2095) |
+| simulated speech, 11 tasks | 33 | 33 / 33 | 808 → 852 ms | 2000 → 2106 ms |
+
+No gain in the whole request is shown: the models' own swing from run to run is larger than what these switches save, and the race draws its screens in memory, so reading controls, taking pictures and real input are not in it. The one wrong run was the writer misreading a price table, asked the same way in both arms. The race ran before the wait was corrected, and its new arm still had the change below that was taken out.
+
+**Tried and taken out.** *Compressed requests* (gzip): OpenRouter's decision endpoint refused them twice while the same run uncompressed went through. ChatGPT takes them, and its upload stayed at a median 26 ms with 42 KB cut to 30 (20 runs an arm). *The list question sent ahead of the pictures*: in the owner's log 9 of 34 such questions took over 35 ms to upload, but none of 72 did in a race with 158 KB pictures, and the answer came no sooner (568 against 584 ms, 18 runs an arm).
+
+**What is not shown:** the owner's live use. The ledger after these races: 6586 of 6600 decision calls, $0.8277 reported, 4060 writer starts, 160.9 cents held. Four calls that a refusal left open were entered as `unknown`.
+
+## A job is seen through to its end — December 22, 2026
+
+From the owner's log (build 08:02): a review of the people they follow ended after a click, a wait and one `read`; two follow-ups ended with no action; the next did 12 steps and ended with “I stopped again—sorry. The review isn’t finished, and I haven’t unfollowed anyone yet.” No step had failed. The writer had used `done` to report progress, the loop ended the request on any `done`, and each follow-up was a new request that was shown the old one as “finished”.
+
+Switch `whole`, on by default: `say WORDS` (taken out the same day, below), `resume #ID`, and one check of a `done` that may be only an update. An earlier request is now shown to the model as “ended by you”, whatever the switch.
+
+**Raced** with the writer alone (typed, generated screens, no decision model, nothing charged). `visit` opens ten people one by one and unfollows four; `carryon` is “Continue.” and `complain` is “Why did you stop?” after a job that stopped after one person. “Right” is exactly the right four unfollowed; stray clicks are counted apart.
+
+| | `whole=0` | `whole=1` |
+|---|---|---|
+| `complain`, final code | 0 of 4 went on | 6 of 6 went on, 6 right, 1 with a stray click |
+| `carryon` | 4 of 4 right, 1 with a stray click | 8 of 8 right, 1 with stray clicks |
+| `visit` | 7 of 8 right | 7 of 9 right |
+| 14 everyday tasks, 42 runs an arm | 40 correct, median 2337 ms, mean 2928 | 41 correct, median 2457 ms, mean 3221 |
+
+`visit` shows no gain. The rows for `carryon` and `visit` mix wordings of the check, and the last fix was made after them. The two wrong `visit` runs: one said everyone was reviewed with one person never opened, before the check asked for every item; one unfollowed a fifth person by a click on the wrong row, which no check at the end can undo. Before the last two fixes “Why did you stop?” still ended in an apology: 4 of 4 with only the first version of the check, 1 of 4 when the model looked up its history first.
+
+`compare` takes one more reply, because the writer ends it with words after a click; they are on screen before the check is sent.
+
+**What is not shown:** the owner's live use, speech, and a decision model beside the writer. The early stop itself did not come up in `visit` with the old wording, only in the follow-up. The ledger: decision calls unchanged at 6586 of 6600, 5389 writer starts.
+
+**The same afternoon: “read 3”.** On that build (13:22) the owner's next request did a click, a wait and one `read`, then showed “read 3” and ended. Both of the writer's next replies were 8 tokens long. The line has no position, so it was no command, and a reply without a command is taken as the answer; the check asked once, got the same line and ended the job. The reading's own result had told the writer to “read again from here”. The raw reply is not logged, so whether it was `read 3` or `done read 3` is not known; both are handled now, and so is a bare `done` followed by a command. `read N` goes on where the last reading was. Any other command with a part left out is told to the model as a failed step. After `done`, only reading on is carried out: text in an answer that looks like a click stays text.
+
+**No narration**, by the owner's word: `say` is gone, words after work are held back until the check has passed (streamed drafts too), and the model is told that words after `done` are only an answer or what could not be done. Raced with the writer alone: nine tasks, 27 runs, 26 correct (the miss was `compare` marking the wrong room), and words were shown in the 6 runs that asked a question and in none of the other 21. The new `feed` task (a list read in four goes) was right 3 of 3; the writer did not repeat the “read 3” slip there, so that fix rests on its tests.
+
+**Words said while it works.** The owner's 13:41 run took the job up again (`resume`, live, the first time), did two clicks and opened an app, then ended right after they spoke again. Words said during a job were handed over as the request, with the job as “context only … never resume a superseded goal”. Now the job stands unless those words change, replace or cancel it, every `done` after such words is checked, and an answer to them is shown at once. Raced with the writer alone, “Why did you open that one?” during `visit` (`remark`): `whole=0` ended the job 3 of 3 times with nobody unfollowed, `whole=1` finished it 3 of 3. `replace`, `edit` and `stop` were right 9 of 9 in both arms; a corrected request is checked once more, about 1 to 3 seconds at its end. Showing that answer at once came after this race.
+
+## What it did, and switches that take their time — December 22, 2026
+
+**“How many did you unfollow?”** On build 13:58 the owner had it go through the people they follow: 7.6 minutes, 185 actions, 40 readings. It ended when they said that was enough. The next question took six history lookups and 13.4 s after the voice to answer “1”; the owner had seen about three go. An earlier job was shown to the model by its first step, its last four and its last three notes, 576 bytes of 126 KB for a made-up job of that size, and each lookup fetched 6 KB of a transcript that is mostly what was read, at a whole reply each. Which pages it read is not logged; the sizes say about the first quarter.
+
+Switch `deeds`: the list of what was done goes with the next requests. Raced with the writer alone on a made-up job over 45 people with three unfollowed (typed, nothing charged), `tally` (“How many did you unfollow?”) and `names` (“Who did you unfollow?”), two sets of 8 runs an arm; the second set adds a person judged but not acted on:
+
+| | `deeds=0` | `deeds=1` |
+|---|---|---|
+| Right | 0 of 16 | 16 of 16 |
+| Model replies until the answer | 2 to 10 | 1 |
+
+One of the 16 was marked wrong by the scorer because it added that the last person was only noted; the scorer now allows that.
+
+**“Connect to my personal hotspot.”** The owner saw the cursor go behind the Wi-Fi panel and nothing happen. The run log has eleven clicks in 20 s and a stop. Two findings:
+
+- The cursor's window was at level 25 and what drops down from the menu bar is at 101, so it was drawn behind. It is at 1000 now.
+- Read passively while the owner opened the panel (kinds and actions only, nothing pressed): its rows are switches (`AXCheckBox`, `AXToggle`) that take an accessibility press, and a hit test at a row returns that switch. So the clicks had a target. Joining takes seconds, the switch reads off until then, and on a throwaway panel built the same way every second press called the join off. That this is what happened live is inferred, not recorded: the log keeps no labels and no results.
+
+Raced on a made-up panel whose switch comes on after 5 s (`join`), writer alone, 5 runs an arm: pressed once and left alone in 2 of 5 with `again=0`, 5 of 5 now. One run with Jev beside it: one press, three waits, done at 7.4 s. The decision ledger is at 6591 of 6600.
+
+**A weakness left as it is.** “Why did you stop?” (`complain`) was run eight more times that afternoon. In three of them, all with the new switches on, the writer clicked “Follow” on the person already unfollowed, twice over and over until the looks ran out; on a real page that would follow them again. The two arms send byte-identical text in that task (checked look by look with scripted replies), so the new switches are not the cause.
+
+## A faster Terra without a live session — December 22, 2026
+
+**The question.** `gpt-6.1-terra` takes text and pictures, not live video or voice. So: is there a faster way to ask the same model, without a realtime model?
+
+**Raced** with `--probe race`, the writer alone, `grain=14`, eight tasks, typed requests on generated screens, not live. First action and finish are medians in ms; the four races of the day are put together:
+
+| Arm | Runs | Right | First action (p90) | Finished |
+|---|---|---|---|---|
+| `before` (every speed switch off) | 54 | 54 | 2012 (3155) | 4308 |
+| Terra, standard speed | 90 | 90 | 1823 (2593) | 2133 |
+| Terra, `tier=priority` | 90 | 90 | 1522 (2127) | 1790 |
+| GPT-6.2 Sol, `tier=ultrafast`, effort low | 34 | 33 | 1566 (2729) | 2028 |
+| GPT-6.2 Sol | 14 | 14 | 1992 (3332) | 2128 |
+| GPT-6 Luna | 14 | 13 | 1736 (2791) | 2413 |
+
+`before` ran in two of the four races only. The fast tier's gain at the first action is 301 ms (95% interval 184 to 454, resampled). The reply still names its tier `default`, so the times are the only evidence that it is honoured. OpenAI's price page says Terra in Fast mode uses 2.5 times the plan's included usage, and Sol in Ultrafast 6 times. Two of the races were cut short; every finished run is counted. The owner chose the fast tier for everyone; it is the default now, with a switch under Settings. A tier the account may not use is refused by name (“Unsupported service_tier: …”), and that request is sent again at the standard speed (`FastTier`).
+
+**Tried and dropped.**
+
+- Cache marks. GPT-5.6 and later reuse what they have read only up to a marked place. The ChatGPT sign-in refuses both `prompt_cache_options` and `prompt_cache_breakpoint` (“not supported on this model”). In the owner's log it would not have helped: 1763 ms to the first words with cached tokens (n=213) against 1774 ms without (n=102), at 4,500 to 7,000 tokens. The switch was removed.
+- OpenRouter's `openai/fast` host, at twice the token price. The first three requests answered in 1.6 to 2.2 s, then every one was refused with 401 “Provider returned error” while the `openai` host kept working on the same key. The race keeps its `api…` arms (`host=…`) to try again.
+- GPT-6.3 Astra, which does take video and audio. It cannot be asked without reasoning; at `effort=low` the first action took a median 3706 ms (6 runs, all right), about twice Terra.
+
+**Typing.** 0.5 ms after each character instead of 2 (`--tune keys=2`). 600 characters posted to a throwaway process: 1253 ms before, 340 ms now, three runs each, every character there and in order. Real apps followed on December 23, further down.
+
+**Built the same day.** A start shortcut (Control-Shift-Space, a Carbon hot key, which needs no permission), opening at login, custom instructions for both models (`DirectAgent.standing`), the windows on the displays that are not in the picture, in words (`ScreenLayout.elsewhere`), and recordings of tasks, off until switched on. Checked outside the app: each shortcut registers and its handler runs; a follow-up within 1.5 s stays in the same film, which has no sound. The Settings page was looked at in a separate copy (`--diagnostics --settings-menu`); its rows and the dialog have not been used in the owner's running app, and no second display was attached. Still missing: hearing the Mac's own sound, and controlling another computer.
+
+## The first live run with the fast tier: why it stopped and went in circles — December 22, 2026
+
+Build 16:24, eight spoken requests from 16:27 to 16:38, all logged as finished. With the owner's word the saved session of those requests was read once, from a copy that was then deleted; nothing in the app reads it out. Replies on the largest screens (over 11,000 tokens) took a median 1672 ms (n=16) against 2120 ms earlier that day (n=32); at 8,000 to 11,000 tokens there was no clear difference (1634 against 1659, n=64 and 7). The apps were not the same, so this is no proof of the tier.
+
+- **It gave up before looking.** “I couldn’t open the profile editor” stood in the same reply as the click that opened it, so it was written before the result could be seen. Words after an action ended a job at once. Now, once a job has taken a step in an earlier reply, such words are checked against a new picture.
+- **It took the correction for a new job.** “It already is open” got one click and a bare `done`. A `done` after one or two actions that follows, within a minute, a job that ended with words is now checked once, with that job's number and its last words. (Without the limit of two, a raced `carryon` had carried the job on by hand, was asked, took it up again and ran out of looks.) A reply that acts and ends still ends at once.
+- **It went in circles.** In the banner job two browser tabs were clicked in turn for about 50 s, and later two folders in the file window. On the fifth click that only alternates between two places the model is told so (`Circling`). Nothing is refused.
+- **It misheard.** Two requests had a wrong word in them; one led to a question back, the other to a wrong step. See the names on the screen, below.
+
+An unchecked bare `done` was suspected first and is not the cause: of the day's requests, those whose end was checked were followed by new words within ten seconds as often (6 of 8) as those whose end was not (8 of 12).
+
+All three belong to `whole`; `--tune whole=0` turns them off.
+
+Raced with the writer alone, fast tier, against the build before (typed, generated screens): six everyday tasks 23 of 24 right, median 3002 ms to the end, against 11 of 12 and 2592 ms; `visit`, `carryon` and `complain` 5 of 6 right, median 49700 ms, against 4 of 6 and 46628 ms. Too few runs to call it better or slower; everyday requests took about the same number of looks (1 to 4 before, 1 to 4 now), so no extra check was added to them. The everyday runs mix the code before and after the limit of two. None of the tasks goes in circles, so `Circling` rests on its tests, and none of the three is proven in live use yet.
+
+### Thinking, names on the screen and dead clicks — December 22, 2026, evening
+
+**A little thinking after the words are finished (`effort=low`, was `none`).** Raced on generated screens, typed requests, `grain=14`, fast tier. Medians in ms:
+
+| Race | Setting | Right | First action | Finished | Stray clicks |
+|---|---|---|---|---|---|
+| Writer alone, nine everyday tasks | `none` | 65 of 68 | 1468 | 2729 | 5 |
+| | `low` | 68 of 68 | 1504 | 2421 | 0 |
+| Writer alone, `visit` `carryon` `complain` | `none` | 4 of 9 | | 42654 | 6 |
+| | `low` | 8 of 9 | | 46944 | 0 |
+| Jev and Terra, eight everyday tasks | `none` | 31 of 32 | 732 | 1676 | 2 |
+| | `low` | 32 of 32 | 676 | 1473 | 0 |
+| Jev and Terra, `visit` `carryon` `complain` | `none` | 4 of 9 | | 47895 | 22 |
+| | `low` | 8 of 9 | | 55481 | 7 |
+
+Task by task, writer alone, `low` took 23 ms longer to the first action and 16 ms less to the end: no difference that could be told from chance. Long jobs take longer because they are carried through instead of ending early. The weak spot was sums: `compare` (the cheapest room, with a fee) failed in 26 of the day’s and earlier days’ 160 runs that were not set to `low`, on many builds and some for other reasons, and in none of the 16 runs of the first row with it, against 3 of 16 without. While the owner is still talking the writer is asked without thinking, as before; almost no live look is of that kind. Thinking only after a failed step or in a long job was tried first and dropped: the slip in `compare` is made on the first look. Through OpenRouter alone, with nothing said about effort, 12 of 12 were right, so nothing is sent there.
+
+**Names on the screen for the dictation engine (`hints`).** The engine takes a list of phrases to expect. It now gets the owner's own list, then up to 80 names from the windows in front. With synthetic voices from files, Australian English: 135 of 174 names right against 93, and 39 wrong words of 516 in ordinary sentences either way. “Open my ex profile” from the live run was reproduced and becomes “open my X profile”. A list set while listening is ignored until `finalize(through:)`, which is therefore called, in a pause only. Through the real speaker and microphone (`--hear --open-mic`, one synthetic voice): nine phrases with a window of names open, “Ghostty” was right with names and “Gosti” without, the other names came out the same or nearly so; and with the window opened only after listening had begun, “Ghostty” was right twice of twice against none of two. Clearing the list under **Settings → Dictation…** turns these off too. Not measured: a person speaking, a noisy room.
+
+**The same dead place again and again.** One of the raced jobs pressed “Follow” on a row that needed nothing seven times, a look each time. The third such click in a row is now pointed out (`Circling.again`), in words that leave a stepper or a “Next” button alone. A click that fails each time counts too. It rests on its tests.
+
+**A reply that never ended.** One raced job stood still for over two minutes at a full processor core. The writer had given its first command and then drifted into blank space without end; the second ask that covers a late reply stands down once a command has come, and nothing else limited it. A reply is now over after 600 characters in a row that say nothing (`CommandReader.adrift`): what was done stands, the unfinished line is dropped, the connection is closed and the job looks again; a reply that had done nothing is asked again. The live log has no such case in 1,883 calls to the models.
+
+**The finished build, raced once more** (Jev and Terra, all of the above in it): `compare`, `banner` and `favorites` 12 of 12 right, first action a median 654 ms; `visit`, `carryon` and `complain` 11 of 12, one stray click in all, median 51634 ms, no reply left hanging. In one of them the job opened the same profile and went back again and again until `Circling` said so, and then read each page and finished. None of this is live use.
+
+**Tried and dropped.** Sending the picture from before the last action beside the new one: everyday tasks 19 of 20 either way, long jobs 1 of 5 right with 34 stray clicks against 3 of 4 with none.
+
+**A wrong message.** OpenRouter's 401 “Provider returned error” means the host behind it failed, not the key. It now says the service is down.
+
+### Pop-ups, dead clicks, named buttons and everyday commands — night of December 22 to 23, 2026
+
+Four changes. All runs here are typed or simulated-speech requests on one disposable full-screen window with native controls, the owner's setup (Jev and Terra), nobody at the Mac. None of it is live use.
+
+**A window above the ordinary level (`WindowKey.marked`).** Only windows at level 0 were read, so an alert or a palette had no names on the list and the buttons behind it did: Jev pressed Open for Save twice in two. The windows that the app in front, or the one being worked in, floats above the rest are now read and hide what is behind them. Menu bars, other apps' overlays and a sheet of glass over the whole display are left out. An alert with Open, Cancel and Save over a window with the same names: Save in the alert 4 of 4 times without a model (86 to 94 ms), and in the one run with the model asked (`named=0`, 696 ms).
+
+**A control named outright (`named`) and everyday commands (`instant`).** From the request to the right press, in ms:
+
+| Request | Before | Now |
+|---|---|---|
+| “Click the Save button”, typed | 720 (median of the evening's rounds), 760 and 1102 tonight | 90 to 103, 8 runs |
+| The same, spoken (simulated), after the last word | 886, 989 (missed the button), 1059 | 632, 636, 638 |
+| “Open a new tab”, typed | not timed | 38 to 49, 5 runs |
+| “Undo”, typed | not timed | 38 to 41, 3 runs |
+| “Click the Save button for the second report”, two of that name | the model | the model: 668 and 719, right both times |
+
+What is left when spoken is the wait for the end of the words (500 ms without a change), which is unchanged. `--probe names`, read-only, on the windows that could be read that night: 47 of 52 names in Brave and 24 of 26 in GG Coder were the only one; reading a window to its end took 198 and 50 ms, the menus 2 to 10 ms. The usual list is cut short in a browser, so the longer read is paid only once a single match has been found.
+
+**A click that changed nothing (`missed`).** The frame before an input and the one after the settle are compared pixel by pixel. On a button that answers only to its second click (“Follow Bo Lindt”):
+
+| Build | Followed |
+|---|---|
+| `missed=0` | 0 of 1 |
+| The note alone | 1 of 2 |
+| The note, and the writer asked | 0 of 3: the `done` kept from before the click ended the job |
+| That `done` no longer used, and an end right after a dead click looked into once | 4 of 4 |
+
+A button that works and shows nothing was pressed once, not twice, in 3 of 3 runs; saying “done” took 2.0 to 2.2 s against about 1.4 s for one that shows something. Freefall refuses `done` instead, which cost it about 3 s when it was wrong. A blinking caret, a video or a clock with seconds counts as a change, so on a busy screen the note is simply not given.
+
+**Raced** all the same, for harm: nine everyday tasks 18 of 18 right with and without it, first action a median 612 and 618 ms. Long jobs over the night's four races 10 of 14 with it and 11 of 13 without; the note never fired in any of them, so that difference is chance.
+
+### What had not been tried: Settings, a second screen, fast typing, the Mac's own sound — December 23, 2026
+
+Nobody spoke and the owner's running copy was not touched. Throwaway windows and separate copies of apps throughout.
+
+**Fast typing in real apps.** 639 characters (doubled letters, quotes, accents, Chinese, an emoji, new lines) typed by `Hands` into separate copies started for this, each reporting what it got.
+
+| App | Before, 0.5 ms | Before, 2 ms | Now |
+|---|---|---|---|
+| TextEdit | 5 of 5 | 5 of 5 | 3 of 3 |
+| Brave, text box | 6 of 6 | 4 of 4 | 3 of 3 |
+| Brave, rich text box | 3 of 3 | 2 of 2 | 3 of 3 |
+| Brave, a page that takes 4 ms a key | 3 of 9 | 0 of 8 | 10 of 10 (5 at each wait) |
+| VS Code | 9 of 9 | 3 of 8 | 10 of 10 (5 at each wait) |
+| Ghostty, in front, once its window is open | not tried | not tried | 6 of 6 |
+
+The fault was a full stop typed after a word (“Bookkeeper. Aaron”). macOS turns a second space into one, and asks the app what stands before the cursor; an app that lags answers with the space before last. A space now travels with the letter beside it, which also saves about 15%: 350 ms against 420. A page that takes key presses itself instead of using a text field gets the letter and not the space (tried on a made-up page); `key space` still reaches it. A process that quits the moment it has typed loses the last few characters: only a test does that.
+
+**A second screen**, made in software (`CGVirtualDisplay`, 1920x1080, to the right). The app in front on it: a named button 87 to 99 ms (3 runs), a new tab 35 and 39 ms, the same button with the model asked 653 to 972 ms in 4 runs and 2750 in one. “On my other screen, click the Save button”, asked with the first screen in front: right 3 of 3, 3.1 to 5.5 s, one look more than usual. A real second monitor has still not been tried. Two rounds before these had the wrong window in use and are not counted. In them the model, seeing nothing happen, opened the owner's Safari and pressed New Tab in it: a test that lets a model loose has to end the moment another app comes forward, not a second later.
+
+**Settings**, in a copy with its own preferences: every shortcut choice is kept, the switches for login, recordings and hearing the Mac go on and off, and the instructions dialog saves, says when the text is too long, and Cancel keeps the old text. Not pressed: Fast ChatGPT replies. No shortcut was pressed on the keyboard.
+
+**The Mac's own sound.** A sentence of ten seconds played at 3% volume came back word for word, the first words 1.2 s after it began. Asked about it: “Margaret Doyle” after 2.3 s and “£9,000” after 4.5 s, both right; with the switch off it said it had no record. The processor: 0.4% with nothing playing, 6.0 to 6.8% against 5.2% for the whole app while it played. Not tried: a real call, music, several voices, or whether a second recogniser slows the owner's own dictation.
+
+### Two questions from the owner's live log: pauses, and instant clicks that never ran — December 23, 2026
+
+41 spoken requests between 01:02 and 02:02, from `runs.jsonl` alone; no words of theirs were read.
+
+**Instant clicks (`named`, `instant`) ran in none of the first 38.** They take a request that is one plain command and nothing else. 23 of the 38 had no action at all (questions and talk), 13 took two steps or more, and the two with a single step came out of 16 and 21 s of talking. Nothing was found broken; the shortcut does not fit how the owner asks.
+
+**Pauses.** Nearly all are written by the writer, at the end of a reply after a click or a key, a median 1.2 s.
+
+| Requests | Jobs with actions | Pauses, share of steps | Pauses and replies that were only a pause, share of the working time |
+|---|---|---|---|
+| December 22, two builds | 14 | 18% | 11% |
+| December 23, 01:34 to 01:54, while test windows of ours lay over the screen | 6 | 43% | 41% |
+| December 23, the rest | 12 | 28% | 26% (35 of 135 s) |
+
+The middle row is spoilt by our own tests and says nothing about Skynoob. `effort=low` is not the cause: raced on drawn screens, 14 runs with it asked for no pause and 13 with `none` for four; saying on the click and key lines that no pause is needed changed nothing there and is not in the code. Drawn screens are ready at once, so the race cannot show a slow page. What is left is that real pages are slow or that the kind of job differs; the log does not tell, because it does not say when the screen had come to rest. Ending a pause as soon as the screen has changed and is still again is the next section. The race now lists the pauses asked for (`waits`), and a `--probe` run no longer shows an orb.
+
+### A pause that ends when what it waited for has come (`ripe`) — December 23, 2026
+
+A pause at the end of a reply ends once the window being worked in looks different from the last input or look and has then stood still for 0.4 s (`Eyes.ripen`, `Watch.settled`). It is never longer than asked. It is the whole pause when nothing changes, while anything in that window keeps moving, when another command follows it in the same reply, and when 2 s or more was asked for, which may be the owner's own “wait two seconds”. The share of the screen the stream reports as redrawn is no use for this: with one small animation in the window in front it was 56% at every frame, so the window is compared picture by picture (`Sketch`, 0.09 ms a frame).
+
+**Measured** on 70 clicks on links and buttons of 36 public sites, in an invisible browser with an empty profile, every frame kept for 5 to 6 s. The 0.4 s was picked on the first 25 clicks and checked on the other 45, on other sites. “Different” is a look with more than 5% of the picture unlike what the whole pause would have shown; a wasted look is taken to cost 1.4 s.
+
+| Pause asked for | Ended early | Saved, mean of all 70 | Different look | Left after paying for those |
+|---|---|---|---|---|
+| 750 ms | 30 | 113 ms | 3 | 53 ms |
+| 1,200 ms | 44 | 352 ms | 6 | 232 ms |
+| 1,500 ms | 51 | 555 ms | 8 | 395 ms |
+
+Stillness of 0.2 and 0.3 s saved more and looked at half-drawn pages up to twice as often; 0.5 s saved less. Asking for a bigger change first did not help. The same frames put through the app's own code ended at the same moment as the experiment in 204 of 210 cases. On the live screen stream, watching only, nothing was ended that should not have been; `Task.sleep` ran a mean 46 ms over a 1.9 s pause and the strict timer used now 0 to 2 ms.
+
+By these numbers a job with as many pauses as the owner's (26% of its working time) gets about 5% shorter. Not proven live: no spoken request has used it yet, the pages were loaded without a window, and apps other than a browser were not tried. The run log now has `asked` beside `ms` for each such pause, so the owner's own use will tell. One attempt used a visible browser meant to stay behind; it came to the front for about 20 s and was closed. Use `--headless=new` for page tests.
+
+### Doing it while they talk (`during`) — December 23, 2026
+
+The owner: “It does things as soon as possible. As soon as I talk. Not after, but during.” Their example, “pause the video … oh actually keep the video playing”, should pause it, do the rest, and set it playing again.
+
+**Why it waited.** In five requests that afternoon 17 of the 19 looks taken while they talked were thrown away. Work began only at a pause (`ahead` was switched off on December 21), and carrying on after one cancelled the run, with everything under way, and took a slow one-off picture (a median 327 ms against 26). Now the words so far are asked about as they arrive, an answer stands when they have only gone on, and later words put right what they take back.
+
+**Raced**, spoken word by word at three words a second on drawn screens, `|` being 0.8 s of silence; both models, 5 runs an arm, a median; not live. How long after its own words each step came:
+
+| Request | Before | Now | Right, before and now |
+|---|---|---|---|
+| “Pause the video and then go to Favorites and then open the second one on the list.” | 5.2, 4.1, 2.6 s | 0.5, 0.4, 0.3 s | 5 of 5, 5 of 5 |
+| “Pause the video and then go to Favorites and open the second one \| oh actually keep the video playing.” | 4.0, 5.5, 4.2, then play 0.7 s | 0.5, 0.5, 0.4, then play 0.8 s | 5 of 5, 5 of 5 |
+| “Search for lighthouse \| keepers of Maine.” (typed and sent) | 3.4 s | 2.1 s | 5 of 5, 5 of 5 |
+| “Send this one to Sam \| oh no wait, send it to Alex instead.” | sent to Sam as well in one run | asked first, every time | 4 of 5, 5 of 5 |
+
+An earlier build sent it to Sam and then to Alex in one run of three: a decision model does not always leave sending to the writer. It is now asked whether its step can be put right (`undo`): 0.94 and more for pausing, opening and searching, 0.73 and less for sending. Under 0.8 the step waits for the end and goes to the writer.
+
+**With the writer alone.** Partway through, OpenRouter answered 402, out of credit: the tests of that afternoon had used about 0.12 dollars by the service's own count and up to 0.1 more unreported. The app then works with ChatGPT alone, and so did the rest of the tests (2 runs an arm). Each step came 1.7 to 2.9 s after its words, against 5.1 to 6.7 s. One run typed “lighthouse” while the rest was still being said, so text that ends where their words ended is no longer typed; 2 of 2 after that. Ten everyday requests, spoken: 20 of 20 right with and without it. Changing or stopping a request, a remark in the middle of a long job and a long job: 10 of 10 with and without it.
+
+**What it costs.** For a long spoken request about four times the questions: 35 decision calls against 8, and with the writer alone 11 to 16 ChatGPT requests against 3 or 4. Short ones, 2 to 4 against 1 or 2.
+
+Not proven live: the owner's own voice, real apps, and what a recogniser that takes back several words does to a step already done.
+
+### New words after a reading (`joined`) — December 23, 2026
+
+The first live request with both models: 7 actions, none failed, the first 15.1 s before the voice ended. One stretch was slow: after a reading, the next words took 3.6 s to become a click. Every look after a reading went to the writer alone, which holds what was read, even when the owner had said something new.
+
+**Raced**, spoken, drawn screens, both models, 6 runs an arm, a median; the reading itself is planned by the race so that every run goes on from the same place; not live. How long after “now open Ola Berg” it was opened:
+
+| Request | Before | Now | Right, before and now |
+|---|---|---|---|
+| “Read through everyone in this list and tell me how many garden \\| \\| now open Ola Berg \\| and then go back to the list.” | 1.7 s | 0.1 s | 6 of 6, 6 of 6 |
+| The same, with the recogniser starting a new stretch after the pause | 1.6 s | 0.1 s | 6 of 6, 6 of 6 |
+| “… and open the one who grows moss \\| and then open Ola Berg.” (the order must hold) | | | 6 of 6, 6 of 6 |
+
+What did not work: asking the decision model about the whole request (8 runs an arm, 1.7 s against 1.6: it chose to wait, because the count was still owed), and telling it in words to ignore that (1.6 against 1.8). Giving it the new words alone did, but then it opened the second thing first in 1 run of 5 until the earlier words came with the rule that their unfinished steps go first.
+
+**Found on the way.** When the pause is over a second and an earlier step is still to come, “and then open Ola Berg” was taken as an update and done first: 1 of 6 right with and without `joined` (`behind`); put right below. Also seen: “Read through everyone …” sometimes opens the first person before the sentence is over.
+
+### Nothing thrown away for a pause or a corrected word (`onward`) — December 23, 2026
+
+Eight live requests on the build with `joined`: 20 actions, one failed, none with new words after a reading, so `joined` is still not proven live. In the longest, nothing happened for 7 s while the owner talked: five times in a row the answers under way were cancelled, some because they went on after a pause of over half a second, some because the recogniser had put an earlier word right. The writer needs 1.4 s and never got it.
+
+**Raced**, spoken, drawn screens, both models, not live. “Mark just the cheapest room for seven people for three hours, counting the one-time setup fee. I don't want to book anything yet because …”, 13 s of speech:
+
+| | Before | Now |
+|---|---|---|
+| In one go, every third update with a word wrong that the next one puts right (`reword`): marked, from the end of the voice | 1.7 to 4.0 s after | 5.3 to 6.3 s before |
+| In four bits with pauses (`ramble`): right | 5 of 8 | 8 of 8, then 3 of 7 and 5 of 7 (below) |
+| “… and open the one who grows moss (1.6 s) and then open Ola Berg” (`behind`): in the right order | 1 of 10 | 5 of 5 |
+| Changing a request, replacing it, stopping it, a sending changed at the last moment | 16 of 16 | 16 of 16 |
+
+**Wrong picks while they talk.** The answers that used to be thrown away were written with no reasoning (`early=none`), and some did the sum wrong with all the figures heard: 2 of 14, against 0 of 14 with `early=low`, which came about 0.1 s later. `low` is now used. What is left (2 of 7 `ramble`) is the cheapest room picked before “counting the setup fee” had been said, as `during` means it to; this drawn page has no way to put a mark right.
+
+**A gap a test found.** A step marked as one that cannot be put right, in a plan whose request had since grown, was still carried out if the pause came before it. It now waits for the whole request like the rest.

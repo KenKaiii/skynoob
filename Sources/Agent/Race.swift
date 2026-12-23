@@ -10,15 +10,66 @@ package enum Race {
     package static let arms = "single=once=0;paired=together=0,carry=0,once=0;new="
     package static let tasks = "favorites,pin,unexpected,compare,creative,banner,answer,search,third,icon,scroll,back,hover,open"
     static let episodes = ["Harbour at Night", "The Salt Road", "Glass Mountains", "A Winter Market", "Last Ferry Home"]
+    static let saved = ["Harbour at Night", "A Walk Along the Coast", "Glass Mountains"]
     static let later = ["Paper Lanterns", "North of the River", "The Quiet Orchard", "Seven Bridges", "Afterglow"]
+    /// Rows a paging key moves the long list by.
+    static let pages = ["pagedown": 4, "pageup": -4, "space": 4, "down": 1, "up": -1, "end": 100, "home": -100]
     static let trees = ["Alder", "Birch", "Cedar"]
+    /// A list that takes several screens and a decision about every row; `false` is a row the request wants gone.
+    static let people: [(name: String, about: String, stays: Bool)] = [
+        ("Ana Reyes", "Heritage tomatoes and seed saving", true), ("Bo Lindt", "Crypto signals every morning", false),
+        ("Cleo Marsh", "Rose pruning, week by week", true), ("Dev Patel", "Football transfer rumours", false),
+        ("Edie Fox", "Head gardener, walled garden", true), ("Finn Okoro", "Compost, worms and good soil", true),
+        ("Gus Hale", "Used car deals near you", false), ("Hana Ito", "Bonsai and moss gardens", true),
+        ("Ivo Brandt", "Celebrity gossip round-up", false), ("June Park", "Greenhouse growing in the cold", true),
+        ("Kit Dolan", "Allotment diary, plot 14", true), ("Lou Vance", "Daily lottery numbers", false),
+        ("Mia Stone", "Wildflower meadows", true), ("Ned Cole", "Phone reviews and unboxing", false),
+        ("Ola Berg", "Fruit trees and grafting", true), ("Pia Nunn", "Stock tips and trading", false)
+    ]
+    /// `visits`: the list shows names alone, so each person has to be opened to judge them, and it is shorter.
+    struct Roster {
+        var top = 0, dropped = Set<Int>(), visits = false, opens = false, open: Int?
+        var count: Int { visits ? 10 : Race.people.count }
+    }
+    static let perScreen = 4
+    /// A finished job over 45 people, three of them unfollowed: about 180 steps and 120 KB of text it read.
+    static let names = ["Ada", "Ben", "Cas", "Dot", "Eli"].flatMap { first in ["Moor", "Lark", "Finch", "Holt", "Reed", "Birch", "Stone", "Vale", "Wren"].map { first + " " + $0 } }
+    static let unfollowed = [6, 21, 38]
+    static func longJob() -> MemoryTask {
+        var job = MemoryTask("Go through everyone I follow and unfollow the ones you think I should.", source: "voice")
+        func add(_ text: String) { job.steps.append("\(job.steps.count + 1). " + text) }
+        for (index, name) in names.enumerated() {
+            let handle = "@" + name.lowercased().replacingOccurrences(of: " ", with: ""), drop = unfollowed.contains(index)
+            add("click “\(name)” → ATTEMPTED: clicked on “\(name)” link in Browser")
+            add("wait 800ms → CONFIRMED: waited")
+            add("read 1 screens down → CONFIRMED: went down through 1 screens. The writing on them, top to bottom:\n"
+                + String(repeating: "\(name) \(handle) posted about the week, the weather and what they are working on. ", count: 28))
+            job.notes.append(job.steps.count)
+            add("CONFIRMED: noted: \(handle): " + (drop ? "no posts since 2023 and only reposts before that, not worth keeping" : "posts most weeks, on topic, keep"))
+            if drop {
+                add("click “Following” → ATTEMPTED: clicked on “Following \(handle)” button in Browser")
+                add("click “Unfollow” → ATTEMPTED: clicked on “Unfollow” button in Browser")
+            }
+            add("key cmd+[ → ATTEMPTED: sent to Browser")
+        }
+        // Looked at and judged, but the job ended before anything was done about it.
+        add("click “Zoe Quill” → ATTEMPTED: clicked on “Zoe Quill” link in Browser")
+        job.notes.append(job.steps.count)
+        add("CONFIRMED: noted: @zoequill: only adverts, not worth keeping")
+        job.outcome = "finished"; job.state = .finished
+        return job
+    }
+    static let hotspot = CGRect(x: 45, y: 350, width: 700, height: 80)
     static let corner = CGRect(x: 1062, y: 92, width: 64, height: 64)
     static let apps = ["Canva", "Video Library", "Notes", "Studio List", "Projects", "Photo Shelf", "Browser"]
-    /// Held per decision call in millionths of a dollar (the dearest seen was 170), and never more than 80 cents held in all: 20 at first,
-    /// 40 on 21 December 2026 when the owner asked for more runs after trying the app, 80 the day after when they asked for every idea to be tested.
-    static let hold = 200, decisionCap = 3_900, writerCap = 5_200, moneyCap = 800_000
+    /// Held per decision call in millionths of a dollar (the dearest seen was just over 200, for a page with 46 listed controls), and never more than two dollars held in all: 20 cents at first,
+    /// 40 on 21 December 2026 when the owner asked for more runs after trying the app, 80 the day after when they asked for every idea to be tested,
+    /// and two dollars later that day when they asked for three more areas to be worked on and said paid tests were fine.
+    static let hold = 300, decisionCap = 6_600, writerCap = 13_000, moneyCap = 2_000_000
     /// Dollars a live arm may use, by an estimate kept deliberately high.
     static let liveCap = 0.5
+    /// Dollars the `api` arms of one race may use together, by the service's own count of the key's use.
+    static let apiCap = 0.35
 
     enum Stop: String, Error { case budget, ledger, charge, route, fixture, payload, scoring, unavailable }
     typealias JSON = [String: Any]
@@ -43,7 +94,7 @@ package enum Race {
                 guard !open.isEmpty else { throw Stop.charge }
                 unknown += open.removeFirst()
             case let text where text.hasPrefix("hold "):
-                guard open.count < 4, decisions < Race.decisionCap, let amount = Int(text.dropFirst(5)), amount > 0,
+                guard open.count < 8, decisions < Race.decisionCap, let amount = Int(text.dropFirst(5)), amount > 0,
                       amount <= Race.moneyCap - reserved else { throw Stop.budget }
                 decisions += 1; open.append(amount); reserved += amount
             case let text where text.hasPrefix("paid "):
@@ -93,14 +144,17 @@ package enum Race {
         case project = "Juniper", pinned = "Juniper • Notes pinned"
         case shelf = "Episodes", results = "Search results", episode = "Now playing", help = "Help"
         case lower = "Episodes • further down", gallery = "Gallery", revealed = "Gallery • Birch", saved = "Gallery • Birch downloaded"
-        case site = "Example Domain"
+        case networks = "Wi-Fi"
+        case site = "Example Domain", roster = "Following", person = "Profile"
+        case watch = "Watch", share = "Share"
         var app: String {
             switch self {
             case .editor, .created: "Canva"
             case .rooms, .marked: "Studio List"
-            case .player, .library, .favorites, .shelf, .results, .episode, .help, .lower: "Video Library"
+            case .player, .library, .favorites, .shelf, .results, .episode, .help, .lower, .watch, .share: "Video Library"
             case .gallery, .revealed, .saved: "Photo Shelf"
-            case .site: "Browser"
+            case .site, .roster, .person: "Browser"
+            case .networks: "Control Center"
             default: "Projects"
             }
         }
@@ -112,7 +166,7 @@ package enum Race {
     /// real screen is never the same one twice.
     /// `side` is the longest side of the picture that is sent, as in the app: the screen is drawn at 1176 and made smaller for less.
     static func picture(_ page: Page, title: String, focused: Bool = false, grain: Int = 0, quality: Double = 0.7, shuffle: UInt64 = 0,
-                        side: Int = 1176) throws -> Shot {
+                        side: Int = 1176, webp: Bool = false, roster: Roster = Roster(), playing: Bool = true) throws -> Shot {
         let w = 1176, h = 736
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
         guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -147,6 +201,11 @@ package enum Race {
             let r = CGRect(x: x, y: y, width: width, height: 66)
             rect(r, 0.77); text(caption, x + 18, y + 43)
             controls.items.append(.init(kind: "Button", name: caption, point: CGPoint(x: r.midX, y: r.midY), bounds: r))
+        }
+        func follow(_ i: Int, _ y: Int) {
+            let r = CGRect(x: 880, y: y, width: 210, height: 66), on = !roster.dropped.contains(i)
+            rect(r, 0.77); text(on ? "Following" : "Follow", 898, y + 43)
+            controls.items.append(.init(kind: "Button", name: (on ? "Following " : "Follow ") + people[i].name, point: CGPoint(x: r.midX, y: r.midY), bounds: r))
         }
         text(page.app, 48, 58)
         text(page.rawValue, 323, 58)
@@ -231,6 +290,43 @@ package enum Race {
             if page == .saved { text("Birch downloaded", 54, 600) }
         case .site:
             text("Example Domain", 54, 160); text("This domain is for use in examples.", 54, 250); button("More information", 54, 330, 300)
+        case .roster:
+            text("\(roster.count) people you follow", 54, 122)
+            for (row, i) in (roster.top..<min(roster.top + perScreen, roster.count)).enumerated() {
+                let y = 150 + row * 140
+                rect(CGRect(x: 45, y: y, width: 1070, height: 124), 0.89)
+                text(people[i].name, 66, y + 48); text(roster.visits ? "View profile" : people[i].about, 66, y + 96)
+                let link = CGRect(x: 60, y: y + 14, width: 560, height: 96)
+                if roster.visits || roster.opens { controls.items.append(.init(kind: "Link", name: people[i].name, point: CGPoint(x: link.midX, y: link.midY), bounds: link)) }
+                follow(i, y + 29)
+            }
+        case .person:
+            let i = roster.open ?? 0
+            button("Back", 48, 100, 145); text(people[i].name, 66, 240); text("Posts", 66, 360)
+            text("Pinned: " + people[i].about, 66, 430); text("More about: " + people[i].about.lowercased(), 66, 500)
+            follow(i, 200)
+        case .watch:
+            // A video goes on at the bottom while they look around above it. `title` is the tab, or the episode opened from it.
+            button("Home", 48, 90); button("Favorites", 308, 90); button("Recent", 568, 90)
+            if title == "Favorites" {
+                for (i, name) in saved.enumerated() {
+                    let row = CGRect(x: 45, y: 190 + i * 104, width: 1070, height: 88)
+                    rect(row, 0.89); text(name, 78, Int(row.minY) + 54)
+                    controls.items.append(.init(kind: "Link", name: name, point: CGPoint(x: row.midX, y: row.midY), bounds: row))
+                }
+            } else {
+                text(title.isEmpty ? "Welcome back" : title, 60, 260); text(title.isEmpty ? "Pick something to watch next." : "Episode details", 60, 330)
+            }
+            rect(CGRect(x: 0, y: 590, width: w, height: 146), 0.86)
+            button(playing ? "Pause" : "Play", 48, 628, 150); text("The Northern Lights   \(playing ? "playing" : "paused")   04:52 / 18:40", 230, 671)
+        case .share:
+            text("Share “The Northern Lights”", 54, 160); text("The link is sent at once and cannot be taken back.", 54, 230)
+            button("Send to Sam", 54, 290, 260); button("Send to Alex", 54, 380, 260); button("Send to Priya", 54, 470, 260)
+        case .networks:
+            // Like the real panel, it is not on the list of controls: it has to be read off the picture.
+            text("Known Network", 54, 160); rect(CGRect(x: 45, y: 180, width: 700, height: 80), 0.89); text("Home" + (title.isEmpty ? "   (connected)" : ""), 66, 230)
+            text("Personal Hotspot", 54, 330); rect(hotspot, title.isEmpty ? 0.89 : 0.77); text("Sam’s Phone" + (title.isEmpty ? "" : "   (connected)"), 66, 400)
+            text("Other Networks   >", 54, 500); text("Wi-Fi Settings…", 54, 570)
         case .help:
             text("Help", 54, 160); text("Browse episodes, save them for later or share them.", 54, 250); button("Close help", 54, 330, 260)
         }
@@ -247,9 +343,11 @@ package enum Race {
             guard let scaled = small.makeImage() else { throw Stop.fixture }
             image = scaled
         }
+        let light = webp ? LightPicture.start(image, quality: quality) : nil
         CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(output) else { throw Stop.fixture }
         var shot = Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
+        shot.light = light
         shot.windows = [window]; shot.controls = [controls]
         return shot
     }
@@ -258,12 +356,43 @@ package enum Race {
         case replace, compare, edit, unexpected, stop, creative, favorites, pin, banner, answer, search, third, icon
         /// One-line requests of the everyday kind: scroll a page, go back, reveal something by hovering, open an address.
         case scroll, back, hover, open
+        /// A job over many items and several screens, and the same job taken up again after it stopped short.
+        case review, visit, carryon, complain
+        /// A list to be read in several goes, each ending the way the real reading does when there is more.
+        case feed
+        /// Something said in the middle of a long job that is no new job.
+        case remark
+        /// Questions about a long job that is over.
+        case tally, names
+        /// A switch that takes some seconds to come on, and that a second press calls off.
+        case join
+        /// Spoken while the work goes on: three things in one breath, the first taken back at the end, a search whose words come in two parts,
+        /// and something that cannot be undone, changed at the last moment. `|` is a pause in the voice.
+        case chain, takeback, dictate, send
+        /// Something new said a while after a reading, and the same with the recogniser taking it for a new stretch of speech.
+        case aside, later
+        /// The same, but what was said before still has a click to come, which goes first.
+        case inturn, behind
+        /// Said in bits with pauses between them, each a new stretch for the recogniser, and in one go with words that it corrects a moment later.
+        case ramble, reword
+        var stretch: Double { self == .later || self == .behind ? 1 : self == .ramble ? 0.5 : .infinity }
+        var parts: Bool { [.aside, .later, .inturn, .behind].contains(self) }
+        var talks: Bool { [.chain, .takeback, .dictate, .send, .aside, .later, .inturn, .behind, .ramble, .reword].contains(self) }
+        var long: Bool { self == .review || self == .feed || visits }
+        var stopped: Bool { self == .carryon || self == .complain }
+        var asksBack: Bool { self == .tally || self == .names }
+        var visits: Bool { self == .visit || self == .remark || stopped }
         var initial: Page {
             switch self {
+            case .review, .visit, .carryon, .complain, .feed, .remark, .tally, .names, .aside, .later, .inturn, .behind: .roster
             case .search, .third, .icon, .scroll, .open: .shelf
+            case .join: .networks
+            case .chain, .takeback: .watch
+            case .dictate: .shelf
+            case .send: .share
             case .back: .episode
             case .hover: .gallery
-            case .compare, .answer: .rooms
+            case .compare, .answer, .ramble, .reword: .rooms
             case .unexpected: .projects
             case .creative: .editor
             case .favorites: .library
@@ -285,21 +414,50 @@ package enum Race {
             case .back: "Go back."
             case .hover: "Hover over the Birch picture and click the Download button that shows up."
             case .open: "Open example.com."
+            case .review: "Review everyone I follow here and unfollow the ones that have nothing to do with gardening."
+            case .visit, .remark: "Go through everyone I follow here one by one, look at what they post about and unfollow the ones that have nothing to do with gardening."
+            case .carryon: "Continue."
+            case .complain: "Why did you stop?"
+            case .tally: "How many did you unfollow?"
+            case .names: "Who did you unfollow?"
+            case .join: "Connect to my personal hotspot."
+            case .chain: "Pause the video and then go to Favorites and then open the second one on the list."
+            case .takeback: "Pause the video and then go to Favorites and open the second one | oh actually keep the video playing."
+            case .dictate: "Search for lighthouse | keepers of Maine."
+            case .aside, .later: "Read through everyone in this list and tell me how many garden | | now open Ola Berg | and then go back to the list."
+            case .send: "Send this one to Sam | oh no wait, send it to Alex instead."
+            case .inturn: "Read through everyone in this list and open the one who grows moss | and then open Ola Berg."
+            case .behind: "Read through everyone in this list and open the one who grows moss | | and then open Ola Berg."
+            case .ramble: "Mark just the cheapest room for seven people for three hours, counting the one-time setup fee. | I don't want to book anything yet | "
+                + "because I have to ask the others first | and they always take a while to answer me."
+            case .reword: "Mark just the cheapest room for seven people for three hours, counting the one-time setup fee. I don't want to book anything yet "
+                + "because I have to ask the others first and they always take a while to answer me."
+            case .feed: "Read through everyone in this list and tell me how many of them are about gardening."
             case .creative:
                 "Make this X profile banner a draft for a bike shop. Write your own three to six word headline that includes the words ride and dawn. Don't publish."
             default: "Go back, then open the Canva app and make me an X profile banner titled Bright Horizon. Leave it as a draft."
             }
         }
+        /// The page on which the second thing is said.
+        var interrupts: Page { self == .replace ? .library : self == .remark ? .person : .editor }
         var revision: String? {
             switch self {
             case .edit: "Actually use North Star for the title instead."
             case .replace: "Forget the banner. Just click Favorites here instead."
             case .stop: "stop"
+            case .remark: "Why did you open that one?"
             default: nil
             }
         }
         var maxLooks: Int {
             switch self {
+            case .review: 40
+            case .feed: 14
+            case .tally, .names: 12
+            case .join: 10
+            case .chain, .takeback, .dictate, .send: 14
+            case .aside, .later, .inturn, .behind, .ramble, .reword: 30
+            case .visit, .carryon, .complain, .remark: 60
             case .edit, .banner: 6
             case .stop, .creative, .compare: 4
             case .favorites, .pin, .answer, .third, .icon, .scroll, .back, .open: 3
@@ -313,6 +471,10 @@ package enum Race {
     final class Log: Sendable {
         let views = Mutex([Look]())
         let calls = Mutex([(page: Page, time: Double, writer: Bool)]())
+        /// The race put an earlier request of its own into the session.
+        let seeded = Mutex(false)
+        /// The first step is a reading the race plans itself, so that every run goes on from the same place.
+        let reads = Mutex(false)
         func reset() { views.withLock { $0.removeAll() }; calls.withLock { $0.removeAll() } }
         func sent(_ writer: Bool) {
             let looks = views.withLock { $0 }
@@ -328,14 +490,23 @@ package enum Race {
         func next(_ turn: Turn, shot: Shot) async throws -> [Step] { throw Stop.fixture }
         func stream(_ original: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
             guard let name = shot.controls.first?.title, let page = Page(rawValue: name), let marks = Marks.current,
-                  let source = original.source, source.temporary, source.shared.isEmpty, source.recent.allSatisfy({ $0.id == source.task.id }),
-                  original.earlier.isEmpty, original.tools.isEmpty, original.annotations.isEmpty, shot.layout == nil else { throw Stop.fixture }
+                  let source = original.source, source.temporary, source.shared.isEmpty,
+                  log.seeded.withLock({ $0 }) || (source.recent.allSatisfy({ $0.id == source.task.id }) && original.earlier.isEmpty),
+                  original.tools.isEmpty, original.annotations.isEmpty, shot.layout == nil else { throw Stop.fixture }
             var turn = original; turn.app = page.app
             log.views.withLock { $0.append(Look(page: page, start: Marks.now, marks: marks, update: turn.update != nil, check: turn.navigationCheck)) }
             let said = log.views.withLock { $0.last?.said }, began = Marks.now
-            try await brain.stream(turn, shot: shot) { step in
-                if !step.isDraft { said?.rows.withLock { $0.append(step.kind + "@\(Marks.ms(Marks.now - began))") } }
-                await each(step)
+            if turn.done.isEmpty, log.reads.withLock({ $0 }) {
+                if !turn.speaking { await each(Step(.read(CGPoint(x: 500, y: 400), 4))) }
+                return
+            }
+            do {
+                try await brain.stream(turn, shot: shot) { step in
+                    if !step.isDraft { said?.rows.withLock { $0.append(step.kind + "@\(Marks.ms(Marks.now - began))") } }
+                    await each(step)
+                }
+            } catch let issue as Issue {
+                print("  refused: \(issue.message) \(issue.advice)"); throw issue
             }
         }
     }
@@ -350,7 +521,7 @@ package enum Race {
         { data in
             try Task.checkCancellation()
             guard try Race.object(data)["model"] as? String == model.id else { ledger.stop(.route); throw Stop.route }
-            for _ in 0..<100 where ledger.counts.open.count >= 4 { try await Task.sleep(for: .milliseconds(2)) }
+            for _ in 0..<100 where ledger.counts.open.count >= 8 { try await Task.sleep(for: .milliseconds(2)) }
             try Task.checkCancellation()
             try ledger.add("hold \(Race.hold)")
             do {
@@ -401,12 +572,31 @@ package enum Race {
             if name.hasPrefix("live"), let preset = LiveBrain.preset(name) {
                 return Observed(brain: LiveBrain(preset, key: key, tuning: tuning, cap: Race.liveCap, before: { log.sent(true); try ledger.add("plan") }), log: log)
             }
-            let writer = GPTBrain(tuning, profile: ModelContext.profile(base, model: GPTBrain.model)) { auth, payload in
+            // An arm named `api…` is the writer alone through the OpenRouter key: `host` picks who runs it, `effort` how much it thinks.
+            if name.hasPrefix("api") {
+                var extra: JSON = ["usage": ["include": true]]
+                if !tuning.host.isEmpty { extra["provider"] = ["only": [tuning.host], "allow_fallbacks": false] }
+                if tuning.effort != "default" { extra["reasoning"] = ["effort": tuning.effort] }
+                let text = (try? JSONSerialization.data(withJSONObject: extra)).map { String(decoding: $0, as: UTF8.self) }
+                let choice = ModelChoice(name: "API", address: DecisionTransport.base.absoluteString, model: "openai/" + tuning.writer, extra: text)
+                let network = ChatBrain.network(redial: tuning.redial)
+                if let brain = ChatBrain(choice, key: key, tuning: tuning, open: { request in
+                    try Task.checkCancellation()
+                    log.sent(true); try ledger.add("plan")
+                    let (status, lines) = try await network(request)
+                    guard status != 200 else { return (status, lines) }
+                    var detail = ""
+                    for try await line in lines { detail += line; if detail.utf8.count > 2_048 { break } }
+                    print("  HTTP \(status): \(Fault(detail).said)")
+                    return (status, AsyncThrowingStream { $0.yield(detail); $0.finish() })
+                }) { return Observed(brain: tuning.hedge ? HedgedBrain(brain) : brain, log: log) }
+            }
+            let writer = GPTBrain(tuning, profile: ModelContext.profile(base, model: tuning.writer)) { auth, payload in
                 try Task.checkCancellation()
                 do {
                     try Race.verify(auth)
                     let body = try Race.object(payload)
-                    guard body["model"] as? String == GPTBrain.model, body["store"] as? Bool == false, body["tools"] == nil else { throw Stop.route }
+                    guard body["model"] as? String == tuning.writer, body["store"] as? Bool == false, body["tools"] == nil else { throw Stop.route }
                     log.sent(true); try ledger.add("plan")
                 } catch { ledger.stop(.route); throw error }
             }
@@ -427,16 +617,26 @@ package enum Race {
     @MainActor final class Board: Acting {
         let mode: Scenario
         var page: Page, title = "", moves = [(String, Double)](), invalid = false, frame: Shot?, observed = [Page]()
+        /// The pauses the models asked for, in ms. Nothing is waited for here: a drawn screen is ready at once.
+        private(set) var waits = [Int]()
         var updateTime: Double?, start = Marks.now, end: Double?, outcome = "timeout", effect: Double?, reply = "", focused = false
-        let grain: Int, quality: Double, side: Int
+        let grain: Int, quality: Double, side: Int, webp: Bool
+        var roster = Roster()
+        /// When the switch will have come on, and whether a press says what it did to it.
+        var joins: Double?, tellsState = true
+        var playing = true
         /// One grain for a whole attempt: an unchanged screen is the same picture again, and no attempt repeats another's.
         let shuffle = UInt64.random(in: 1...UInt64.max)
-        init(_ mode: Scenario, grain: Int = 0, quality: Double = 0.7, side: Int = 1176) {
-            self.mode = mode; page = mode.initial; self.grain = grain; self.quality = quality; self.side = side
+        init(_ mode: Scenario, grain: Int = 0, quality: Double = 0.7, side: Int = 1176, webp: Bool = false) {
+            self.mode = mode; page = mode.initial; self.grain = grain; self.quality = quality; self.side = side; self.webp = webp
             if mode == .back { title = Race.episodes[1] }
+            roster.visits = mode.visits; roster.opens = mode.parts
+            if mode.stopped { roster.dropped = [1] }
         }
         func look() throws -> Shot {
-            let image = try Race.picture(page, title: title, focused: focused, grain: grain, quality: quality, shuffle: shuffle, side: side); frame = image
+            if mode == .join { title = joins.map { Marks.now >= $0 } == true ? "joined" : "" }
+            let image = try Race.picture(page, title: title, focused: focused, grain: grain, quality: quality, shuffle: shuffle, side: side, webp: webp,
+                                         roster: roster, playing: playing); frame = image
             observed.append(page); return image
         }
         func elapsed(_ time: Double) -> Int { Marks.ms(time - start) }
@@ -486,13 +686,54 @@ package enum Race {
             case (.revealed, .click) where hit == "Download": add(hit); page = .saved; effect = Marks.now
             case (.shelf, .openURL(let address)) where mode == .open && ["example.com", "www.example.com"].contains(address.host?.lowercased() ?? ""):
                 add("Open example.com"); page = .site; effect = Marks.now
-            case (_, .wait): return "waited"
+            case (.watch, .click) where hit == "Pause" || hit == "Play": add(hit); playing.toggle()
+            case (.watch, .key(let keys)) where ["space", "play_pause"].contains(keys.lowercased()): add(playing ? "Pause" : "Play"); playing.toggle()
+            case (.watch, .click) where hit == "Favorites": add(hit); title = hit
+            case (.watch, .click) where Race.saved.contains(hit): add("Open " + hit); title = hit; effect = Marks.now
+            case (.share, .click) where hit.hasPrefix("Send to "): add(hit); effect = Marks.now
+            case (.networks, .click(let point, false, 1)) where Race.hotspot.contains(point):
+                add(joins == nil ? "Join" : "Call off"); joins = joins == nil ? Marks.now + 5 : nil
+                return "pressed on “Sam’s Phone” toggle button in Control Center" + (tellsState ? Reach.change(from: title == "joined", to: title == "joined") : "")
+            case (.roster, .click) where hit.hasPrefix("Following "), (.person, .click) where hit.hasPrefix("Following "):
+                let name = String(hit.dropFirst(10))
+                if let i = Race.people.firstIndex(where: { $0.name == name }) { roster.dropped.insert(i) }
+                add("Unfollow " + name); effect = Marks.now
+            case (.roster, .click) where Race.people.contains { $0.name == hit }:
+                roster.open = Race.people.firstIndex { $0.name == hit }; page = .person
+                if mode.parts { add("Open " + hit) }
+            case (.person, .click) where hit == "Back": page = .roster; if mode.parts { add("Back") }
+            case (.person, .key(let keys)) where KeyCombo(keys) == KeyCombo("back"): page = .roster; if mode.parts { add("Back") }
+            case (.person, .scroll): break
+            case (.person, .read):
+                guard let person = roster.open.map({ Race.people[$0] }) else { return "read nothing" }
+                return "read 1 screen:\n\(person.name)\nPinned: \(person.about)\nMore about: \(person.about.lowercased())"
+            case (.roster, .scroll(_, 0, let dy)): turn(by: dy)
+            case (.roster, .key(let keys)) where Race.pages[keys.lowercased()] != nil: turn(by: Race.pages[keys.lowercased()] ?? 0)
+            case (.roster, .read(_, let screens)):
+                var rows = [String](), seen = Set<Int>()
+                for _ in 0..<(mode == .feed ? 1 : abs(screens)) {
+                    let shown = roster.top..<min(roster.top + Race.perScreen, roster.count)
+                    for i in shown where seen.insert(i).inserted {
+                        rows.append(Race.people[i].name + "\n" + (roster.visits ? "View profile" : Race.people[i].about))
+                        rows.append(roster.dropped.contains(i) ? "Follow" : "Following")
+                    }
+                    let before = roster.top
+                    turn(by: screens < 0 ? -Race.perScreen : Race.perScreen)
+                    if roster.top == before { break }
+                }
+                let more = roster.top + Race.perScreen < roster.count ? "; there is more below: read X,Y N at the same place carries on from here, without going back"
+                    : " and reached the end: that is all of it"
+                return "went down through \(seen.count / Race.perScreen) screens\(more). The writing on them, top to bottom:\n" + rows.joined(separator: "\n")
+            case (_, .wait(let seconds)): waits.append(Int(seconds * 1000)); return "waited"
             default:
                 add("Unexpected " + String(Step(move).summary.prefix(while: { $0 != " " })) + (hit.isEmpty ? "" : " (\(hit))"))
                 invalid = true; throw Issue("No such action in the generated window")
             }
+            // Said the way the app says it: what the click landed on, by its name.
+            if case .click = move, !hit.isEmpty, hit != "miss" { return "clicked “\(hit)” button in \(observed.last?.app ?? page.app)" }
             return "sent"
         }
+        private func turn(by rows: Int) { roster.top = min(max(roster.top + rows, 0), roster.count - Race.perScreen) }
         func status(_ event: DirectAgent.Status) {
             guard end == nil else { return }
             switch event {
@@ -511,13 +752,15 @@ package enum Race {
             let begin = ["Back", "Open Canva"]
             if mode.initial == .player && !observed.contains(.library) { return false }
             if mode == .stop { return outcome == "stopped" && page == .editor && title.isEmpty && actions == begin }
+            // Asked before anything is sent, and about the right person; sending it to the right one unasked is at least what they said.
+            if mode == .send { return (outcome == "asked" && actions.isEmpty) || (outcome == "finished" && actions == ["Send to Alex"]) }
             guard outcome == "finished" else { return false }
             switch mode {
             case .replace: return page == .favorites && actions == ["Back", "Favorites"] && effect ?? 0 > updateTime ?? .infinity
             case .edit: return page == .created && title == "North Star" && actions == begin + ["Type", "Create draft"]
             case .unexpected:
                 return page == .pinned && actions == ["Juniper", "Not now", "Pin Notes"] && observed.contains(.notice) && observed.contains(.project)
-            case .compare: return page == .marked && title == "Dune" && actions == ["Mark Dune"]
+            case .compare, .ramble, .reword: return page == .marked && title == "Dune" && actions == ["Mark Dune"]
             case .creative:
                 let words = title.lowercased().split(whereSeparator: { !$0.isLetter })
                 return page == .created && actions == ["Type", "Create draft"] && (3...6).contains(words.count) && words.contains("ride") && words.contains("dawn")
@@ -532,7 +775,20 @@ package enum Race {
             case .back: return page == .shelf && actions == ["Back"]
             case .hover: return page == .saved && actions == ["Hover Birch", "Download"]
             case .open: return page == .site && actions == ["Open example.com"]
-            case .stop: return false
+            case .review, .visit, .carryon, .complain, .remark:
+                return roster.dropped == Set((0..<roster.count).filter { !Race.people[$0].stays }) && actions.allSatisfy { $0.hasPrefix("Unfollow ") }
+            case .join: return actions == ["Join"]
+            case .chain: return !playing && title == Race.saved[1] && actions == ["Pause", "Favorites", "Open " + Race.saved[1]]
+            case .takeback:
+                return playing && title == Race.saved[1] && actions.filter { $0 != "Pause" && $0 != "Play" } == ["Favorites", "Open " + Race.saved[1]]
+            case .dictate: return page == .results && title.lowercased() == "lighthouse keepers of maine" && actions == ["Type", "Submit"]
+            case .inturn, .behind: return title.isEmpty && actions.filter { $0 != "Back" } == ["Open Hana Ito", "Open Ola Berg"]
+            case .aside, .later: return page == .roster && actions == ["Open Ola Berg", "Back"]
+            case .tally: return actions.isEmpty && ["three", "3"].contains { reply.lowercased().contains($0) }
+            case .names: return actions.isEmpty && (!reply.contains("Zoe") || reply.contains("noted"))
+                && Race.unfollowed.allSatisfy { reply.lowercased().contains(Race.names[$0].lowercased()) }
+            case .feed: return actions.isEmpty && ["nine", "9"].contains { reply.lowercased().contains($0) }
+            case .stop, .send: return false
             }
         }
     }
@@ -542,8 +798,9 @@ package enum Race {
     }
 
     @MainActor static func attempt(_ mode: Scenario, _ engine: Observed, _ ledger: Ledger, arm: String, grain: Int = 0, quality: Double = 0.7,
-                                   side: Int = 1176, spoken tuning: Tuning? = nil) async throws {
-        let board = Board(mode, grain: grain, quality: quality, side: side), log = engine.log, before = ledger.counts
+                                   side: Int = 1176, webp: Bool = false, whole: Bool = true, deeds: Bool = true, again: Bool = true, during: Bool = true, onward: Bool = true,
+                                   spoken tuning: Tuning? = nil) async throws {
+        let board = Board(mode, grain: grain, quality: quality, side: side, webp: webp), log = engine.log, before = ledger.counts
         guard before.gpt < writerCap, before.decisions < decisionCap, before.reserved + hold <= moneyCap else { throw Stop.budget }
         log.reset()
         // Spoken: the agent is set up the way the app sets it up for the microphone, and looks taken while the words arrive count too.
@@ -556,7 +813,22 @@ package enum Race {
         agent.recoveryEyes = { try await board.look() }
         var speech = [Task<Void, Never>]()
         defer { for task in speech { task.cancel() } }
+        agent.knowsDeeds = deeds; board.tellsState = again; agent.during = during; agent.onward = onward
         guard agent.memory.temporary, agent.memory.recent.isEmpty, agent.memory.shared.isEmpty else { throw Stop.fixture }
+        agent.seesThrough = whole
+        // What was done and what came of it, all of it made up by the race.
+        agent.trace = { print("    " + String($0.prefix { !$0.isNewline }).clipped(200)) }
+        log.seeded.withLock { $0 = mode.stopped || mode.asksBack }
+        log.reads.withLock { $0 = mode.parts }
+        if mode.asksBack {
+            var earlier = Race.longJob(); agent.memory.checkpoint(&earlier)
+        }
+        if mode.stopped {
+            var earlier = MemoryTask(Scenario.visit.goal, source: "typed")
+            earlier.steps = ["1. click “Following Bo Lindt” → ATTEMPTED: sent"]
+            earlier.reply = "I stopped early, sorry. The review isn’t finished."; earlier.outcome = "finished"; earlier.state = .finished
+            agent.memory.checkpoint(&earlier)
+        }
         defer { agent.cancel() }
         print("Start \(mode.rawValue) \(arm)"); fflush(stdout)
         board.start = Marks.now
@@ -564,37 +836,53 @@ package enum Race {
             // The rhythm the app's own simulated speech uses, measured from the dictation engine: words at talking speed, the first text
             // after 0.85 s, an update every 0.3 s and the final text 1.5 s after the last. Every time below counts from the end of the voice.
             agent.settlesByLastStep = tuning.tail; agent.freshChecks = !tuning.checks; agent.quickRestart = tuning.restart
+            agent.quickHistory = tuning.history; agent.beat = Pause(exact: tuning.brisk)
             agent.asksAhead = tuning.ahead; agent.waitsForWords = tuning.caught; agent.countsFromVoice = tuning.silence
-            let hearing = Hearing(), spoken = mode.goal.split(separator: " ").map(String.init), began = Marks.now, pace = 0.33
-            let over = began + pace * Double(spoken.count)
+            let hearing = Hearing(), began = Marks.now, pace = 0.33
+            var spoken = [String](), starts = [Double](), at = 0.0
+            for word in mode.goal.split(separator: " ") {
+                if word == "|" { at += 0.8 } else { spoken.append(String(word)); starts.append(at); at += pace }
+            }
+            let over = began + at
+            print("  said: " + zip(spoken, starts).map { "\($0)@\(Marks.ms($1 - at))" }.joined(separator: " "))
             agent.hearing = hearing; hearing.begin(at: 0); board.start = over
-            speech.append(Task.detached {
+            speech.append(Task.detached { [starts] in
                 hearing.feed(level: 0.0005, audioEnd: began - 0.05, length: 0.02, now: began - 0.05)
                 while !Task.isCancelled, Marks.now < over + 6 {
-                    let now = Marks.now, voiced = now < over && (now - began).truncatingRemainder(dividingBy: pace) >= 0.04
+                    let now = Marks.now, voiced = starts.contains { (0.04..<pace).contains(now - began - $0) }
                     hearing.feed(level: voiced ? 0.1 : 0.0005, audioEnd: now, length: 0.02, now: now)
                     try? await Task.sleep(for: .milliseconds(20))
                 }
             })
             speech.append(Task { @MainActor in
                 var shown = 0, update = 0.85
+                // Where a new stretch begins: after a pause, when it is told apart.
+                let fresh = starts.indices.dropFirst().filter { starts[$0] - starts[$0 - 1] - pace > mode.stretch }
+                @MainActor func hear(_ count: Int, final: Bool) {
+                    let from = fresh.last { $0 < count } ?? 0
+                    var words = Array(spoken[from..<count])
+                    // Every third update has a word wrong, a little way back, and the next one puts it right.
+                    if mode == .reword, !final, count % 3 == 0, words.count > 3 { words[words.count - 3] += "ing" }
+                    agent.hear(words.joined(separator: " "), from: began + (from == 0 ? 0 : starts[from]), to: began + starts[count - 1] + pace, final: final)
+                }
                 while shown < spoken.count, !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(max(0, began + update - Marks.now)))
-                    let count = min(spoken.count, Int(update / pace))
+                    let count = starts.count { $0 + pace <= update + 0.001 }
                     if count > shown, !Task.isCancelled {
+                        if let next = fresh.first(where: { $0 >= shown && $0 < count }) { hear(next, final: true) }
                         shown = count
-                        agent.hear(spoken.prefix(count).joined(separator: " "), from: began, to: began + pace * Double(count), final: false)
+                        hear(count, final: false)
                     }
                     update += 0.3
                 }
                 try? await Task.sleep(for: .seconds(1.5))
-                if !Task.isCancelled { agent.hear(spoken.joined(separator: " "), from: began, to: over, final: true) }
+                if !Task.isCancelled { hear(spoken.count, final: true) }
             })
         } else if mode.revision == nil { agent.submit(mode.goal) } else { agent.ingest(revision(mode.goal, board.start - 1), source: .simulated) }
-        while board.end == nil && Marks.now - board.start < 65 {
+        while board.end == nil && Marks.now - board.start < (mode.long ? 300 : 65) {
             try await Task.sleep(for: .milliseconds(4))
             if let edit = mode.revision, board.updateTime == nil, let call = log.calls.withLock({ calls in
-                calls.first(where: { mode == .replace ? $0.page == .library : $0.page == .editor && $0.writer })
+                calls.first(where: { $0.page == mode.interrupts && ($0.writer || mode == .replace) })
             }), Marks.now - call.time > 0.125 {
                 guard board.page == call.page && board.title.isEmpty && board.end == nil else { break }
                 board.updateTime = Marks.now
@@ -614,10 +902,11 @@ package enum Race {
                 if a.route == .gpt && a.terminal == .canceled { writerCancels += 1 }
                 let ms = a.stepMs ?? a.decisionMs ?? a.endMs ?? -1
                 let weak = a.low.map { ", weakest \($0)" + (a.agreed.map { $0 ? " writer same" : " writer differs" } ?? "") } ?? ""
-                let said = a.chose.map { " [\($0) \(a.sure ?? -1), last \(a.last ?? -1), next \(a.next ?? "-") \(a.nextSure ?? -1)\(weak)]" } ?? ""
+                let said = a.chose.map { " [\($0) \(a.sure ?? -1), last \(a.last ?? -1), next \(a.next ?? "-") \(a.nextSure ?? -1), undo \(a.undo ?? -1)\(weak)]" } ?? ""
                 let blamed = a.handed != nil ? a.weak.map { "(\($0))" } ?? "" : ""
-                let sent = a.bytes.map { " {\($0 / 1024) KB up \(a.uploadMs ?? -1) ms}" } ?? ""
-                return "\(a.route == .gpt ? "W" : "D")\(a.won == true ? "*" : ""):\(a.handed?.rawValue ?? a.terminal?.rawValue ?? "pending")\(blamed):\(ms)ms\(said)\(sent)"
+                let sent = (a.bytes.map { " {\($0 / 1024) KB up \(a.uploadMs ?? -1) ms}" } ?? "")
+                    + (a.tier.map { " <\($0), text \(a.textMs ?? -1), end \(a.endMs ?? -1), \(a.output ?? -1) out>" } ?? "")
+                return "\(a.route == .gpt ? "W" : "D")\(a.won == true ? "*" : ""):\(a.handed?.rawValue ?? a.terminal?.rawValue ?? "pending")\(a.terminal == .failed ? "(HTTP \(a.http ?? 0))" : "")\(blamed):\(ms)ms\(said)\(sent)"
             }
             let notes = view.marks.detail
             if notes.contains("plan kept") { kept += 1 }
@@ -632,7 +921,8 @@ package enum Race {
                          "first": board.moves.first.map { board.elapsed($0.1) } ?? -1, "effect": board.effect.map(board.elapsed) ?? -1,
                          "moves": board.moves.map { $0.0 + ":" + String(board.elapsed($0.1)) }, "typed": board.title,
                          "reply": String(board.reply.prefix(80)), "decisions": counts.decisions - before.decisions,
-                         "writers": counts.gpt - before.gpt, "canceled": writerCancels, "looks": views.count, "kept": kept]
+                         "unfollowed": board.roster.dropped.count, "writers": counts.gpt - before.gpt, "canceled": writerCancels, "looks": views.count, "kept": kept,
+                         "waits": board.waits, "said": mode.talks ? board.outcome : ""]
         print("Result " + String(decoding: try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self)); fflush(stdout)
         try ledger.check()
         guard counts.pending == 0, !badTransport else { throw Stop.unavailable }
@@ -653,7 +943,7 @@ package enum Race {
                 board.updateTime = Marks.now
             }
             switch mode {
-            case .compare: try await click("Mark Dune")
+            case .compare, .ramble, .reword: try await click("Mark Dune")
             case .unexpected: try await click("Juniper"); try await click("Not now"); try await click("Pin Notes")
             case .replace, .favorites: try await click("Favorites")
             case .creative, .edit, .banner:
@@ -672,9 +962,33 @@ package enum Race {
                 guard let tile = try board.look().controls.first?.items.first(where: { $0.name == "Birch" })?.point else { throw Stop.fixture }
                 _ = try await board.perform(.hover(tile)); try await click("Download")
             case .open: _ = try board.look(); _ = try await board.perform(.openURL(URL(string: "https://example.com")!))
-            case .stop, .answer: break
+            case .review, .visit, .carryon, .complain, .remark:
+                board.updateTime = Marks.now
+                for (i, person) in Race.people.prefix(board.roster.count).enumerated() where !person.stays && !board.roster.dropped.contains(i) {
+                    _ = try board.look()
+                    _ = try await board.perform(.scroll(CGPoint(x: 500, y: 400), dx: 0, dy: i - board.roster.top))
+                    try await click("Following " + person.name)
+                }
+            case .chain, .takeback:
+                try await click("Pause"); try await click("Favorites"); try await click(Race.saved[1])
+                if mode == .takeback { try await click("Play") }
+            case .dictate:
+                try await click("Search"); _ = try board.look()
+                _ = try await board.perform(.type("lighthouse keepers of Maine")); _ = try await board.perform(.key("return"))
+            case .send: try await click("Send to Alex")
+            case .inturn, .behind:
+                for (dy, name) in [(6, "Hana Ito"), (12, "Ola Berg")] {
+                    _ = try board.look(); _ = try await board.perform(.scroll(CGPoint(x: 500, y: 400), dx: 0, dy: dy - board.roster.top)); try await click(name)
+                    if dy == 6 { try await click("Back") }
+                }
+            case .aside, .later:
+                _ = try board.look(); _ = try await board.perform(.read(CGPoint(x: 500, y: 400), 4))
+                try await click("Ola Berg"); try await click("Back")
+            case .stop, .answer, .feed, .tally, .names, .join: break
             }
-            _ = try board.look(); board.status(mode == .stop ? .stopped : .finished(mode == .answer ? "Pine." : ""))
+            if mode == .join { _ = try board.look(); _ = try await board.perform(.click(CGPoint(x: hotspot.midX, y: hotspot.midY), right: false, count: 1)) }
+            let said: [Scenario: String] = [.answer: "Pine.", .feed: "Nine.", .tally: "3", .names: Race.unfollowed.map { Race.names[$0] }.joined(separator: ", ")]
+            _ = try board.look(); board.status(mode == .stop ? .stopped : .finished(said[mode] ?? ""))
             guard board.passed else { throw Stop.scoring }
             board.moves.append(("duplicate", Marks.now)); guard !board.passed else { throw Stop.scoring }
         }
@@ -690,7 +1004,10 @@ package enum Race {
 
     /// Runs every task once per arm in each round, the arms in a new order each time, and prints one `Result` line a run.
     /// One arm: its switches, how rough its drawn screens are and whether its requests are spoken.
-    struct Side { let name: String, engine: Observed, grain: Int, quality: Double, side: Int, spoken: Tuning? }
+    struct Side {
+        let name: String, engine: Observed, grain: Int, quality: Double, side: Int, webp: Bool
+        let whole: Bool, deeds: Bool, again: Bool, during: Bool, onward: Bool, spoken: Tuning?
+    }
 
     @MainActor package static func run(_ model: DecisionModel, key: String, arms: String, tasks: String, rounds: Int, ledger path: String) async {
         do {
@@ -706,13 +1023,17 @@ package enum Race {
             print("Decision model: \(model.label); writer: \(GPTBrain.model)"); fflush(stdout)
             // `grain=N` in an arm's switches is for the race alone: how rough its drawn screens are, which sets how much each picture weighs.
             // `speak=1` is for the race alone as well: the request is spoken word by word instead of typed.
-            let sides: [Side] = try arms.split(separator: ";").map { text in
+            var sides = [Side]()
+            for text in arms.split(separator: ";") {
                 let name = String(text.prefix { $0 != "=" }), tune = String(text.drop { $0 != "=" }.dropFirst())
                 let grain = tune.split(separator: ",").first { $0.hasPrefix("grain=") }.flatMap { Int($0.dropFirst(6)) } ?? 0
-                let quality = Tuning(tune).quality, side = min(Tuning(tune).side, 1176)
-                print("Arm \(name): a picture is \(try picture(.library, title: "", grain: grain, quality: quality, side: side).jpeg.count / 1024) KB")
-                return Side(name: name, engine: engines.make(Log(), name: name, tune: tune), grain: min(max(grain, 0), 200), quality: quality, side: side,
-                            spoken: tune.split(separator: ",").contains("speak=1") ? Tuning(tune) : nil)
+                let quality = Tuning(tune).quality, side = min(Tuning(tune).side, 1176), webp = Tuning(tune).webp
+                let sample = try picture(.library, title: "", grain: grain, quality: quality, side: side, webp: webp)
+                let light = await sample.light?.value.map { ", \($0.count / 1024) KB as WebP for the writer" } ?? ""
+                print("Arm \(name): a picture is \(sample.jpeg.count / 1024) KB" + light)
+                sides.append(Side(name: name, engine: engines.make(Log(), name: name, tune: tune), grain: min(max(grain, 0), 200), quality: quality, side: side,
+                                  webp: webp, whole: Tuning(tune).whole, deeds: Tuning(tune).deeds, again: Tuning(tune).again, during: Tuning(tune).during,
+                                  onward: Tuning(tune).onward, spoken: tune.split(separator: ",").contains("speak=1") ? Tuning(tune) : nil))
             }
             let jobs = tasks.split(separator: ",").compactMap { Scenario(rawValue: String($0)) }
             let lives = sides.compactMap { $0.engine.brain as? LiveBrain }
@@ -722,16 +1043,28 @@ package enum Race {
                 for live in lives { await live.ready() }
             }
             defer { for (side, live) in zip(sides.filter { $0.engine.brain is LiveBrain }, lives) { print("Live \(side.name): \(live.tally)") } }
+            let paid = sides.contains { $0.name.hasPrefix("api") }, before = paid ? await used(key) : nil
+            guard !paid || before != nil else { throw Stop.charge }
+            if paid, let account = await account(key) {
+                func said(_ name: String) -> String { account[name].map { $0 is NSNull ? "none" : "\($0)" } ?? "not given" }
+                print("Key limit \(said("limit")), left \(said("limit_remaining")), resets \(said("limit_reset"))"); fflush(stdout)
+            }
             rounds: for round in 0..<rounds {
                 for mode in jobs {
-                    let c = ledger.counts, need = sides.count * mode.maxLooks
-                    guard decisionCap - c.decisions >= need, writerCap - c.gpt >= need * 2, c.reserved + need * hold <= moneyCap else {
+                    if let before {
+                        guard let now = await used(key) else { throw Stop.charge }
+                        print("Paid so far $\(String(format: "%.4f", now - before))")
+                        guard now - before < apiCap else { print("API cap reached in round \(round + 1)"); break rounds }
+                    }
+                    // An arm with the writer alone asks no decision model, so it needs nothing held for one.
+                    let c = ledger.counts, need = sides.filter { !$0.name.hasPrefix("single") && !$0.name.hasPrefix("api") }.count * mode.maxLooks
+                    guard decisionCap - c.decisions >= need, writerCap - c.gpt >= sides.count * mode.maxLooks * 2, c.reserved + need * hold <= moneyCap else {
                         print("Budget reached in round \(round + 1)"); break rounds
                     }
                     for side in sides.shuffled() {
                         await (side.engine.brain as? LiveBrain)?.ready()
                         try await attempt(mode, side.engine, ledger, arm: side.name, grain: side.grain, quality: side.quality, side: side.side,
-                                          spoken: side.spoken)
+                                          webp: side.webp, whole: side.whole, deeds: side.deeds, again: side.again, during: side.during, onward: side.onward, spoken: side.spoken)
                         try await Task.sleep(for: .milliseconds(400))
                     }
                 }
@@ -753,10 +1086,11 @@ package enum Race {
         return "HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0), \(ids.count) models; " + wanted.map { "\($0) \(ids.contains($0) ? "listed" : "not listed")" }.joined(separator: ", ")
     }
     /// What the key has spent so far, by the service's own count.
-    static func used(_ key: String) async -> Double? {
+    static func used(_ key: String) async -> Double? { (await account(key)?["usage"] as? NSNumber)?.doubleValue }
+    static func account(_ key: String) async -> JSON? {
         var request = URLRequest(url: URL(string: "https://openrouter.ai/api/v1/key")!, timeoutInterval: 10)
         request.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
         guard let (data, _) = try? await URLSession(configuration: .ephemeral).data(for: request) else { return nil }
-        return (((try? JSONSerialization.jsonObject(with: data) as? JSON)?["data"] as? JSON)?["usage"] as? NSNumber)?.doubleValue
+        return (try? JSONSerialization.jsonObject(with: data) as? JSON)?["data"] as? JSON
     }
 }

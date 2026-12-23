@@ -14,6 +14,8 @@ trap 'rm -rf "$art"' EXIT
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp Info.plist "$app/Contents/"
 cp "$bin" "$app/Contents/MacOS/"
+# The licences of what is built into the app ask to travel with it.
+cp -R Licenses "$app/Contents/Resources/"
 # The app draws its own icon, so it always matches the mark on screen.
 "$bin" --art "$art"
 iconutil -c icns -o "$app/Contents/Resources/Skynoob.icns" "$art/Skynoob.iconset"

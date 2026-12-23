@@ -36,6 +36,21 @@ private actor ScriptedBrain: Brain {
     }
 }
 
+/// Reads first, thinks about what it read until they say more, does that and is done.
+private actor ReadingBrain: Brain {
+    let then: Move
+    private(set) var turns = [Turn]()
+    init(then: Move) { self.then = then }
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        turns.append(turn)
+        if turn.done.isEmpty { return [Step(.read(CGPoint(x: 20, y: 30), 1))] }
+        if turn.done.count > 1 { return turn.speaking ? [] : [Step(.done("ok"))] }
+        if turn.since != nil { return [Step(then)] }
+        try await Task.sleep(for: .seconds(20))
+        return []
+    }
+}
+
 /// Writes its first command, then keeps "writing" until released, the way a model's reply streams in.
 private actor StreamingBrain: Brain {
     private var released = false
@@ -270,6 +285,147 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         }
     }
 
+    /// They say one thing, pause, and go on. What the pause set going is done, not thrown away; what needed the whole request is not.
+    @Test(arguments: [true, false]) func carryingOnAfterAPauseKeepsWhatWasUnderWay(during: Bool) async {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1)
+        let brain = ScriptedBrain([[Step(click), Step(.type("half a sentence")), Step(.done("early"))], [Step(.key("tab")), Step(.done("ok"))]], hold: true)
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.during = during; run.asksAhead = false
+        run.ingest(said("pause the video"))
+        await wait { await !brain.turns.isEmpty }
+        run.ingest(said("pause the video and write", final: false))
+        await brain.release()
+        if during {
+            await wait { !hands.moves.isEmpty }
+            #expect(hands.moves == [click])
+        } else {
+            try? await Task.sleep(for: .milliseconds(80))
+            #expect(hands.moves.isEmpty)
+        }
+        run.ingest(said("pause the video and write a whole sentence"))
+        await wait { log.ended }
+        #expect(!hands.moves.contains(.type("half a sentence")) && log.states.last == .finished(during ? "ok" : "early") || !during)
+        #expect(!during || hands.moves == [click, .key("tab")])
+    }
+
+    /// Going on after a real pause, a new stretch for the recogniser, starts nothing over: what was asked is still answered and its first step done.
+    @Test(arguments: [true, false]) func speakingAgainAfterARealPauseStartsNothingOver(onward: Bool) async {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1)
+        var send = Step(.key("return")); send.lasting = true
+        let brain = ScriptedBrain([[Step(click), send, Step(.done("early"))], [Step(.key("tab")), Step(.done("ok"))]], hold: true)
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log), record = Mutex(RunRecord?.none)
+        run.during = true; run.asksAhead = false; run.onward = onward
+        run.record = { run in record.withLock { $0 = run } }
+        run.ingest(said("pause the video"))
+        await wait { await !brain.turns.isEmpty }
+        run.ingest(said("and then go on", at: 3, final: false))
+        await brain.release()
+        if onward { await wait { !hands.moves.isEmpty } } else { try? await Task.sleep(for: .milliseconds(80)) }
+        #expect(hands.moves == (onward ? [click] : []))
+        run.ingest(said("and then go on", at: 3))
+        await wait { log.ended }
+        #expect(!hands.moves.contains(.key("return")) || !onward)
+        #expect(log.states.last == .finished(onward ? "ok" : "early") || !onward)
+        let why = record.withLock { $0?.views?.map(\.why) ?? [] }
+        #expect(why.contains { $0.contains("spoke again") } && why.contains { $0.contains("restart") } == !onward)
+        #expect(Tuning().onward && !Tuning.before.onward && !Tuning("onward=0").onward)
+    }
+
+    /// A word put right further back drops the question that had it wrong, and only that one.
+    @Test func wordsPutRightDropOnlyTheQuestionThatHadThemWrong() async {
+        let wrong = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1), right = Move.click(CGPoint(x: 40, y: 30), right: false, count: 1)
+        let brain = ScriptedBrain([[Step(.done("ok"))]], early: [[Step(wrong)], [Step(right)]], hold: true)
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.during = true; run.asksAhead = false
+        run.ingest(said("open the fist one", final: false))
+        await wait { await !brain.turns.isEmpty }
+        run.ingest(said("open the first one and", final: false))
+        await wait { await brain.turns.count > 1 }
+        await brain.release()
+        await wait { !hands.moves.isEmpty }
+        run.ingest(said("open the first one and stay there"))
+        await wait { log.ended }
+        #expect(hands.moves == [right] && log.states.last == .finished("ok"))
+    }
+
+    /// Asked while they talk, each step is done at once. One the model cannot put right waits until they have finished, and so does the end.
+    @Test func stepsAreDoneWhileTheyTalkAndOnesThatLastWait() async {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1)
+        var send = Step(.key("return")); send.lasting = true
+        #expect(Step(click).early && !send.early && !Step(.type("a")).early && !Step(.done("")).early && !Step(.wait(1)).early)
+        let brain = ScriptedBrain([[send, Step(.done("sent"))]], early: [[Step(click)], [Step(.type("hello")), Step(.done("no"))], [send]])
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.during = true; run.asksAhead = false
+        run.ingest(said("open the chat and", final: false))
+        await wait { hands.moves == [click, .type("hello")] }
+        #expect(hands.moves == [click, .type("hello")] && !log.ended)
+        run.ingest(said("open the chat and say hello then send it", final: false))
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(!log.ended)
+        run.ingest(said("open the chat and say hello then send it"))
+        await wait { log.ended }
+        #expect(hands.moves.last == .key("return") && log.states.last == .finished("sent"))
+        #expect(Tuning().during && !Tuning.before.during && !Tuning("during=0").during)
+    }
+
+    /// After a reading the writer goes on by itself, but only for what had been said when the reading was planned.
+    @Test func wordsSaidAfterAReadingAreNewToBothModels() async {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1)
+        let brain = ScriptedBrain([[Step(.read(CGPoint(x: 20, y: 30), 1))], [Step(click)], [Step(.done("ok"))]])
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.during = true; run.asksAhead = false
+        run.submit("read this page")
+        await wait { log.ended || hands.moves.contains(click) }
+        run.cancel()
+        let alone = await brain.turns
+        #expect(alone.count >= 2 && alone[1].writerContinuation && alone[1].since == nil)
+
+        let reader = ReadingBrain(then: click), next = RecordingHands(), after = Log(), talk = agent(reader, next, after)
+        talk.during = true; talk.asksAhead = false
+        talk.ingest(said("read this page"))
+        for _ in 0..<400 where await reader.turns.count < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+        talk.ingest(said("read this page and open the first one", final: false))
+        await wait { next.moves.contains(click) }
+        talk.ingest(said("read this page and open the first one"))
+        await wait { after.ended }
+        let turns = await reader.turns
+        #expect(turns.count >= 3 && turns[1].since == nil && turns.contains { $0.speaking && $0.writerContinuation && $0.since == "and open the first one" })
+        #expect(turns.last?.since == nil && after.states.last == .finished("ok"))
+    }
+
+    /// “Search for lighthouse … keepers of Maine”: what they were still saying when it was asked is not typed yet.
+    @Test func wordsThatMayStillBeGrowingAreNotTyped() async {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1)
+        let brain = ScriptedBrain([[Step(.type("lighthouse keepers")), Step(.done("ok"))]], early: [[Step(click), Step(.type("Lighthouse")), Step(.key("return"))]])
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.during = true; run.asksAhead = false
+        run.ingest(said("search for lighthouse", final: false))
+        await wait { !hands.moves.isEmpty }
+        run.ingest(said("search for lighthouse keepers"))
+        await wait { log.ended }
+        #expect(hands.moves == [click, .type("lighthouse keepers")] && log.states.last == .finished("ok"))
+    }
+
+    /// Only a short pause that ends its reply may be cut short; one before another command, or long enough to have been asked for, is not.
+    @Test func onlyTheShortPauseAtTheEndOfAReplyMayEndEarly() async {
+        var credited = Step(.wait(0.3))
+        credited.waitUntil = Marks.now + 30; credited.asked = 2.5
+        let brain = ScriptedBrain([[credited, Step(.wait(2)), Step(.key("tab")), Step(.wait(0.5)), Step(.key("tab")), Step(.wait(1.2))], [Step(.done("ok"))]])
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log), pauses = Mutex([String]()), record = Mutex(RunRecord?.none)
+        run.ripen = { seconds, last in
+            try await Task.sleep(for: .milliseconds(20))
+            let ends = await last()
+            pauses.withLock { $0.append("\(seconds) \(ends)") }
+        }
+        run.record = { run in record.withLock { $0 = run } }
+        run.submit("press tab twice")
+        await wait { log.ended }
+        #expect(log.states.last == .finished("ok"))
+        #expect(pauses.withLock { $0 } == ["0.5 false", "1.2 true"])
+        #expect(hands.moves.map { Step($0).summary } == [Step(.wait(0.3)), Step(.wait(2)), Step(.key("tab")), Step(.key("tab"))].map(\.summary))
+        #expect(record.withLock { $0?.steps?.map(\.asked) } == [nil, nil, nil, 500, nil, 1200])
+    }
+
     @Test func aLoneStopHaltsRunningWorkAndTakingOverLetsGo() async {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]], hold: true)
         let hands = RecordingHands(), log = Log()
@@ -407,7 +563,9 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         #expect(Reply.line("done It is four o'clock", shot: shot) == Step(.done("It is four o'clock")))
         #expect(Reply.line("confirm Send it to Sam?", shot: shot) == Step(.confirm("Send it to Sam?")))
         // Nothing is tied to a site or an app, and chatter is not a command.
-        for skipped in ["", "nothing", "```", "Sure, here you go", "click somewhere"] { #expect(Reply.line(skipped, shot: shot) == nil) }
+        for skipped in ["", "nothing", "```", "Sure, here you go"] { #expect(Reply.line(skipped, shot: shot) == nil) }
+        // A command with its place left out does nothing and is told to the model.
+        #expect(Reply.line("click somewhere", shot: shot) == Step(.unread("click somewhere")))
     }
 
     @Test func theFirstCommandRunsWhileTheModelIsStillWritingTheRest() async {
@@ -478,6 +636,8 @@ private func lines(_ text: [String]) -> AsyncThrowingStream<String, any Error> {
 
     @Test func switchesParse() {
         #expect(Tuning("before") == Tuning.before)
+        #expect(Tuning().keys == 0.5 && Tuning.before.keys == 2 && Tuning("keys=90").keys == 20 && Tuning("keys=x").keys == 0.5)
+        #expect(Tuning().priority && Tuning.before.tier.isEmpty && Tuning("tier=standard").tier.isEmpty && !Tuning("tier=ultrafast").priority)
         let tuning = Tuning("live=0,side=784,effort=none,priority=1")
         #expect(!tuning.live && tuning.side == 784 && tuning.effort == "none" && tuning.priority && tuning.settle)
         let older = Tuning("last=0,finish=0,checks=0")
@@ -704,7 +864,7 @@ private extension Move {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.type("hello")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log()
         let waits = Mutex<[Bool]>([])
-        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, calm: { _, slow in waits.withLock { $0.append(slow) } },
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, calm: { _, step in waits.withLock { $0.append(step == .open) } },
                                 quiet: .milliseconds(5), lull: .seconds(30), status: { log.states.append($0) })
         agent.submit("open notes and type hello")
         for _ in 0..<400 where !log.ended { try await Task.sleep(for: .milliseconds(5)) }
@@ -1383,7 +1543,7 @@ private final class FakeMic: Sendable {
 
     @Test func scrollToIsReadFromALine() {
         #expect(Reply.line("scrollto 480,300 Upbeat Lofi Mix", shot: shot) == Step(.seek(CGPoint(x: 1061, y: 651), "Upbeat Lofi Mix")))
-        #expect(Reply.line("scrollto 480,300", shot: shot) == nil)
+        #expect(Reply.line("scrollto 480,300", shot: shot) == Step(.unread("scrollto 480,300")))
         #expect(Briefing.instructions(.pixels, seek: true).contains("scrollto") && !Briefing.instructions(.pixels).contains("scrollto"))
         #expect(Tuning().seek == false && Tuning("seek=1").seek && Tuning().loaded == false)
     }
@@ -1649,7 +1809,8 @@ final class FakePage: Sendable {
             #expect(Reply.line("read 4,8 \(raw)", shot: shot) == expected)
             #expect(try Reply.steps(#"{"do":"read","x":4,"y":8,"screens":"\#(raw)"}"#, shot: shot) == [expected])
         }
-        #expect(Reply.line("read 4,8 " + String(repeating: "9", count: 400), shot: shot) == nil)
+        let endless = "read 4,8 " + String(repeating: "9", count: 400)
+        #expect(Reply.line(endless, shot: shot) == Step(.unread(endless)))
         #expect(throws: Agent.Issue.self) { try Reply.steps(#"{"do":"read","x":4,"y":8,"screens":"NaN"}"#, shot: shot) }
     }
 
@@ -2294,7 +2455,8 @@ extension LiveCommandTests {
         var samples = [ModelAttempt.Sample]()
         for (raw, why) in cases {
             let marks = Marks()
-            let picker = DecisionBrain(.clefFlash, send: { _ in Data(raw.utf8) }, fallback: ScriptedBrain([[Step(.done(""))]]))
+            // One scripted answer a look: asked from the list as well, the first of the two would hand the look over and the second never be read.
+            let picker = DecisionBrain(.clefFlash, send: { _ in Data(raw.utf8) }, fallback: ScriptedBrain([[Step(.done(""))]]), tuning: Tuning("listfirst=0"))
             _ = try await Marks.$current.withValue(marks) { try await picker.next(turn, shot: frame) }
             let attempt = try #require(marks.attempts.first { $0.route == .clef })
             #expect(attempt.handed == why && (attempt.terminal == .deferred) == (why != nil))
@@ -2574,7 +2736,7 @@ private final class TurnScript: Brain {
         let script = TurnScript(work, model: model, tuning: tuning, lag: lag), target = TurnTarget(work)
         var status: DirectAgent.Status?, record: RunRecord?, end = 0.0
         let agent = DirectAgent(brain: script, hands: target, eyes: { try await target.capture(frame, fresh: false) },
-                                calm: { _, slow in await target.calm(slow) }, rounds: 5, status: { status = $0; end = Marks.now })
+                                calm: { _, step in await target.calm(step == .open) }, rounds: 5, status: { status = $0; end = Marks.now })
         agent.record = { record = $0 }
         agent.creditsQueuedWait = tuning.deadline
         agent.wakeOnCommand = tuning.wake
@@ -2689,6 +2851,26 @@ private final class TurnScript: Brain {
         let steps = try await Marks.$current.withValue(marks) { try await pair.next(turn, shot: shot) }
         #expect(steps.map(\.move) == [.key("escape")] && calls.withLock { $0 } == 1)
         #expect(marks.attempts.first?.terminal == .failed)
+    }
+
+    /// Raced: a reply went on into blank space for minutes after its first command, and the job waited for it.
+    @Test func aReplyThatDriftsIntoBlankSpaceIsOverAndOneThatSaidNothingIsAskedAgain() async throws {
+        for (said, kept) in [("key tab\n", [Move.key("tab")]), ("key tab\nkey ret", [.key("tab")]), ("key tab\ndone Hello.\n", [.key("tab"), .done("Hello.", near: nil)]),
+                             ("", nil), ("key ret", nil)] as [(String, [Move]?)] {
+            let got = Mutex([Move]()), left = Mutex(false)
+            // Never finished: waiting for its end would hang here.
+            let events = AsyncThrowingStream<String, any Error>.makeStream()
+            for part in [said] + Array(repeating: "        ", count: 100) {
+                let event = try JSONSerialization.data(withJSONObject: ["type": "response.output_text.delta", "delta": part])
+                events.continuation.yield("data: " + String(decoding: event, as: UTF8.self))
+            }
+            do {
+                let done = try await writer.receive(events.stream, status: 200, sent: Marks.now, shot: shot, turn: turn, leave: { left.withLock { $0 = true } },
+                                                    each: { step in if !step.isDraft { got.withLock { $0.append(step.move) } } })
+                #expect(done && got.withLock { $0 } == kept, "\(said)")
+            } catch { #expect(kept == nil && got.withLock { $0 }.isEmpty && (error as? Agent.Issue)?.transient == true, "\(said) \(error)") }
+            #expect(left.withLock { $0 })
+        }
     }
 
     @Test func onlyNonemptyTextAndExecutableStepsAreTimedAndUsageStaysSeparate() async throws {
@@ -3573,6 +3755,29 @@ extension DirectTests {
         }
     }
 
+    @Test func newWordsAfterAReadingAreAskedOfBothAndNeverEndedByThePicker() async throws {
+        var turn = request
+        turn.done = ["private result"]; turn.writerContinuation = true
+        #expect(DecisionActions(turn, hasApps: false).operations["done"] != nil)
+        turn.since = "open the first one"
+        #expect(DecisionActions(turn, hasApps: false).operations["done"] == nil)
+        #expect(Tuning().joined && !Tuning.before.joined && !Tuning("joined=0").joined)
+        #expect("Read this, now open it".beyond("read this") == "now open it" && "read that".beyond("read this") == "read that" && "Read this.".beyond("read this") == nil)
+        turn.speaking = true
+        let quiet = Data(#"{"answers":{"action":{"choice":"listen","confidence":1}}}"#.utf8), goes = ScriptedBrain([], early: [[Step(.key("tab"))]])
+        #expect(try await DecisionBrain(send: { _ in quiet }, fallback: goes, appNames: [], tuning: Tuning("listfirst=0")).next(turn, shot: shot).map(\.move) == [.key("tab")])
+        for joined in [true, false] {
+            let count = Mutex(0), writer = ScriptedBrain([], early: [[Step(.done("written"))]], hold: joined), pick = pick
+            let brain = DecisionBrain(send: { data in
+                let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any]), state = String(describing: body["state"] ?? "")
+                #expect(state.contains("open the first one") && state.contains("as part of the same request"))
+                count.withLock { $0 += 1 }; return pick
+            }, fallback: writer, appNames: [], tuning: Tuning("listfirst=0,joined=\(joined ? 1 : 0)"))
+            let steps = try await brain.next(turn, shot: shot).map(\.move)
+            #expect(steps == (joined ? [.key("escape")] : [.done("written")]) && count.withLock { $0 } == (joined ? 1 : 0))
+        }
+    }
+
     @Test func aStalledPickerCannotHoldOrReplaceAReadyWriter() async throws {
         let commands = [Step(.type("once")), Step(.done(""))]
         let writer = ScriptedBrain([commands]), marks = Marks()
@@ -3797,17 +4002,20 @@ extension AdaptivePickerTests {
         return frame
     }()
 
-    private func choose(_ action: String, model: DecisionModel, extra: [String: String] = [:], turn: Turn = Self.turn) async throws -> [Step]? {
+    private func choose(_ action: String, model: DecisionModel, extra: [String: String] = [:], turn: Turn = Self.turn, tune: String = "",
+                        undo: Double? = nil) async throws -> [Step]? {
         let picker = DecisionBrain(model, send: { data in
             let body = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
             #expect(body["model"] as? String == model.id)
             let questions = try #require(body["questions"] as? [String: [String: Any]])
             let criteria = try #require(questions["action"]?["criteria"] as? [String: String])
-            if turn.speaking {
+            #expect((criteria["listen"] != nil) == (turn.speaking && tune.isEmpty) && (questions["undo"] != nil) == tune.isEmpty)
+            if turn.speaking, !tune.isEmpty {
                 #expect(Set(criteria.keys) == Set(DecisionActions.early.keys).union(["open_app"]))
                 #expect(questions["key"] == nil && questions["modifiers"] == nil && questions["url"] == nil)
-            } else { #expect(criteria[action] != nil) }
-            var answers: [String: Any] = ["action": ["choice": action, "confidence": 1]]
+            } else { #expect(criteria[action] != nil && (criteria["done"] != nil) == !turn.speaking) }
+            var answers: [String: Any] = ["action": ["choice": action, "confidence": action == "listen" ? 0.4 : 1]]
+            if let undo { answers["undo"] = ["noul": undo] }
             for (name, value) in extra {
                 let options = try #require(questions[name]?["criteria"] as? [String: String])
                 let id = try #require(options.first { $0.value == value || $0.key == value }?.key)
@@ -3817,7 +4025,7 @@ extension AdaptivePickerTests {
                 answers["source"] = ["box": ["left": 0.25, "top": 0.25, "right": 0.75, "bottom": 0.75], "confidence": 1]
             } else { answers["source"] = ["choice": "c0", "confidence": 1] }
             return try JSONSerialization.data(withJSONObject: ["answers": answers])
-        }, fallback: nil, appNames: ["Editor"])
+        }, fallback: nil, appNames: ["Editor"], tuning: Tuning(tune))
         return try await picker.quick(turn, shot: Self.frame)
     }
 
@@ -3882,8 +4090,15 @@ extension AdaptivePickerTests {
         let expected = model.supportsBoxes ? CGRect(x: 580, y: 350, width: 960, height: 600) : CGRect(x: 400, y: 400, width: 200, height: 100)
         #expect(try copy.region() == expected)
         var speaking = Self.turn; speaking.speaking = true
-        #expect(try await choose("back", model: model, turn: speaking) == nil)
-        #expect(try await choose("paste", model: model, turn: speaking) == nil)
+        #expect(try await choose("back", model: model, turn: speaking, tune: "during=0") == nil)
+        #expect(try await choose("paste", model: model, turn: speaking, tune: "during=0") == nil)
+        // Working while they talk: any listed step may come early, nothing yet is an answer of its own, and what cannot be undone waits.
+        let early = try await choose("back", model: model, turn: speaking)
+        #expect(early?.map(\.move) == [.key("back")])
+        #expect(try await choose("listen", model: model, turn: speaking)?.isEmpty == true)
+        #expect(try await choose("hover", model: model, turn: speaking, undo: 0.3)?.isEmpty == true)
+        #expect(try await choose("hover", model: model, undo: 0.3) == nil)
+        #expect(try await choose("hover", model: model, undo: 0.95)?.count == 1)
     }
 
     @Test func volumeStepsStayWithinTheOutputRange() {
@@ -4117,15 +4332,16 @@ extension AdaptivePickerTests {
 }
 
 extension AdaptivePickerTests {
-    @MainActor @Test(arguments: ["back", "cmd+[", "forward", "cmd+]"])
-    func navigationInvalidatesTheRestOfAWriterStream(key: String) async throws {
+    @MainActor @Test(arguments: ["back", "cmd+[", "forward", "cmd+]"], [true, false])
+    func navigationInvalidatesTheRestOfAWriterStream(key: String, quick: Bool) async throws {
         let writer = ScriptedBrain([[Step(.key(key)), Step(.openApp("Early")), Step(.done("premature"))],
                                     [Step(.openApp("Next")), Step(.done("verified"))]])
         let log = Log(), hands = RecordingHands(), events = Mutex([String]())
         let run = DirectAgent(brain: writer, hands: hands, eyes: {
-            events.withLock { $0.append("initial") }
+            events.withLock { $0.append("stream") }
             return shot
-        }, calm: { _, _ in events.withLock { $0.append("settled") } }, rounds: 2, status: { log.states.append($0) })
+        }, calm: { _, step in events.withLock { $0.append("settled \(step)") } }, rounds: 2, status: { log.states.append($0) })
+        run.quickHistory = quick
         run.recoveryEyes = {
             events.withLock { $0.append("fresh") }
             var destination = shot
@@ -4136,7 +4352,8 @@ extension AdaptivePickerTests {
         await wait { log.ended }
         #expect(log.states.last == .finished("verified"))
         #expect(hands.moves == [.key(key), .openApp("Next")])
-        #expect(events.withLock { $0 } == ["initial", "settled", "fresh"])
+        // The page is given its own time to change, then the stream's newest frame shows it; off, the slower picture is taken as before.
+        #expect(events.withLock { $0 } == (quick ? ["stream", "settled turn", "stream"] : ["stream", "settled step", "fresh"]))
         let turns = await writer.turns
         #expect(turns.count == 2)
         let followup = try #require(turns.last)

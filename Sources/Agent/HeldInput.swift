@@ -2,7 +2,8 @@ import AppKit
 
 extension Aim {
     static func window(_ pid: pid_t, id: Int64? = nil) -> Aim? {
-        guard let found = WindowKey.desktop().first(where: { row in row.pid == pid && (id.map { $0 == Int64(row.id) } ?? (row.level == 0)) }) else { return nil }
+        let own = WindowKey.desktop().filter { $0.pid == pid }
+        guard let found = id.map({ id in own.first { id == Int64($0.id) } }) ?? own.first(where: { $0.level == 0 }) ?? own.first(where: \.floats) else { return nil }
         return Aim(pid: pid, window: Int64(found.id), bounds: found.bounds)
     }
 }

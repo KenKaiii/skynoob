@@ -50,8 +50,10 @@ private actor Writer: Brain {
         let relay = limit("together=0")
         #expect(relay > 0 && relay <= 650)
         // Words still arriving, or a plan from the last look still being written: the short head start, never a long hold.
-        #expect(limit("", speaking: true) == 550 && limit("", carrying: true) == relay)
-        #expect(Tuning().together && Tuning().carry && Tuning().once)
+        #expect(limit("", speaking: true) == 550 && limit("beside=0", carrying: true) == relay)
+        // `beside`: that look's writer is asked at once as well. Still never while words are arriving.
+        #expect(limit("beside=1", carrying: true) == 0 && limit("beside=1", speaking: true, carrying: true) == 550)
+        #expect(Tuning().together && Tuning().carry && Tuning().once && Tuning().beside && !Tuning.before.beside)
         let off = Tuning("together=0,carry=0,once=0")
         #expect(!off.together && !off.carry && !off.once)
     }
@@ -117,6 +119,21 @@ private actor Writer: Brain {
         // The step both models named runs once.
         #expect(hands.moves == [click(target)])
         #expect(Marks.now - began < 2.5)
+    }
+
+    /// The kept plan's “done” was written counting on the click. When nothing on the screen changed the writer is asked again instead.
+    @Test(arguments: [true, false]) func aKeptPlanIsNotUsedAfterAClickThatChangedNothing(dead: Bool) async throws {
+        let writer = Writer(script: [(60, [Step(click(target)), Step(.done("from the plan"))]), (20, [Step(.key("tab")), Step(.done("looked again"))])])
+        let pair = DecisionBrain(.gemini, send: { _ in Data(pick.utf8) }, fallback: writer, appNames: [], tuning: Tuning("beside=0,listfirst=0"))
+        let hands = Hands()
+        var status: DirectAgent.Status?
+        let agent = DirectAgent(brain: pair, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 4, status: { status = $0 })
+        agent.missed = { dead }
+        defer { agent.cancel() }
+        agent.submit("press next")
+        for _ in 0..<600 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(status == .finished(dead ? "looked again" : "from the plan"))
+        #expect(hands.moves == (dead ? [click(target), .key("tab")] : [click(target)]))
     }
 
     // The plan from the picture that showed the target says what is left; the writer's reply to the next picture waits for it, but not for long.

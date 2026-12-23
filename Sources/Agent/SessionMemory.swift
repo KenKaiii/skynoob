@@ -28,12 +28,27 @@ struct MemoryTask: Codable, Sendable {
         self.source = source
     }
     var resumable: Bool { outcome != "finished" && outcome != "no answer to its question" }
+    private var heading: [String] {
+        ["#\(id) \(source) request: \(request)", "Outcome: \(outcome)"] + (reply.isEmpty ? [] : ["Assistant: \(reply)"])
+    }
     var transcript: String {
-        var lines = ["#\(id) \(source) request: \(request)", "Outcome: \(outcome)"]
-        if !reply.isEmpty { lines.append("Assistant: \(reply)") }
-        lines += steps
-        if let pending { lines.append("No receipt; may already have run: \(pending)") }
-        return lines.joined(separator: "\n")
+        (heading + steps + (pending.map { ["No receipt; may already have run: \($0)"] } ?? [])).joined(separator: "\n")
+    }
+    /// What it did, a line a step: text it read is left out, and so are the steps that only looked, moved the view or waited.
+    var deeds: [String] {
+        steps.indices.compactMap { index in
+            let line = steps[index].prefix { !$0.isNewline }, words = line.drop { $0 != " " }.dropFirst()
+            let idle = ["read ", "scroll", "wait ", "hover", "looked up ", "You wrote done", "You went back and forth", "That is the third click"]
+            guard notes.contains(index) || !idle.contains(where: words.hasPrefix) else { return nil }
+            return line.replacingOccurrences(of: " → ATTEMPTED: ", with: " → ").clipped(notes.contains(index) ? 300 : 160)
+        }
+    }
+    /// The transcript with what was done first, so that one page of it answers a question about the job.
+    var record: String {
+        let deeds = deeds
+        guard deeds.count < steps.count else { return transcript }
+        return (heading + ["What it did:"] + deeds + ["Every step in full:"] + steps
+                + (pending.map { ["No receipt; may already have run: \($0)"] } ?? [])).joined(separator: "\n")
     }
 }
 
@@ -196,14 +211,22 @@ struct Preferences: Codable {
         return "updated preference \(key)" + (temporary ? " for this temporary session only" : "")
     }
 
-    func recall(_ query: String, bytes: Int, excluding activeID: String? = nil) async throws -> String {
+    /// An earlier request of this session by its number, or the latest that is not waiting its turn when none is given.
+    func earlier(_ number: String, than id: String) -> MemoryTask? {
+        let key = number.split(whereSeparator: \.isWhitespace).first.map { $0.drop { $0 == "#" }.lowercased() } ?? ""
+        guard !key.isEmpty else { return recent.first { $0.id != id && $0.state != .queued && $0.state != .waiting } }
+        guard key != id else { return nil }
+        return recent.first { $0.id == key } ?? (try? store?.page(selected, id: key))?.first?.task
+    }
+
+    func recall(_ query: String, bytes: Int, excluding activeID: String? = nil, deedsFirst: Bool = false) async throws -> String {
         let parts = query.split(whereSeparator: \.isWhitespace)
         let session = selected
         if let first = parts.first, first.first == "#" {
             let id = first.dropFirst().lowercased()
             let offset = parts.count == 1 ? 0 : Int(parts[1]) ?? -1
             guard let found = try recent.first(where: { $0.id == id }) ?? store?.page(session, id: id).first?.task else { return "No such task in this session." }
-            let text = found.transcript.unicodeScalars
+            let text = (deedsFirst ? found.record : found.transcript).unicodeScalars
             guard offset >= 0, offset < text.count else { return "Offset outside this task." }
             var page = "", next = offset
             let reserve = "\nMore: recall #\(id) \(text.count)".utf8.count

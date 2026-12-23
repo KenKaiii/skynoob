@@ -245,6 +245,41 @@ final class SetupLabel: NSTextField {
     }
 }
 
+/// Keys to remember, drawn as keycaps with what each does beside them, in the middle of whatever width it is given.
+@MainActor final class SetupKeys: NSView {
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { true }
+    init(_ groups: [(caps: [String], use: String)], width: CGFloat) {
+        super.init(frame: CGRect(x: 0, y: 0, width: width, height: 26))
+        var x: CGFloat = 0, parts = [NSView]()
+        for (index, group) in groups.enumerated() {
+            if index > 0 { x += 28 }
+            for cap in group.caps {
+                let words = SetupInk.label(cap, SetupInk.strongSmall)
+                words.sizeToFit()
+                let key = NSView(frame: CGRect(x: x, y: 0, width: max(26, ceil(words.frame.width) + 14), height: 26))
+                key.wantsLayer = true
+                key.layer?.cornerRadius = 7; key.layer?.cornerCurve = .continuous
+                key.layer?.backgroundColor = SetupInk.strong.cgColor
+                key.layer?.borderColor = SetupInk.rim.cgColor; key.layer?.borderWidth = 0.5
+                words.frame = CGRect(x: 0, y: (26 - words.frame.height) / 2, width: key.frame.width, height: words.frame.height)
+                key.addSubview(words)
+                parts.append(key); x += key.frame.width + 4
+            }
+            let use = SetupInk.label(group.use, SetupInk.small, SetupInk.soft, centered: false)
+            use.sizeToFit()
+            use.setFrameOrigin(CGPoint(x: x + 5, y: (26 - use.frame.height) / 2))
+            parts.append(use); x = use.frame.maxX
+        }
+        let left = ((width - x) / 2).rounded()
+        for part in parts {
+            part.setFrameOrigin(CGPoint(x: part.frame.minX + left, y: part.frame.minY))
+            addSubview(part)
+        }
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
 /// A plain or hidden text entry in the setup's own style.
 @MainActor final class SetupEntry: NSView, NSTextFieldDelegate {
     private final class Plain: NSTextField {
@@ -264,13 +299,16 @@ final class SetupLabel: NSTextField {
         }
     }
     let field: NSTextField
+    /// One thing to press inside the entry, there only while it is empty.
+    private let offer: SetupButton?
     var onSubmit: (() -> Void)?
     var text: String { field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
     override var isFlipped: Bool { true }
 
-    init(_ name: String, hint: String, secret: Bool = false) {
+    init(_ name: String, hint: String, secret: Bool = false, offer: SetupButton? = nil) {
         let plain = Plain(), hidden = Hidden()
         field = secret ? hidden : plain
+        self.offer = offer
         super.init(frame: CGRect(x: 0, y: 0, width: 440, height: 48))
         wantsLayer = true
         layer?.cornerRadius = 16; layer?.cornerCurve = .continuous
@@ -283,19 +321,27 @@ final class SetupLabel: NSTextField {
         field.cell?.isScrollable = true
         field.placeholderAttributedString = NSAttributedString(string: hint, attributes: [.font: SetupInk.body, .foregroundColor: SetupInk.dim])
         field.setAccessibilityLabel(name)
-        field.frame = CGRect(x: 92, y: 14, width: 332, height: 20)
         field.delegate = self
         plain.focused = { [weak self] in self?.ring(true) }; hidden.focused = { [weak self] in self?.ring(true) }
         addSubview(label); addSubview(field)
+        if let offer { addSubview(offer) }
+        fit()
     }
     required init?(coder: NSCoder) { nil }
 
+    private func fit() {
+        let size = offer?.intrinsicContentSize ?? .zero, empty = field.stringValue.isEmpty
+        offer?.isHidden = !empty
+        offer?.frame = CGRect(x: bounds.width - 9 - size.width, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
+        field.frame = CGRect(x: 92, y: 14, width: 332 - (offer != nil && empty ? size.width : 0), height: 20)
+    }
     private func ring(_ on: Bool) {
         layer?.borderColor = (on ? Nimbus.accent : SetupInk.rim).cgColor
         layer?.borderWidth = on ? 1.5 : 0.5
         if on { (field.currentEditor() as? NSTextView)?.insertionPointColor = Nimbus.accent }
     }
-    func clear() { field.stringValue = "" }
+    func clear() { field.stringValue = ""; fit() }
+    func controlTextDidChange(_ obj: Notification) { fit() }
     func controlTextDidEndEditing(_ obj: Notification) { ring(false) }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         guard command == #selector(NSResponder.insertNewline(_:)) else { return false }

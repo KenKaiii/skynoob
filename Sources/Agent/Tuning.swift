@@ -14,18 +14,31 @@ package struct Tuning: Sendable, Equatable {
     /// Longest side of the picture a decision model is sent, when that is smaller than `side`; 0 sends it the writer's picture.
     /// The service reads a picture in time that grows with its size. An experiment of 22 December 2026.
     package var glance = 0
-    /// How hard the picture is compressed, 0 to 1: lower is fewer bytes to send and a rougher picture.
-    package var quality = 0.7
+    /// How hard the picture is compressed, 0 to 1: lower is fewer bytes to send and a rougher picture. 0.5 since 22 December 2026: about
+    /// half the bytes of 0.7, and both models found small controls on real windows as often with it.
+    package var quality = 0.5
+    /// The writer is sent the picture as WebP, about half the JPEG's bytes at the same sharpness (`LightPicture`). A decision
+    /// model keeps the JPEG: its service takes nothing else.
+    package var webp = true
     /// After acting, look again once the screen stops changing, instead of after a fixed pause.
     package var settle = true
     /// Ask a second time when an answer is late, and use whichever comes first.
     package var hedge = true
     /// Open the connection to the model before it is needed and keep it open.
     package var warm = true
-    /// Reasoning effort after they finish talking, and while they are still talking.
-    package var effort = "none", early = "none"
-    /// Ask the service for its faster tier where it has one. Off by default: it was quicker in a calm hour and no better, with the worst outlier, in a busy one.
-    package var priority = false
+    /// Reasoning effort after they finish talking, and while they are still talking. `low` since 22 December 2026: sums and long jobs
+    /// go wrong far less often, and no slower reply could be measured. While they talk too since 23 December: those answers are used now.
+    package var effort = "low", early = "low"
+    /// The speed the ChatGPT writer is asked for: a tier the service lists for the model (`priority`, `ultrafast`), or empty for standard.
+    /// `priority` since 22 December 2026 by the owner's choice: the first action about 0.3 s sooner, for 2.5 times the plan's allowance.
+    package var tier = "priority"
+    package var priority: Bool { tier == "priority" }
+    /// The dictation engine is told the names on the screen (`Vocabulary`).
+    package var hints = true
+    /// Which of the ChatGPT plan's models writes.
+    package var writer = GPTBrain.model
+    /// For the race's `api` arms alone: which of OpenRouter's hosts for the model is asked, such as `openai/fast`.
+    package var host = ""
     /// Listen with the Mac's dictation engine (a word update about every 300 ms) instead of the newer transcriber (about once a second).
     package var speech = true
     package var accurate = true
@@ -55,6 +68,9 @@ package struct Tuning: Sendable, Equatable {
     /// The writer is told to write done in the same reply as the command that completes the request, as the first version was, instead of
     /// spending a second reply only to say so.
     package var once = true
+    /// While a kept plan is still being written the next look's writer is asked at once as well, not after the short head start: in the
+    /// owner's log each of the three looks of that kind needed that writer and had waited 650 ms to ask it.
+    package var beside = true
     /// A second attempt at the writer beside a decision model when its reply is late, as the writer alone already gets (`hedge`).
     package var backup = true
     /// How weak a decision model's answer is still acted on follows how often the writer has agreed with it (`Trust`); off keeps 0.7.
@@ -85,6 +101,13 @@ package struct Tuning: Sendable, Equatable {
     package var redial = true
     /// A plain "scroll down" said on its own is carried out on this Mac when only one pane can be meant; anything else goes to the model.
     package var scroll = true
+    /// A control named outright, “click the Save button”, is pressed on this Mac when it is the only one of that name (`LocalPress`).
+    package var named = true
+    /// Everyday commands the app in front lists in its own menus, such as a new tab, back, reload or undo, and opening an app by its exact
+    /// name, are carried out on this Mac (`LocalCommand`, `LocalOpen`).
+    package var instant = true
+    /// The model is told when nothing on the screen changed after a click.
+    package var missed = true
     /// Experiment, off unless asked for: do that in web pages too. A browser does not report a pane inside a page, so which part would scroll cannot be known beforehand.
     package var pages = false
     /// Experiment, off unless asked for: after opening an address, look only once the browser says the page has loaded and the screen is still.
@@ -105,15 +128,61 @@ package struct Tuning: Sendable, Equatable {
     /// Optional: hold the right Option key while talking and let go to end the request at once. Hands-free listening is unchanged.
     package var talk = false
 
+    /// After going back or forward the next look takes the stream's newest frame, once the page has had time to change; off takes a slower one-off picture.
+    package var history = true
+    /// The picture and the list of controls are made ready while the request is still being spoken and while the screen settles after a step,
+    /// and used if nothing has been drawn or done since; off starts both when the look is asked for.
+    package var ready = true
+    /// The controls of a window are read several at a time, in the same order and with the same result as one by one.
+    package var wide = true
+    /// When the list answer has already handed the look over, the writer's command is taken at once instead of 40 ms later.
+    package var handed = true
+    /// The short waits between input events end on time, and the one after a shortcut or a scroll is waited out only if more input follows.
+    package var brisk = true
+
+    /// Listens to what the Mac plays, whatever the setting says: for checking. The owner's switch is Settings → Hear what this Mac plays.
+    package var sound = false
+
+    /// Milliseconds after each typed character. 0.5 since 22 December 2026; it was 2.
+    package var keys = 0.5
+
+    /// A job is seen through: the model can show a progress update without ending it, a `done` that may be only that is checked once
+    /// before it ends anything, and an earlier request can be taken up again where it stopped.
+    package var whole = true
+    /// A follow-up comes with everything the last longer jobs did, a line a step, and looking further back starts with the same list;
+    /// off shows an earlier job's first and last steps alone.
+    package var deeds = true
+    /// A click a decision model would repeat on the same thing is left to the writer, which can wait for the first one to take effect.
+    package var again = true
+
+    /// A pause the writer asks for at the end of a reply ends as soon as the window being worked in has changed and stood still (`Eyes.ripen`),
+    /// instead of always lasting the time asked for. Never longer, and one of 2 s or more, which the owner may have asked for, is kept whole.
+    package var ripe = true
+
+    /// Each step is done as soon as it has been said, while they are still talking, and put right if later words take it back. The words so far
+    /// are asked about as they arrive, and an answer still counts when they have only gone on. Off: work starts at a pause, and carrying on
+    /// after one throws away what was under way.
+    package var during = true
+
+    /// After a reading the writer has the next look to itself. Something new said since is put to the decision model as well.
+    package var joined = true
+
+    /// Going on after a pause, or the recogniser putting earlier words right, leaves the questions that are out alone; only those about words
+    /// that have changed since are dropped. Off: either one starts all of it over.
+    package var onward = true
+
     package init() {}
     /// How the app worked before any of these existed.
     package static var before: Tuning {
         var tuning = Tuning()
         tuning.live = false; tuning.settle = false; tuning.hedge = false; tuning.warm = false
-        tuning.priority = false; tuning.speech = false; tuning.accurate = false; tuning.lull = 450
+        tuning.tier = ""; tuning.speech = false; tuning.accurate = false; tuning.lull = 450
         tuning.endpoint = 0; tuning.first = false; tuning.redial = false; tuning.scroll = false; tuning.read = false; tuning.nowait = false; tuning.tail = false
         tuning.together = false; tuning.carry = false; tuning.once = false; tuning.backup = false; tuning.trust = false; tuning.restart = false; tuning.distance = false
-        tuning.ahead = true; tuning.caught = false; tuning.listFirst = false
+        tuning.ahead = true; tuning.caught = false; tuning.listFirst = false; tuning.quality = 0.7; tuning.beside = false; tuning.webp = false
+        tuning.history = false; tuning.ready = false; tuning.wide = false; tuning.handed = false; tuning.brisk = false; tuning.whole = false
+        tuning.deeds = false; tuning.again = false; tuning.ripe = false; tuning.during = false; tuning.joined = false; tuning.onward = false; tuning.keys = 2; tuning.hints = false
+        tuning.named = false; tuning.instant = false; tuning.missed = false
         tuning.cursor = false; tuning.adaptive = false; tuning.forecast = false; tuning.screenLead = false; tuning.dynamic = false
         tuning.prewarm = false; tuning.typing = false; tuning.credit = false; tuning.deadline = false; tuning.wake = false
         tuning.effort = "low"; tuning.early = "low"; tuning.side = 1568
@@ -137,7 +206,10 @@ package struct Tuning: Sendable, Equatable {
             case "settle": settle = on
             case "hedge": hedge = on
             case "warm": warm = on
-            case "priority": priority = on
+            case "priority": tier = on ? "priority" : ""
+            case "tier": tier = pair[1] == "standard" ? "" : pair[1]
+            case "writer": writer = pair[1]
+            case "host": host = pair[1]
             case "speech": speech = on
             case "accurate": accurate = on
             case "lull": lull = min(max(Int(pair[1]) ?? lull, 50), 2000)
@@ -153,6 +225,8 @@ package struct Tuning: Sendable, Equatable {
             case "together": together = on
             case "carry": carry = on
             case "once": once = on
+            case "beside": beside = on
+            case "webp": webp = on
             case "backup": backup = on
             case "trust": trust = on
             case "restart": restart = on
@@ -161,6 +235,21 @@ package struct Tuning: Sendable, Equatable {
             case "listfirst": listFirst = on
             case "silence": silence = on
             case "distance": distance = on
+            case "history": history = on
+            case "ready": ready = on
+            case "wide": wide = on
+            case "handed": handed = on
+            case "brisk": brisk = on
+            case "whole": whole = on
+            case "deeds": deeds = on
+            case "again": again = on
+            case "ripe": ripe = on
+            case "during": during = on
+            case "joined": joined = on
+            case "onward": onward = on
+            case "hints": hints = on
+            case "sound": sound = on
+            case "keys": keys = min(max(Double(pair[1]) ?? keys, 0), 20)
             case "floor": floor = Double(pair[1]).map { $0 <= 0 ? 0 : min(max($0, 0.5), 0.9) } ?? floor
             case "route": route = on
             case "pickerfirst": pickerFirst = on
@@ -168,6 +257,9 @@ package struct Tuning: Sendable, Equatable {
             case "redial": redial = on
             case "scroll": scroll = on
             case "pages": pages = on
+            case "named": named = on
+            case "instant": instant = on
+            case "missed": missed = on
             case "loaded": loaded = on
             case "seek": seek = on
             case "read": read = on
@@ -186,6 +278,6 @@ package struct Tuning: Sendable, Equatable {
         }
     }
     package var summary: String {
-        "screen \(live ? "stream" : "one-off")\(live && prewarm ? " + warm frame" : "") · \(typing ? "streamed" : "whole-line") typing · wait credit \(credit ? (deadline ? "through dispatch" : "through parsing") : "off") · \(wake ? "wake on command" : "poll for commands") · picture \(side) px · \(settle ? "settled look" : "fixed pause") · hedge \(hedge && !route ? "on" : "off")\(route ? " · single route" : "")\(pickerFirst ? " · picker first" : adaptive && !route ? " · adaptive picker" + (forecast ? " + forecast" : "") + (screenLead ? " + screen lead" : "") + (dynamic ? " + dynamic timing" : "") : "") · \(warm ? "warm" : "cold") connection · effort \(effort)/\(early) while talking\(priority ? " · priority tier" : "") · \(speech ? (accurate ? "dictation" : "original dictation") : "transcriber") speech engine · endpoint \(endpoint == 0 ? "by lull only" : "\(endpoint) ms of silence, words steady \(steady) ms") · \(first ? "picture first" : "words first") · redial \(redial ? "on" : "off") · local scroll \(scroll ? "on" : "off")\(pages ? " · web pages too" : "")\(loaded ? " · waits for pages to load" : "")\(seek ? " · scroll-to-words ON (experiment)" : "")\(cursor ? "" : " · fixed drag, no preview")\(snap ? " · click snap ON (experiment)" : "")\(talk ? " · talk key" : "")"
+        "screen \(live ? "stream" : "one-off")\(live && prewarm ? " + warm frame" : "") · \(typing ? "streamed" : "whole-line") typing · wait credit \(credit ? (deadline ? "through dispatch" : "through parsing") : "off") · \(wake ? "wake on command" : "poll for commands") · picture \(side) px · \(settle ? "settled look" : "fixed pause") · hedge \(hedge && !route ? "on" : "off")\(route ? " · single route" : "")\(pickerFirst ? " · picker first" : adaptive && !route ? " · adaptive picker" + (forecast ? " + forecast" : "") + (screenLead ? " + screen lead" : "") + (dynamic ? " + dynamic timing" : "") : "") · \(warm ? "warm" : "cold") connection · effort \(effort)/\(early) while talking\(tier.isEmpty ? "" : " · \(tier) tier")\(writer == GPTBrain.model ? "" : " · writer \(writer)") · \(speech ? (accurate ? "dictation" : "original dictation") : "transcriber") speech engine · endpoint \(endpoint == 0 ? "by lull only" : "\(endpoint) ms of silence, words steady \(steady) ms") · \(first ? "picture first" : "words first") · redial \(redial ? "on" : "off") · local scroll \(scroll ? "on" : "off")\(pages ? " · web pages too" : "")\(loaded ? " · waits for pages to load" : "")\(seek ? " · scroll-to-words ON (experiment)" : "")\(cursor ? "" : " · fixed drag, no preview")\(snap ? " · click snap ON (experiment)" : "")\(talk ? " · talk key" : "")"
     }
 }

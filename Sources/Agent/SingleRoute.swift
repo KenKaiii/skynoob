@@ -21,7 +21,7 @@ package struct SingleRoute: Brain {
 
     static func path(_ turn: Turn, shot: Shot) -> Path {
         guard turn.answer == nil, !turn.recovering, turn.done.isEmpty, turn.earlier.isEmpty, turn.input.isEmpty,
-              turn.annotations.isEmpty, turn.recentPlaces.isEmpty, turn.source?.task.pending == nil else { return .write }
+              turn.annotations.isEmpty, turn.playing.isEmpty, turn.recentPlaces.isEmpty, turn.source?.task.pending == nil else { return .write }
         // Fitting can compact away receipts; the task ID alone is not past context.
         if let source = turn.source {
             guard source.steps.isEmpty, source.shared.isEmpty, !source.recent.contains(where: { $0.id != source.task.id }) else { return .write }

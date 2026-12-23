@@ -273,7 +273,8 @@ package final class LiveBrain: Brain, Sendable {
     private var instructions: String {
         let tuning = tuning
         return (preset.mode == .tool ? Self.preface : "") + Briefing.instructions(
-            preset.coordinates, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once)
+            preset.coordinates, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
+            whole: tuning.whole, during: tuning.during)
     }
     private func make() -> LiveSession {
         let session = LiveSession(model: preset.model, key: key, instructions: instructions, mode: preset.mode, frames: preset.frames, manual: preset.manual)
@@ -322,7 +323,10 @@ package final class LiveBrain: Brain, Sendable {
                                        liveTyping: tuning.typing && turn.liveTyping, credit: tuning.credit, liveLabels: turn.liveLabels, each: each)
             try await Marks.$attempt.withValue(attempt) {
                 try await session.begin(picture: shot.jpeg, words: Briefing.request(turn, shot: shot, preset.coordinates))
-                while let piece = try await session.piece() { await reader.add(piece) }
+                while let piece = try await session.piece() {
+                    await reader.add(piece)
+                    if reader.adrift { throw Issue("The live model’s reply ran into nothing") }
+                }
                 try await reader.finish()
             }
         }

@@ -14,10 +14,13 @@ extension String {
 struct MemoryContext: Sendable {
     let bytes: Int
     var pageSize: Int { min(6_000, bytes / 3) }
+    /// Looking back at a long job a small page at a time costs a whole reply for each.
+    var historySize: Int { min(16_000, bytes / 3) }
 
-    func apply(to turn: inout Turn, task: MemoryTask, recent: [MemoryTask], shared: [String], temporary: Bool) {
+    func apply(to turn: inout Turn, task: MemoryTask, recent: [MemoryTask], shared: [String], temporary: Bool, deeds: Bool = true, standing: String = "") {
         var header = "Current task #\(task.id)" + (temporary ? " (temporary session)" : "")
         if let pending = task.pending { header += "\nNo receipt; may already have run: " + pending.clipped(min(120, bytes / 10)) }
+        if !standing.isEmpty { header += "\nThe user's custom instructions, for every request unless this one says otherwise:\n" + standing.clipped(min(2_400, bytes / 5)) }
         if !shared.isEmpty {
             let facts = shared.joined(separator: "\n")
             header += "\nShared preferences:\n" + facts.clipped(min(1_600, bytes / 5))
@@ -31,7 +34,7 @@ struct MemoryContext: Sendable {
             header += "\nSteps compacted; recall #\(task.id) for original results."
         }
         let left = room - turn.done.reduce(0) { $0 + $1.utf8.count + 1 }
-        turn.earlier = earlier(history, limit: left)
+        turn.earlier = earlier(history, limit: left, record: deeds ? min(24_000, left / 3) : 0)
         if history.count > turn.earlier.count || history.count >= 31 { header += "\nOlder tasks searchable with recall." }
         turn.memory = header
     }
@@ -67,14 +70,25 @@ struct MemoryContext: Sendable {
         return kept.keys.sorted().compactMap { kept[$0] }
     }
 
-    private func earlier(_ tasks: [MemoryTask], limit: Int) -> [String] {
-        var result = [String](), room = limit
+    /// `record` is the room for everything the last few longer jobs did. Shown only its last steps, the model counts what it sees and calls it all.
+    private func earlier(_ tasks: [MemoryTask], limit: Int, record: Int) -> [String] {
+        var result = [String](), room = limit, record = record
         for (index, task) in tasks.enumerated() {
             guard room > 90 else { break }
             let cap = min(room - 1, index == 0 ? max(300, limit / 2) : index < 5 ? 1_600 : 360)
-            var line = "#\(task.id) \(task.outcome) · “\(task.request.clipped(max(60, cap / 4)))”"
+            // Only the model said it was finished, and it may have stopped short.
+            let ending = task.outcome == "finished" ? "ended by you" : task.outcome
+            var line = "#\(task.id) \(ending) · “\(task.request.clipped(max(60, cap / 4)))”"
             if let pending = task.pending { line += " · may have run without a receipt: " + pending.clipped(120) }
             if !task.reply.isEmpty { line += "\nAssistant: " + task.reply.clipped(max(80, cap * 2 / 3)) }
+            if index < 6, task.steps.count > 5, record > 600 {
+                line = line.clipped(cap)
+                let entry = line + deeds(of: task, limit: min(record, room - line.utf8.count - 1))
+                record -= entry.utf8.count - line.utf8.count
+                result.append(entry)
+                room -= entry.utf8.count + 1
+                continue
+            }
             let notes = task.notes.compactMap { task.steps.indices.contains($0) ? task.steps[$0].clipped(300) : nil }
             if !notes.isEmpty { line += "\n" + notes.suffix(3).joined(separator: " ").clipped(600) }
             if !task.steps.isEmpty, index < 6 || task.resumable {
@@ -89,6 +103,19 @@ struct MemoryContext: Sendable {
         }
         return result.reversed()
     }
+
+    private func deeds(of task: MemoryTask, limit: Int) -> String {
+        let all = task.deeds
+        var shown = [String](), room = limit - 160
+        for line in all.reversed() {
+            guard room > line.utf8.count else { break }
+            shown.append(line)
+            room -= line.utf8.count + 1
+        }
+        let missing = all.count - shown.count
+        let head = missing == 0 ? "\nEverything it did:" : "\nWhat it did last; the first \(missing) steps are not here, so recall #\(task.id) before answering about all of it:"
+        return ([head] + shown.reversed()).joined(separator: "\n")
+    }
 }
 
 // Snapshot the words and archive together, but wait for the actual picture before fitting the prompt.
@@ -98,6 +125,9 @@ struct MemorySource: Sendable {
     let shared: [String]
     let temporary: Bool
     let steps: [String]
+    /// Off: an earlier job is shown by its first and last steps alone, as it was before.
+    var deeds = true
+    var standing = ""
 }
 
 extension Turn {
@@ -116,7 +146,9 @@ extension Turn {
         view.update = update; view.navigationCheck = navigationCheck
         view.decisionContinuation = decisionContinuation
         view.recovering = recovering
-        if let source { view.source = MemorySource(task: source.task, recent: [], shared: [], temporary: source.temporary, steps: steps) }
+        view.lastClick = lastClick
+        view.playing = playing
+        if let source { view.source = MemorySource(task: source.task, recent: [], shared: [], temporary: source.temporary, steps: steps, standing: source.standing) }
         return view
     }
 }
@@ -131,13 +163,16 @@ package struct ContextPlan: Sendable {
         self.instructions = instructions
         self.output = output
     }
-    func fit(_ original: Turn, shot: Shot) -> Turn {
-        guard let source = original.source else { return original }
+    func fit(_ whole: Turn, shot: Shot) -> Turn {
+        guard let source = whole.source else { return whole }
+        var original = whole
+        // A small model keeps the newest of what was played.
+        if profile.window < 32_000, original.playing.count > 1_500 { original.playing = "…" + original.playing.suffix(1_500) }
         let budget = profile.budget(original, shot: shot, instructions: instructions, output: output)
         var turn = original
         turn.tools = original.tools.clipped(budget.tools)
         turn.done = source.steps
-        budget.memory.apply(to: &turn, task: source.task, recent: source.recent, shared: source.shared, temporary: source.temporary)
+        budget.memory.apply(to: &turn, task: source.task, recent: source.recent, shared: source.shared, temporary: source.temporary, deeds: source.deeds, standing: source.standing)
         turn.budget = budget
         return turn
     }

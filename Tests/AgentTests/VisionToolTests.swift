@@ -34,6 +34,21 @@ import Testing
         #expect(try zoom.region() == CGRect(x: -700, y: -100, width: 201, height: 101))
         #expect(Reply.line("label a 500,500 Here", shot: normalized)?.move.focus == normalized.point(500, 500))
     }
+    @Test func windowsOnTheMonitorsNotInThePictureAreNamedInWords() {
+        func row(_ id: Int, _ app: String, _ title: String, x: Double, y: Double, wide: Double = 600, level: Int = 0, pid: Int = 40) -> [String: Any] {
+            [kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid), kCGWindowOwnerName as String: app, kCGWindowName as String: title,
+             kCGWindowLayer as String: CGWindowLevel(level), kCGWindowBounds as String: ["X": x, "Y": y, "Width": wide, "Height": 400.0] as NSDictionary]
+        }
+        let info = [row(1, "Mail", "Inbox", x: 100, y: 100), row(2, "Safari", "Trains\nto York", x: -1300, y: 0), row(3, "Notes", "Notes", x: -900, y: 100),
+                    row(4, "Safari", "Trains\nto York", x: -1200, y: 50), row(5, "Dock", "", x: -1000, y: 0, level: 20),
+                    row(6, "Skynoob", "Ink", x: -1000, y: 0, pid: 7), row(7, "Tip", "", x: -1000, y: 0, wide: 20)]
+        #expect(screens.elsewhere(1, info, own: 7) == "\nOn display 2, not in this picture: Safari “Trains to York”; Notes.")
+        #expect(screens.elsewhere(2, info, own: 7) == "\nOn display 1, not in this picture: Mail “Inbox”.")
+        #expect(screens.elsewhere(1, [info[0]], own: 7).isEmpty)
+        let crowd = (0..<12).map { row(20 + $0, "App \($0)", String(repeating: "long ", count: 60), x: -1000, y: 0) }
+        let words = screens.elsewhere(1, crowd, own: 7)
+        #expect(words.contains("App 7") && !words.contains("App 8") && words.utf8.count < 1_000)
+    }
     @Test func badFramesNeverCountAndFirstChangeCounts() {
         var changed = VisualWait(condition: .change, before: [0, 0])
         let observation0 = !changed.matches(pixels: nil, text: nil, now: 0)

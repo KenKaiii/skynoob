@@ -13,7 +13,8 @@ package struct DictationSettings: Sendable, Equatable {
         let english = Locale.current.language.languageCode == .english
         phrases = saved?["phrases"] as? [String] ?? (english ? [
             "double click", "right click", "scroll up", "scroll down", "select all", "clipboard",
-            "screenshot", "sidebar", "toolbar", "text field", "checkbox", "drop-down"
+            "screenshot", "sidebar", "toolbar", "text field", "checkbox", "drop-down",
+            "X profile", "my X profile", "profile banner", "profile photo", "new tab", "memes"
         ] : [])
     }
 
@@ -51,10 +52,17 @@ package struct DictationSettings: Sendable, Equatable {
         installed.first { $0.identifier(.bcp47) == accent } ?? Self.automatic(in: installed, system: system)
     }
 
-    func apply(to analyzer: SpeechAnalyzer) async throws {
-        guard !phrases.isEmpty else { return }
+    /// The owner's own phrases first, then the words on the screen. A cleared list means no hints at all, as its window says.
+    func hints(_ screen: [String]) -> [String] {
+        guard !phrases.isEmpty else { return [] }
+        var seen = Set<String>()
+        return Array((phrases + screen).filter { seen.insert($0.lowercased()).inserted }.prefix(Self.limit))
+    }
+    func apply(to analyzer: SpeechAnalyzer, screen: [String] = []) async throws {
+        let all = hints(screen)
+        guard !all.isEmpty else { return }
         let context = AnalysisContext()
-        context.contextualStrings[.general] = phrases
+        context.contextualStrings[.general] = all
         try await analyzer.setContext(context)
     }
 }

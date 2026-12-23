@@ -50,6 +50,20 @@ private actor Writer: Brain {
         #expect(asked.withLock { $0.sorted { !$0 && $1 } } == [false, true] && Marks.now - began < 2)
     }
 
+    /// Repeating a click either does it again or undoes it, so the second one is the writer's to decide.
+    @Test(arguments: [true, false]) func aClickItWouldRepeatOnTheSameThingIsLeftToTheWriter(on: Bool) async throws {
+        let pair = DecisionBrain(.gemini, send: { _ in answer("click") }, fallback: Writer(after: 150, [Step(.wait(2))]), appNames: [],
+                                 tuning: Tuning("again=\(on ? 1 : 0)"))
+        var turn = Turn(request: "join the network", earlier: [], done: ["1. click → ATTEMPTED: pressed"], app: "")
+        turn.lastClick = .init(point: CGPoint(x: target.x + 3, y: target.y), label: nil)
+        #expect(try await pair.next(turn, shot: frame).map(\.move) == [on ? .wait(2) : click(target)])
+        // Somewhere else, or something else in that place by now, is a new step.
+        for other in [Turn.Click(point: CGPoint(x: 600, y: 100), label: nil), .init(point: target, label: "Close")] {
+            turn.lastClick = other
+            #expect(try await pair.next(turn, shot: frame).map(\.move) == [click(target)])
+        }
+    }
+
     @Test func finishedIsNeverBelievedFromTheListAlone() async throws {
         let pair = DecisionBrain(.gemini, send: { body in
             guard pictured(body) else { return answer("done") }
@@ -87,6 +101,8 @@ private actor Writer: Brain {
         #expect(asked.withLock { $0 } == [target])
         #expect(steps.first?.move == click(covered ? CGPoint(x: 600, y: 100) : target))
         #expect(marks.detail.contains("covered, left to the picture") == covered && marks.detail.contains("from the list") == !covered)
+        // The run log says so with a yes on the attempt that asked from the list, and nothing else about it.
+        #expect(marks.attempts.contains { $0.covered == true } == covered)
     }
 
     /// `glance`: the decision model is sent the same look with fewer pixels. Positions in its question are in that smaller picture, and the
@@ -105,7 +121,7 @@ private actor Writer: Brain {
         let body = String(decoding: try #require(sent.withLock { $0.first }), as: UTF8.self)
         let start = try #require(body.range(of: "base64,")?.upperBound), end = try #require(body[start...].firstIndex(of: "\""))
         let picture = try #require(Data(base64Encoded: String(body[start..<end]).replacingOccurrences(of: "\\/", with: "/")))
-        let small = try #require(look.scaled(to: 588, quality: 0.7))
+        let small = try #require(look.scaled(to: 588, quality: Tuning().quality))
         #expect(picture == small.jpeg && small.width == 588 && small.height == 368 && small.bounds == look.bounds && picture.count < look.jpeg.count / 2)
         // The control's position is written in the smaller picture's own pixels.
         #expect(body.contains("\(Int(item.point.x * 0.5)),\(Int(item.point.y * 0.5))"))

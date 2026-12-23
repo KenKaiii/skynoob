@@ -625,7 +625,7 @@ private func offline() async throws {
         let fixture = try Fixture(job, index), shot = fixture.frames[0]
         let turn = ContextPlan(ModelContext()).fit(fixture.turn(0), shot: shot)
         guard SingleRoute.path(turn, shot: shot) == (job == .click ? .pick : .write) else { throw Stop.route }
-        let data = try GPTBrain.payload(turn, shot: shot, tuning: Tuning(), instructions: GPTBrain.instructions)
+        let data = try GPTBrain.payload(turn, shot: shot, tuning: Tuning("tier=standard"), instructions: GPTBrain.instructions)
         let body = try object(data), image = "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()
         guard let input = body["input"] as? [JSON], input.count == 1, let content = input.first?["content"] as? [JSON],
               content.count == 2, content.first?["image_url"] as? String == image, body["service_tier"] == nil,

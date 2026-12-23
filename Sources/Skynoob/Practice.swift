@@ -121,7 +121,7 @@ import AppKit
         case "hide": window.orderOut(nil)
         case "show": window.orderFrontRegardless()
         case "front":
-            // The agent is given the controls of ordinary windows, the front app's first. While it works this is one.
+            // The agent is given the controls of ordinary windows and of those the app in front floats above them. While it works this is an ordinary one.
             window.level = .normal
             NSApp.activate(ignoringOtherApps: true)
             window.makeKeyAndOrderFront(nil)

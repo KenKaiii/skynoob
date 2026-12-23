@@ -152,14 +152,16 @@ package struct GPTBrain: Brain {
     static let instructions = Briefing.instructions(.pixels)
     private let tuning: Tuning
     private let profile: ModelContext
+    private let light = LightPicture()
     private var beforeSend: (@Sendable (GGLogin.Token, Data) throws -> Void)?
     private var instructions: String {
-        Briefing.instructions(.pixels, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once)
+        Briefing.instructions(.pixels, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
+                              whole: tuning.whole, during: tuning.during)
     }
     package var contextPlan: ContextPlan? { ContextPlan(profile, instructions: instructions.utf8.count) }
     package init(_ tuning: Tuning = Tuning()) {
         self.tuning = tuning
-        profile = GGLogin.read().map { ModelContext.profile($0.base, model: Self.model) } ?? ModelContext()
+        profile = GGLogin.read().map { ModelContext.profile($0.base, model: tuning.writer) } ?? ModelContext()
     }
     init(_ tuning: Tuning, profile: ModelContext, beforeSend: @escaping @Sendable (GGLogin.Token, Data) throws -> Void) {
         self.tuning = tuning; self.profile = profile; self.beforeSend = beforeSend
@@ -173,7 +175,15 @@ package struct GPTBrain: Brain {
 
     package func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
         let began = Marks.now
-        let payload = try Self.payload(turn, shot: shot, tuning: tuning, instructions: instructions)
+        try await light.ask(tuning.webp ? shot.light : nil, each: each) { webp, each in
+            try await FastTier.shared.ask(tuning.tier) { tier in try await ask(turn, shot: shot, webp: webp, tier: tier, began: began, each: each) }
+        }
+    }
+
+    private func ask(_ turn: Turn, shot: Shot, webp: Data?, tier: String, began: Double, each: @escaping @Sendable (Step) async -> Void) async throws {
+        var tuning = tuning
+        tuning.tier = tier
+        let payload = try Self.payload(turn, shot: shot, webp: webp, tuning: tuning, instructions: instructions)
         let token = try await GGLogin.token()
         Marks.note("GPT prepare", since: began, phase: .gptPrepare)
         // A rejected login gets one renewal before giving up: Skynoob's own here, the one GG Coder keeps through GG Coder.
@@ -185,17 +195,19 @@ package struct GPTBrain: Brain {
         }
     }
 
-    static func payload(_ turn: Turn, shot: Shot, tuning: Tuning, instructions: String) throws -> Data {
+    static func payload(_ turn: Turn, shot: Shot, webp: Data? = nil, tuning: Tuning, instructions: String) throws -> Data {
         let prompt = Briefing.request(turn, shot: shot, .pixels)
         let words: [String: Any] = ["type": "input_text", "text": prompt]
-        let picture: [String: Any] = ["type": "input_image", "detail": "auto", "image_url": "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()]
+        let address = webp.map { "data:image/webp;base64," + $0.base64EncodedString() } ?? "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()
+        let picture: [String: Any] = ["type": "input_image", "detail": "auto", "image_url": address]
         // Picture first: the service reuses the start of a request it has just read, and the words are the only part that changes between questions.
         let input: [[String: Any]] = [["role": "user", "content": tuning.first ? [picture, words] : [words, picture]]]
+        let effort = turn.speaking ? tuning.early : tuning.effort
         var body: [String: Any] = [
-            "model": Self.model, "store": false, "stream": true, "input": input, "instructions": instructions,
-            "reasoning": ["effort": turn.speaking ? tuning.early : tuning.effort], "text": ["verbosity": "low"], "prompt_cache_key": "skynoob"
+            "model": tuning.writer, "store": false, "stream": true, "input": input, "instructions": instructions,
+            "reasoning": ["effort": effort], "text": ["verbosity": "low"], "prompt_cache_key": "skynoob"
         ]
-        if tuning.priority { body["service_tier"] = "priority" }
+        if !tuning.tier.isEmpty { body["service_tier"] = tuning.tier }
         return try JSONSerialization.data(withJSONObject: body)
     }
 
@@ -216,7 +228,8 @@ package struct GPTBrain: Brain {
         do {
             return try await withTaskCancellationHandler {
                 try await Marks.$attempt.withValue(attempt) {
-                    try await receive(bytes.lines, status: (response as? HTTPURLResponse)?.statusCode, sent: sent, shot: shot, turn: turn, each: each)
+                    try await receive(bytes.lines, status: (response as? HTTPURLResponse)?.statusCode, sent: sent, shot: shot, turn: turn,
+                                      leave: { bytes.task.cancel() }, each: each)
                 }
             } onCancel: { attempt?.end(.canceled) }
         } catch {
@@ -226,7 +239,7 @@ package struct GPTBrain: Brain {
     }
 
     func receive<Lines: AsyncSequence<String, any Error>>(_ lines: Lines, status: Int?, sent: Double, shot: Shot, turn: Turn,
-                                                          each: @escaping @Sendable (Step) async -> Void) async throws -> Bool {
+                                                          leave: () -> Void = {}, each: @escaping @Sendable (Step) async -> Void) async throws -> Bool {
         let attempt = Marks.attempt
         switch status {
         case 200: break
@@ -237,6 +250,7 @@ package struct GPTBrain: Brain {
             var detail = ""
             for try await line in lines { detail += line; if detail.utf8.count > 2_048 { break } }
             if [400, 413, 422].contains(code), let overflow = ContextOverflow.parse(detail) { throw overflow }
+            if Fault(detail).tier { throw FastTier.Refused() }
             throw Self.refusal(Fault(detail), status: code)
         default: throw Issue("No connection to ChatGPT", transient: true, advice: "Check your internet.")
         }
@@ -247,7 +261,15 @@ package struct GPTBrain: Brain {
             guard line.hasPrefix("data:"),
                   let event = try? JSONSerialization.jsonObject(with: Data(line.dropFirst(5).utf8)) as? [String: Any],
                   let type = event["type"] as? String else { continue }
-            if type == "response.output_text.delta" { await reader.add(event["delta"] as? String ?? "") }
+            if type == "response.output_text.delta" {
+                await reader.add(event["delta"] as? String ?? "")
+                guard reader.adrift else { continue }
+                // Left unread, the rest would go on arriving.
+                leave()
+                attempt?.end(.incomplete)
+                guard try await reader.stop() else { throw Self.cutOff(transient: true) }
+                return true
+            }
             else if type == "error" || type == "response.failed" {
                 if let use = (event["response"] as? [String: Any])?["usage"] as? [String: Any] { profile.record(use, for: turn) }
                 if let overflow = ContextOverflow.parse(line) { throw overflow }
@@ -257,6 +279,7 @@ package struct GPTBrain: Brain {
             }
             else if ["response.completed", "response.done", "response.incomplete"].contains(type) {
                 let response = event["response"] as? [String: Any]
+                attempt?.update { $0.tier = response?["service_tier"] as? String }
                 if let use = response?["usage"] as? [String: Any] { profile.record(use, for: turn) }
                 guard type != "response.incomplete", (response?["status"] as? String ?? "completed") == "completed" else {
                     attempt?.end(.incomplete)
@@ -274,6 +297,9 @@ package struct GPTBrain: Brain {
         throw Self.cutOff(transient: true)
     }
     static func cutOff(transient: Bool) -> Issue { Issue("ChatGPT’s reply was cut off", transient: transient, advice: "Try again.") }
+
+    /// The title of a refusal that names nothing the owner can change: the request itself was turned down.
+    static let turnedDown = "ChatGPT couldn’t do that"
 
     /// What ChatGPT's refusal means for the owner and where to put it right. The names are the ones its plan route gives an app that is using a sign-in.
     static func refusal(_ fault: Fault, status: Int?, transient: Bool = false) -> Issue {
@@ -294,7 +320,7 @@ package struct GPTBrain: Brain {
         }
         if named("unsupported_capability") { return Issue("Your ChatGPT plan can’t do that", advice: "Pick another model.", fix: .models) }
         if transient || status.map(Link.temporary) == true { return down }
-        return Issue("ChatGPT couldn’t do that", advice: fault.said.isEmpty ? "Try again." : "It said: “\(fault.said)”.")
+        return Issue(turnedDown, advice: fault.said.isEmpty ? "Try again." : "It said: “\(fault.said)”.")
     }
 
     /// Opens the connection ahead of the first request, so that request does not pay for setting it up.
@@ -304,7 +330,7 @@ package struct GPTBrain: Brain {
         var request = URLRequest(url: token.base.appendingPathComponent("models"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.setValue("Bearer " + token.access, forHTTPHeaderField: "Authorization")
         request.setValue(token.agent, forHTTPHeaderField: "User-Agent")
-        profile.load(await Link.shared.catalog(request), model: Self.model)
+        profile.load(await Link.shared.catalog(request), model: tuning.writer)
     }
 }
 
@@ -424,7 +450,7 @@ package struct DecisionBrain: Brain {
         guard tuning.adaptive, !turn.recovering else { return 0 }
         // While a plan from the last look is still being written, this look's writer gets the short head start instead: a second
         // writer is spared when the decision model answers in time, and a stalled decision call cannot hold the writer back for long.
-        if tuning.together, !turn.speaking, !turn.awaitsCarry { return 0 }
+        if tuning.together, !turn.speaking, tuning.beside || !turn.awaitsCarry { return 0 }
         if forecasting && turn.pickerFirstLook && !turn.done.isEmpty { return 650 }
         if turn.speaking { return 550 }
         guard tuning.screenLead, turn.source?.task.pending == nil else { return 0 }
@@ -438,7 +464,7 @@ package struct DecisionBrain: Brain {
         }
         return hasTarget ? 400 : 0
     }
-    private enum RaceEvent: Sendable { case start, selected(Selection), ready, release }
+    private enum RaceEvent: Sendable { case start, selected(Selection), ready, release, passed }
     var waitForTie: @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(ModelPace.tieMs)) }
     /// Asked before a step from the list alone goes ahead: is the control it names what lies at that point in its own window? Something drawn
     /// over a control is not on the list. Nil where there is no window to ask (a drawn screen), and the step then goes ahead.
@@ -495,12 +521,15 @@ package struct DecisionBrain: Brain {
 
     package func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
         guard let fallback else {
+            var turn = turn
+            turn.since = nil
             guard let steps = try await quick(turn, shot: shot) else { throw Issue("That needs a writing model") }
             for step in steps { try Task.checkCancellation(); await each(step) }
             return
         }
         try Task.checkCancellation()
-        if turn.answer != nil || (tuning.adaptive && turn.writerContinuation) {
+        let joined = tuning.joined && turn.since != nil
+        if turn.answer != nil || (tuning.adaptive && turn.writerContinuation && !joined) {
             Marks.remark("using " + writerName)
             return try await fallback.stream(turn, shot: shot, each: each)
         }
@@ -542,16 +571,22 @@ package struct DecisionBrain: Brain {
                 } catch { pipe.finish(throwing: error) }
             }
         }
+        // What came before is the writer's to finish, so the decision model is asked about the new words, with the earlier ones beside them.
+        var picking = turn
+        if joined, turn.update == nil, let since = turn.since, since != turn.request {
+            picking.update = Turn.Update(previous: String(turn.request.dropLast(since.count)), latest: since, boundary: turn.source?.steps.count ?? turn.done.count, follows: true)
+        }
         let selection = Marks.current?.begin(route, at: began)
         var writing: Task<Void, Never>?
         // This is a deadline, not a fixed wait: a handoff starts the writer immediately.
-        let limit = headStartLimit(turn, shot: shot, priority: priority)
+        // Beside a writer that was to go on by itself the decision model gets no head start: the writer is never later for it.
+        let limit = joined ? 0 : headStartLimit(turn, shot: shot, priority: priority)
         let delay = pace?.lead(limit: limit, writer: writerPace) ?? limit
         if delay == 0 { writing = startWriter() }
-        let choosing = Task {
+        let choosing = Task { [picking] in
             do {
                 try Task.checkCancellation()
-                let result = try await select(turn, shot: shot, attempt: selection)
+                let result = try await select(picking, shot: shot, attempt: selection) { signal.yield(.passed) }
                 try Task.checkCancellation()
                 signal.yield(.selected(result))
             } catch { signal.finish(throwing: error) }
@@ -562,30 +597,42 @@ package struct DecisionBrain: Brain {
             signal.yield(.start)
         } : nil
         var tie: Task<Void, Never>?
+        var written = false, passed = false
+        func release() -> Selection {
+            pace?.observe(.outrun)
+            choosing.cancel()
+            selection?.update { $0.won = false }
+            Marks.remark("writer ready before picker")
+            return Selection()
+        }
         defer { timer?.cancel(); tie?.cancel(); choosing.cancel(); writing?.cancel(); signal.finish() }
         let result: Selection = try await withTaskCancellationHandler {
             for try await event in events {
                 try Task.checkCancellation()
                 switch event {
                 case .start: writing = startWriter()
-                case .selected(let result):
+                case .selected(var result):
+                    // “Nothing yet” is about the new words. The writer may still have something to do for the earlier ones.
+                    if joined, result.steps?.isEmpty == true { result.steps = nil }
                     if let pace, !result.unavailable {
                         let elapsed = Marks.ms(Marks.now - began)
                         pace.observe(result.steps == nil ? .handoff(elapsed) : .command(elapsed))
                     }
                     return result
+                case .passed:
+                    // The list answer has left this look to others. Nothing is gained by letting the pictured one overtake a command that is ready.
+                    guard tuning.handed else { continue }
+                    if written { return release() }
+                    passed = true
                 case .ready:
+                    if passed { return release() }
+                    written = true
                     // A near-simultaneous pick still wins; a stalled picker cannot monopolize the look.
                     tie = Task {
                         do { try await waitForTie() } catch { return }
                         signal.yield(.release)
                     }
-                case .release:
-                    pace?.observe(.outrun)
-                    choosing.cancel()
-                    selection?.update { $0.won = false }
-                    Marks.remark("writer ready before picker")
-                    return Selection()
+                case .release: return release()
                 }
             }
             throw CancellationError()
@@ -702,11 +749,12 @@ package struct DecisionBrain: Brain {
         return try await decide(quickTurn, shot: shot, attempt: Marks.current?.begin(route, at: Marks.now), report: report, sightless: sightless).steps
     }
 
-    func select(_ turn: Turn, shot: Shot, attempt: ModelAttempt?) async throws -> Selection {
+    /// `passed` is called when the list answer came back without a step to take.
+    func select(_ turn: Turn, shot: Shot, attempt: ModelAttempt?, passed: @escaping @Sendable () -> Void = {}) async throws -> Selection {
         let quickTurn = picker.fit(tuning.adaptive ? turn.forDecision : turn, shot: shot)
         do {
-            if tuning.listFirst, !turn.speaking, shot.controls.contains(where: { !$0.items.isEmpty }) {
-                return try await listFirst(quickTurn, shot: shot, attempt: attempt)
+            if tuning.listFirst, !turn.speaking || tuning.during, shot.controls.contains(where: { !$0.items.isEmpty }) {
+                return try await listFirst(quickTurn, shot: shot, attempt: attempt, passed: passed)
             }
             return try await decide(quickTurn, shot: shot, attempt: attempt)
         }
@@ -720,7 +768,7 @@ package struct DecisionBrain: Brain {
     var route: ModelAttempt.Route { model.route }
     /// The same question twice at once: with the picture, and from the list of controls alone, which is a fraction of the size and answered
     /// sooner. A step from the list goes ahead; the answer that saw the picture follows it in `sight`.
-    private func listFirst(_ turn: Turn, shot: Shot, attempt: ModelAttempt?) async throws -> Selection {
+    private func listFirst(_ turn: Turn, shot: Shot, attempt: ModelAttempt?, passed: @Sendable () -> Void) async throws -> Selection {
         enum Answer: Sendable { case list(Selection?), seen(Result<Selection, any Error>) }
         let (answers, signal) = AsyncStream<Answer>.makeStream()
         let listed = Marks.current?.begin(route, at: Marks.now)
@@ -742,12 +790,14 @@ package struct DecisionBrain: Brain {
                     // What is drawn over a control is not on the list: the answer that saw the picture decides then.
                     if let onTop, let named = Self.control(under: early.steps?.first, in: shot), !onTop(named.place, named.point, named.pid) {
                         Marks.remark("covered, left to the picture")
+                        listed?.update { $0.covered = true }
                         continue
                     }
                     Marks.remark("from the list")
                     early.sight = sight
                     return early
-                case .list: continue
+                case .list(let answer):
+                    if answer != nil { passed() }
                 case .seen(let result):
                     list.cancel()
                     return try result.get()
@@ -781,9 +831,12 @@ package struct DecisionBrain: Brain {
     private func pick(_ turn: Turn, shot: Shot, report: (@Sendable (String) -> Void)?, sightless: Bool = false) async throws -> Selection {
         let began = Marks.now
         let apps = (appNames ?? InstalledApp.catalog.map(\.name)).filter { turn.goal.localizedCaseInsensitiveContains($0) }
-        let actions = DecisionActions(turn, hasApps: !apps.isEmpty)
+        let actions = DecisionActions(turn, hasApps: !apps.isEmpty, during: tuning.during)
         let operations = actions.operations
-        let speech = turn.speaking ? "They are still talking and the last word may be cut off: choose think unless the pick is already certain. " : ""
+        let speech = if !turn.speaking { tuning.during && !turn.done.isEmpty
+            ? "Steps in stepResults may have been done while they were still talking: if later words took one back or changed it, the next step is to put that right. " : "" }
+            else if tuning.during { "They are still talking and want each thing done as soon as they have said it. The next step is the first one not in stepResults that is said in full and can be undone. Choose listen if there is none yet. " }
+            else { "They are still talking and the last word may be cut off: choose think unless the pick is already certain. " }
         let controls = shot.controlText(in: shot)
         let guidance = "\(Briefing.controls) \(Briefing.receipts) \(Briefing.visibility)"
         let rule: String
@@ -801,7 +854,7 @@ package struct DecisionBrain: Brain {
             choose += " Choose think for writer-only tools (monitors, inspection, monitoring, scheduled checks, files, saving a workflow, skills and server setup or use)."
         }
         choose += " Distinguish locating a known target from deciding which target satisfies the request. Choose think BEFORE acting if this step requires comparing alternatives, calculating, combining constraints or judging whether a prior choice was right, even for one visible click."
-        if !turn.speaking {
+        if !turn.speaking || tuning.during {
             choose += " For repeats, count receipts and do one at a time with fresh targets. Prefer a named shortcut for navigation or editing. Use player shortcuts only when the player has focus, otherwise target its visible controls. Use think for unsupported parameters or uncertain effects."
         }
         if !turn.actionViews.isEmpty {
@@ -812,6 +865,9 @@ package struct DecisionBrain: Brain {
             "action": ["type": "choice", "instructions": "\(Briefing.identity) \(choose)", "criteria": operations],
             "last": ["type": "noul", "instructions": rule + "Will the whole request be finished right after this one operation? Answer no if \(unfinished)it is meant to reveal a target: check the next screenshot first."]
         ]
+        if tuning.during {
+            questions["undo"] = ["type": "noul", "instructions": rule + "If the next words take this one operation back, can it still be put right? Answer no only if it sends or posts something to someone, spends money or deletes something for good."]
+        }
         actions.addParameters(to: &questions)
         var targets = [String: WindowControls.Item]()
         if model.supportsBoxes, !sightless {
@@ -869,11 +925,14 @@ package struct DecisionBrain: Brain {
             if !turn.memory.isEmpty { state["memory"] = turn.memory }
             if !turn.recentPlaces.isEmpty { state["placesBeforeRecentActions"] = turn.recentPlaces }
         }
+        if let standing = turn.source?.standing, !standing.isEmpty { state["customInstructions"] = "For every request unless this one says otherwise: " + standing }
         if !turn.actionViews.isEmpty { state["viewsBeforeSteps"] = turn.actionViews }
         if let update = turn.update { state["earlierGoalContext"] = update.context }
         if turn.navigationCheck { state["followUp"] = Turn.verifyNavigation }
         else if turn.decisionContinuation { state["followUp"] = "Check your last input against this fresh picture. Choose done if satisfied. If uncertain, choose think rather than replaying it." }
         if !turn.input.isEmpty { state["heldInput"] = turn.input }
+        // The words themselves are for the model that writes answers.
+        if !turn.playing.isEmpty { state["macSound"] = "Speech from a video or call playing on this Mac was heard. Choose think for anything about what was said or played." }
         if turn.recovering { state["recovery"] = Briefing.recovery }
         state["scroll"] = "A scroll defaults to five notches. " + Briefing.scrollScale(shot)
         if !controls.isEmpty { state["windowControlsInScreenshotPixels"] = controls }
@@ -916,6 +975,7 @@ package struct DecisionBrain: Brain {
             sample.last = score(reply.answers["last"]?.noul)
             sample.next = next?.choice.flatMap(Step.NextLook.init(rawValue:))?.rawValue
             sample.nextSure = score(next?.confidence)
+            sample.undo = score(reply.answers["undo"]?.noul)
         }
         if let report {
             let action = reply.answers["action"], source = reply.answers["source"]
@@ -934,7 +994,8 @@ package struct DecisionBrain: Brain {
             var weakest = 1.0, blame = "action"
             func hand(_ why: ModelAttempt.Handover) -> Resolved { Resolved(steps: nil, why: why, weakest: weakest, weak: blame) }
             guard let action = reply.answers["action"], let choice = action.choice else { return hand(.unsure) }
-            let floor = choice == "done" ? floors.done : floors.act
+            // Doing nothing yet is no risk, and the next words ask again at once.
+            let floor = choice == "listen" ? 0 : choice == "done" ? floors.done : floors.act
             guard (action.confidence ?? 0) >= floor else { return hand(.unsure) }
             weakest = action.confidence ?? 0
             guard operations[choice] != nil else { return hand(.notListed) }
@@ -980,6 +1041,7 @@ package struct DecisionBrain: Brain {
             var step: Step
             switch choice {
             case "think": return hand(.think)
+            case "listen": return Resolved(steps: [], why: nil, weakest: weakest, weak: nil)
             // Whether a request is finished is only believed from an answer that saw the picture.
             case "done" where sightless: return hand(.unsure)
             case "done": return Resolved(steps: [Step(.done(""))], why: nil, weakest: weakest, weak: nil)
@@ -1005,6 +1067,12 @@ package struct DecisionBrain: Brain {
                 guard let resolved = DecisionActions.resolve(choice, in: shot, point: target, region: region, distance: distance, parameter: selected) else { return hand(missing) }
                 step = resolved
             }
+            // The same click twice running either does the first one again or undoes it. The writer sees both the picture and what the first one did.
+            if tuning.again, case .click(let at, _, _) = step.move, let last = turn.lastClick, hypot(at.x - last.point.x, at.y - last.point.y) < 8,
+               shot.controls.first(where: { $0.window?.owns(at, in: shot.windows) == true })?.label(at: at) == last.label { return hand(.again) }
+            step.lasting = (reply.answers["undo"]?.noul ?? 1) < 0.8
+            // What cannot be taken back waits until they have finished, and is then the writer's: it asks first when it reaches someone or costs something.
+            if step.lasting { return turn.speaking ? Resolved(steps: [], why: nil, weakest: weakest, weak: nil) : hand(.think) }
             step.decisionFollowup = step.historyNavigation || step.holdsInput
             step.nextLook = step.decisionFollowup ? nil : nextLook
             let needsLook = step.decisionFollowup || choice == "hover" || (!tuning.finish && step.nextLook == .writer)

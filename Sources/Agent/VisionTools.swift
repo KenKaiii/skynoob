@@ -18,6 +18,19 @@ struct ScreenLayout: Sendable, Equatable {
         })
     }
     func monitor(_ id: CGDirectDisplayID?) -> Monitor? { monitors.first { $0.id == id } }
+    /// The windows on the monitors the picture does not show, front to back, so the model can go to one without looking for it first.
+    func elsewhere(_ shown: CGDirectDisplayID, _ info: [[String: Any]], own: pid_t = getpid()) -> String {
+        var rows = [CGDirectDisplayID: [String]]()
+        for window in WindowKey.visible(info) where window.level == 0 && window.pid != own && window.bounds.width > 80 && window.bounds.height > 40 {
+            guard let monitor = covering(window.bounds), monitor.id != shown, rows[monitor.id, default: []].count < 8,
+                  let row = info.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == window.id }),
+                  let app = row[kCGWindowOwnerName as String] as? String else { continue }
+            let title = (row[kCGWindowName as String] as? String ?? "").split(whereSeparator: \.isNewline).joined(separator: " ").clipped(80)
+            let name = app + (title.isEmpty || title == app ? "" : " “\(title)”")
+            if !rows[monitor.id, default: []].contains(name) { rows[monitor.id, default: []].append(name) }
+        }
+        return monitors.compactMap { monitor in rows[monitor.id].map { "\nOn display \(monitor.id), not in this picture: " + $0.joined(separator: "; ") + "." } }.joined()
+    }
     func covering(_ rect: CGRect) -> Monitor? {
         func area(_ monitor: Monitor) -> Double {
             let common = monitor.bounds.intersection(rect)
@@ -32,7 +45,7 @@ extension Shot {
         guard let layout, let displayID else { return "" }
         func box(_ rect: CGRect) -> String { "\(Int(rect.minX)),\(Int(rect.minY)) \(Int(rect.width))x\(Int(rect.height))" }
         let list = layout.monitors.map { "\($0.id):\(box($0.bounds))" }.joined(separator: "; ")
-        return "\nDisplays id:origin size in Mac points: \(list). Viewing \(displayID) \(box(bounds)). Use picture coordinates only."
+        return "\nDisplays id:origin size in Mac points: \(list). Viewing \(displayID) \(box(bounds)). Use picture coordinates only." + elsewhere
     }
     @MainActor func copyRegion(_ call: ToolCall, to board: NSPasteboard) throws -> String {
         let rect = try call.region()

@@ -10,6 +10,8 @@ import QuartzCore
 /// The agent's own cursor: a small click-through window that follows the drawn cursor, so the hardware cursor stays where the owner left it.
 @MainActor package final class AgentPointer: CursorSurface {
     private static let side: CGFloat = 240
+    /// Above menus and what drops down from the menu bar, as a cursor is; the status bar's own level is below them.
+    static let level = NSWindow.Level.screenSaver
     private var panel: NSPanel?
     private var cursor: CursorView?
     private var expiry: Task<Void, Never>?
@@ -21,7 +23,7 @@ import QuartzCore
         if let panel, let cursor { return (panel, cursor) }
         let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: Self.side, height: Self.side), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.ignoresMouseEvents = true
-        panel.level = .statusBar
+        panel.level = Self.level
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         panel.isOpaque = false

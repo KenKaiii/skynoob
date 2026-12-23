@@ -213,15 +213,48 @@ struct Aim: Equatable {
         return deliver(event, aim.pid)
     }
 
-    /// Menus, the Dock and other system chrome answer an accessibility press, not a posted click.
-    static func press(_ element: AXUIElement, action: String) -> Bool {
+    /// What takes an accessibility press at a point: menus, the Dock and other system chrome answer that, not a posted click.
+    static func taker(of action: String, at point: CGPoint, from element: AXUIElement) -> AXUIElement? {
         var current = element
         for _ in 0..<5 {
-            if actions(current).contains(action) { return AXUIElementPerformAction(current, action as CFString) == .success }
-            guard let parent: AXUIElement = current.attr(kAXParentAttribute) else { return false }
+            if actions(current).contains(action) { return current }
+            guard let parent: AXUIElement = current.attr(kAXParentAttribute) else { break }
             current = parent
         }
-        return false
+        return control(at: point, near: element, action: action)
+    }
+    /// Whether a switch is on; nil for anything that is not one.
+    static func isOn(_ element: AXUIElement) -> Bool? {
+        guard [kAXCheckBoxRole, kAXRadioButtonRole, "AXSwitch"].contains(text(element, kAXRoleAttribute)) else { return nil }
+        return element.attr(kAXValueAttribute)
+    }
+    /// What pressing a switch did to it. One that joins or starts something can read off for a while, and a second press would call that off.
+    nonisolated static func change(from before: Bool?, to after: Bool?) -> String {
+        guard let before, let after else { return "" }
+        let was = before ? "on" : "off", now = after ? "on" : "off"
+        return before != after ? "; it was \(was) and now reads \(now)"
+            : "; it was \(was) and still reads \(now): it may need a few seconds, and pressing it again may undo this press"
+    }
+
+    /// The smallest control of the same window that takes `action` and has the point inside it. System panels often answer a hit
+    /// with the words or the picture on a row, which are beside its button and not within it.
+    static func control(at point: CGPoint, near element: AXUIElement, action: String) -> AXUIElement? {
+        var top = element
+        for _ in 0..<20 {
+            guard text(top, kAXRoleAttribute) != kAXWindowRole, let parent: AXUIElement = top.attr(kAXParentAttribute),
+                  text(parent, kAXRoleAttribute) != kAXApplicationRole else { break }
+            top = parent
+        }
+        var queue = [top], next = 0, best: (element: AXUIElement, area: CGFloat)?
+        let end = Marks.now + 0.25
+        while next < queue.count, next < 400, Marks.now < end {
+            let current = queue[next]
+            next += 1
+            queue += current.attr(kAXChildrenAttribute) ?? []
+            guard let box = current.bounds, box.contains(point), box.width * box.height < best?.area ?? .infinity, actions(current).contains(action) else { continue }
+            best = (current, box.width * box.height)
+        }
+        return best?.element
     }
 }
 
@@ -270,7 +303,20 @@ package enum OwnerInput: Equatable {
     private let snap: Bool
     private let cursor: Bool
     private var previewing = false
-    package init(snap: Bool = false, cursor: Bool = true) { self.snap = snap; self.cursor = cursor }
+    private let pause: Pause
+    /// The wait after each typed character, in seconds.
+    private let stroke: Double
+    /// When the last shortcut or scroll will have been taken in, and more input may follow it.
+    private var clear = 0.0
+    /// Input is going out: what was read off the screen before it no longer counts.
+    package var acted: ((_ next: Bool) -> Void)?
+    package init(snap: Bool = false, cursor: Bool = true, brisk: Bool = true, keys: Double = 0.5) {
+        self.snap = snap; self.cursor = cursor; pause = Pause(exact: brisk); stroke = keys / 1000
+    }
+    private func gap(_ seconds: Double) async throws {
+        if pause.exact { clear = Marks.now + seconds } else { try await pause(seconds) }
+    }
+    private func cleared() async throws { try await pause(clear - Marks.now) }
     /// Keeps a hover alive: pages hide what the cursor revealed when it stops moving.
     private var resting: Task<Void, Never>?
     package func rest() {
@@ -321,16 +367,36 @@ package enum OwnerInput: Equatable {
         return NSRunningApplication(processIdentifier: aim.pid)?.activationPolicy != .regular
     }
 
+    /// One character at a time, with spaces joined to a neighbour: macOS can take a space sent alone for the second of two and type a full stop.
+    nonisolated static func pieces(_ text: String) -> [String] {
+        var pieces = [String](), spaces = ""
+        func settle() {
+            if !spaces.isEmpty {
+                if let last = pieces.last, last != "\n", last != "\t" { pieces[pieces.count - 1] += spaces } else { pieces.append(spaces) }
+            }
+            spaces = ""
+        }
+        for character in text {
+            if character == " " { spaces.append(character); continue }
+            if character == "\n" || character == "\t" { settle(); pieces.append(String(character)); continue }
+            pieces.append(spaces + String(character)); spaces = ""
+        }
+        settle()
+        return pieces
+    }
+
     package func typist() throws -> TypeText {
         guard let pid = keyboard, let app = NSRunningApplication(processIdentifier: pid) else { throw Issue("no app to type into") }
         resting?.cancel(); resting = nil
         target = pid
         let receipt = "typed into \(name(pid))"
         let editor = input.aim == nil ? HostedControl.editor(in: pid) : nil
-        let input = self.input, token = input.epoch
-        return { text in
+        let input = self.input, token = input.epoch, pause = self.pause, stroke = self.stroke
+        return { [weak self] text in
             try input.check(token)
-            try Task.checkCancellation()
+            try await self?.cleared()
+            self?.acted?(true)
+            defer { self?.acted?(false) }
             guard !app.isTerminated else { throw Issue("the app being typed into closed") }
             if let editor {
                 guard editor.attr(kAXFocusedAttribute) == true,
@@ -339,12 +405,12 @@ package enum OwnerInput: Equatable {
                 }
                 return receipt
             }
-            for character in text {
+            for piece in Self.pieces(text) {
                 try input.check(token)
-                if character == "\n" { try Reach.key(36, input.flags, to: pid, window: input.aim?.window) }
-                else if character == "\t" { try Reach.key(48, input.flags, to: pid, window: input.aim?.window) }
-                else { try Reach.key(0, input.flags, text: String(character), to: pid, window: input.aim?.window) }
-                try await Task.sleep(for: .milliseconds(2))
+                if piece == "\n" { try Reach.key(36, input.flags, to: pid, window: input.aim?.window) }
+                else if piece == "\t" { try Reach.key(48, input.flags, to: pid, window: input.aim?.window) }
+                else { try Reach.key(0, input.flags, text: piece, to: pid, window: input.aim?.window) }
+                try await pause(stroke)
             }
             return receipt
         }
@@ -353,6 +419,11 @@ package enum OwnerInput: Equatable {
     package func perform(_ move: Move) async throws -> String {
         try Task.checkCancellation()
         let token = input.epoch
+        if case .wait = move {} else {
+            try await cleared()
+            acted?(true)
+        }
+        defer { acted?(false) }
         do { return try await deliver(move) }
         catch { if token == input.epoch { releaseInputs() }; throw error }
     }
@@ -382,7 +453,7 @@ package enum OwnerInput: Equatable {
                 guard Reach.mouse(.mouseMoved, CGPoint(x: point.x - CGFloat(offset), y: point.y), to: aim, flags: input.flags) else {
                     throw Issue("its own cursor is unavailable on this macOS")
                 }
-                try await Task.sleep(for: .milliseconds(12))
+                try await pause(0.012)
                 try input.check(token)
             }
             if input.aim != nil { return "hovering" }
@@ -414,10 +485,23 @@ package enum OwnerInput: Equatable {
                     return "sent a \(gesture)" + destination + shifted + check
                 }
             }
-            if pressable(element, aim: aim), let element, Reach.press(element, action: right ? "AXShowMenu" : "AXPress") {
-                pointer.press(); pointer.release()
-                target = Reach.owner(element)
-                return "pressed\(what(element)) in \(name(Reach.owner(element)))" + shifted
+            if pressable(element, aim: aim), let element {
+                let action = right ? "AXShowMenu" : "AXPress"
+                if let taker = Reach.taker(of: action, at: point, from: element) {
+                    let before = right ? nil : Reach.isOn(taker), result = AXUIElementPerformAction(taker, action as CFString)
+                    // A lost reply does not mean nothing happened. A click sent after it could undo the press.
+                    if [.success, .cannotComplete, .attributeUnsupported].contains(result) {
+                        pointer.press(); pointer.release()
+                        target = Reach.owner(taker)
+                        var after = before == nil ? nil : Reach.isOn(taker)
+                        for _ in 0..<4 where before != nil && after == before {
+                            try await pause(0.04)
+                            after = Reach.isOn(taker)
+                        }
+                        return "pressed\(what(taker)) in \(name(Reach.owner(taker)))" + shifted + Reach.change(from: before, to: after)
+                            + (result == .success ? "" : "; no reply from the control, check the next picture")
+                    }
+                }
             }
             guard let aim else { throw Issue("its own cursor cannot reach that, so nothing was clicked") }
             _ = try await gesture([point], right: right, count: count, target: aim)
@@ -435,7 +519,7 @@ package enum OwnerInput: Equatable {
             let background = !combo.flags.isEmpty && NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
             try Reach.key(combo.code, combo.flags.union(input.flags), to: pid, window: input.aim?.window)
             // A shortcut needs a moment to be taken in: a character typed in the same instant can be lost or read as part of it.
-            if !combo.flags.isEmpty { try await Task.sleep(for: .milliseconds(40)) }
+            if !combo.flags.isEmpty { try await gap(0.04) }
             return "sent to \(name(pid))" + (background ? " in the background; check the next picture because the app may ignore shortcuts there" : "")
         case .scroll(let raw, let dx, let dy):
             let point = raw.whole
@@ -447,9 +531,9 @@ package enum OwnerInput: Equatable {
                 target = aim.pid
                 return "scrolled in \(name(aim.pid))"
             }
-            for _ in 0..<ticks {
+            for tick in 1...ticks {
                 guard Reach.wheel(point, to: aim, dx: x, dy: y) else { throw Issue("its own cursor is unavailable on this macOS") }
-                try await Task.sleep(for: .milliseconds(8))
+                if tick < ticks { try await pause(0.008) } else { try await gap(0.008) }
                 try input.check(token)
             }
             return "scrolled in \(name(aim.pid))"
@@ -467,7 +551,7 @@ package enum OwnerInput: Equatable {
             for index in 1...moves {
                 let x = dx * index / moves - dx * (index - 1) / moves, y = dy * index / moves - dy * (index - 1) / moves
                 guard Reach.wheel(point, to: aim, dx: Int32(-x), dy: Int32(-y), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
-                try await Task.sleep(for: .milliseconds(6))
+                if index < moves { try await pause(0.006) } else { try await gap(0.006) }
                 try input.check(token)
             }
             return "scrolled in \(name(aim.pid))"
@@ -509,7 +593,8 @@ package enum OwnerInput: Equatable {
             return try await advanced(call)
         case .ink: throw Issue("Annotations belong to the screen overlay")
         case .note: return "noted"
-        case .remember, .recall: throw Issue("Memory belongs to the current session")
+        case .remember, .recall, .resume: throw Issue("Memory belongs to the current session")
+        case .unread: throw Issue("that is not a whole command")
         case .confirm, .done: return "done"
         }
     }
@@ -615,17 +700,17 @@ extension Hands {
         let point = path[0], token = input.epoch, aim = try existing ?? destination(point)
         target = aim.pid
         guard Reach.mouse(.mouseMoved, point, to: aim, flags: input.flags.union(modifiers)) else { throw Issue("Could not reach the window") }
-        try await Task.sleep(for: .seconds(path.count > 1 ? pointer.arrival : 0.02))
+        try await pause(path.count > 1 ? pointer.arrival : 0.02)
         for click in 1...count {
             try input.check(token)
             try input.begin(aim)
             try input.down(point, right: right, modifiers: modifiers, count: click)
             guard let duration else { return input.status }
             if path.count > 1 { try await input.path(Array(path.dropFirst())) }
-            try await Task.sleep(for: .milliseconds(duration))
+            try await pause(Double(duration) / 1000)
             try input.check(token)
             try input.up(right)
-            if click < count { try await Task.sleep(for: .milliseconds(70)) }
+            if click < count { try await pause(0.07) }
         }
         return "sent gesture to " + name(aim.pid)
     }

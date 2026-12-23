@@ -1,6 +1,7 @@
 import Agent
 import AppKit
 import AVFoundation
+import ServiceManagement
 
 @main @MainActor final class App: NSObject, NSApplicationDelegate {
     private var practiceApp: PracticeApp?
@@ -49,6 +50,14 @@ import AVFoundation
     private let tuning = Tuning(CommandLine.value("--tune") ?? "")
     private var talkKeys = [Any]()
     private var hearing: Hearing?
+    private var vocabulary = Vocabulary()
+    private var sound: MacSound?
+    private var hearsMac: Bool { tuning.sound || (!isolated && defaults.bool(forKey: "hearMac")) }
+    private lazy var startKey = HotKey { [weak self] in if self?.setup == nil { self?.toggleListening() } }
+    private lazy var recorder = TaskRecorder { [weak self] text in self?.mic?.notice(text) }
+    private var records: Bool { defaults.bool(forKey: "recordTasks") && !scripted }
+    /// ChatGPT's faster speed, which uses more of the plan.
+    var fast: Bool { defaults.object(forKey: "fastReplies") as? Bool ?? true }
     private var talkKey: Bool { tuning.talk || defaults.bool(forKey: "talkKey") }
     private var speech: SpeechInput?
     private var session: Task<Void, Never>?
@@ -65,7 +74,7 @@ import AVFoundation
     private var login: Task<Void, Never>?
     private let defaults = UserDefaults.standard
     private lazy var updater = Updater(store: defaults, busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil },
-                                       notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false) })
+                                       notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false, pending: title.hasSuffix("…")) })
     private var diagnostics: Bool { CommandLine.arguments.contains("--diagnostics") }
     // `gpt`, or `model:` and the name of a model the owner added. Older: a Decisions picker's own name, meaning that picker with GPT.
     private var pick: String { CommandLine.value("--brain") ?? defaults.string(forKey: "brain") ?? "gpt" }
@@ -99,7 +108,8 @@ import AVFoundation
             practiceApp?.show()
         } else {
             mic = MicPanel(owner: self)
-            mic?.orderFrontRegardless()
+            // A measuring run has nothing to show, and its orb would lie over the one in use.
+            if CommandLine.value("--probe") == nil { mic?.orderFrontRegardless() }
             if diagnostics {
                 if let replay = CommandLine.value("--do") {
                     let run = DirectAgent(brain: ReplayBrain(replay), hands: NoHands(), eyes: { Shot(jpeg: Data(), width: 1, height: 1, bounds: .zero) },
@@ -127,6 +137,8 @@ import AVFoundation
                     Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.models) }
                 } else if CommandLine.arguments.contains("--tools-menu") {
                     Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.tools) }
+                } else if CommandLine.arguments.contains("--settings-menu") {
+                    Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.settings) }
                 }
                 print("Input posting: \(Permissions.canPost()), mic: \(AVCaptureDevice.authorizationStatus(for: .audio).rawValue), screen: \(CGPreflightScreenCaptureAccess()), key: \(mic?.isKeyWindow == true)")
                 fflush(stdout)
@@ -170,8 +182,10 @@ import AVFoundation
                     do {
                         var preview = TranscriptPreview()
                         let raw = CommandLine.arguments.contains("--words")
-                        try await source.start(notice: { print("hear: \($0)"); fflush(stdout) }, ready: {
+                        if tuning.hints { _ = await readHints(); print("hear: \(vocabulary.words.count) names from the screen"); fflush(stdout) }
+                        try await source.start(hints: vocabulary.words, notice: { print("hear: \($0)"); fflush(stdout) }, ready: {
                             print("hear [\(stamp())]: listening, echo cancel \(source.cancelsEcho.withLock { $0 } ? "ON" : "OFF")"); fflush(stdout)
+                            if self.tuning.hints { self.keepHints(for: source) }
                         }, receive: { revision in
                             listener?.ingest(revision)
                             guard let text = raw ? revision.heard : preview.update(revision) else { return }
@@ -215,9 +229,12 @@ import AVFoundation
                         if let key = openRouterKey, let model = decisionModel(signedIn: true), let ledger = CommandLine.value("--ledger") {
                             print(await Probe.list(model, key: key, ledger: ledger))
                         } else { print("The list probe needs a decision model, its key and --ledger FILE") }
+                    case "top": print(await Probe.top())
+                    case "names": print(Probe.names())
                     case "panes": print(Probe.panes(pages: tuning.pages))
                     case "snap": print(Probe.snap())
                     case "words": print(await Probe.words())
+                    case "sound": print(await Probe.sound())
                     default: print(await Probe.point())
                     }
                     fflush(stdout); NSApp.terminate(nil)
@@ -278,8 +295,12 @@ import AVFoundation
                 // Start listening at launch and log each status with a wall-clock millisecond stamp.
                 logging = true
                 start(listening: true)
-            } else { updater.start() }
+            } else { updater.start(); holdShortcut() }
         }
+    }
+    private func holdShortcut() {
+        let shortcut = StartShortcut.chosen(defaults)
+        if !startKey.use(shortcut) { mic?.notice("\(shortcut.title) is taken by another app.", fix: .settings) }
     }
 
     // MARK: First-run setup
@@ -292,6 +313,15 @@ import AVFoundation
         let setup = Setup(owner: self, start: asked ?? SetupStep.resuming(defaults.string(forKey: "setupStep")))
         self.setup = setup
         setup.show()
+    }
+    /// Running from its disk image, or from where macOS puts a download that was never moved.
+    var unmoved: Bool { updater.standing == .unmoved }
+    /// Opens the disk image's window, with Applications beside the app, and quits: the copy in Applications cannot open while this one runs.
+    func showInstaller() {
+        let volumes = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil, options: .skipHiddenVolumes) ?? []
+        let image = volumes.first { $0.path.hasPrefix("/Volumes/") && FileManager.default.fileExists(atPath: $0.appendingPathComponent("Skynoob.app").path) }
+        NSWorkspace.shared.open(image ?? URL(fileURLWithPath: "/Applications", isDirectory: true))
+        NSApp.terminate(nil)
     }
     var loggingIn: Bool { login != nil }
     /// Sends the owner to ChatGPT's own login in the browser. `done` hears what went wrong, or nil. Asking again starts it over.
@@ -335,7 +365,7 @@ import AVFoundation
         openRouterKey = OpenRouterKey.load()
         mic?.rest(at: nil)
         mic?.arrive(after: mark)
-        if !CommandLine.arguments.contains("--setup") { updater.start() }
+        if !CommandLine.arguments.contains("--setup") { updater.start(); holdShortcut() }
     }
     func setupClosed() {
         setup = nil
@@ -375,7 +405,9 @@ import AVFoundation
             return tuning.hedge ? HedgedBrain(brain) : brain
         }
         let added = chosen.flatMap { choice in ChatBrain(choice, key: ModelStore.key(for: choice), tuning: tuning).map { (choice: choice, brain: $0) } }
-        let gpt: GPTBrain? = added == nil && GGLogin.signedIn ? GPTBrain(tuning) : nil
+        var writing = tuning
+        if !fast { writing.tier = "" }
+        let gpt: GPTBrain? = added == nil && GGLogin.signedIn ? GPTBrain(writing) : nil
         if let key = openRouterKey, let model = decisionModel(signedIn: gpt != nil, added: added != nil) {
             // A picker races whichever model is selected. With a key and no ChatGPT login the default writer is reached through OpenRouter, so a key alone can do everything.
             let writer: (any Brain)? = added?.brain ?? gpt ?? ChatBrain(DecisionModel.writer, key: key, tuning: tuning)
@@ -389,14 +421,15 @@ import AVFoundation
         return gpt.map { (solo($0), "GPT", tuning.side) }
     }
 
+    private static let screenOff = Issue("Screen Recording is off", advice: "Turn on Skynoob in System Settings.", fix: .open("Open Settings", Doors.screen))
     @discardableResult private func start(listening: Bool) -> Bool {
         showControlSettings = !Permissions.canPost()
         guard !showControlSettings else {
-            mic?.notice("Device Control is off.", fix: .settings)
+            mic?.notice(Issue("Device Control is off", advice: "Turn on Skynoob in System Settings.", fix: .open("Open Settings", Doors.control)))
             return false
         }
         guard visionEnabled else {
-            mic?.notice("Screen Recording is off.", fix: .settings)
+            mic?.notice(Permissions.screen() ? Issue("Screen capture is off", advice: "Turn it back on to use Skynoob.", fix: .settings) : Self.screenOff)
             return false
         }
         guard let (brain, label, side) = makeBrain() else {
@@ -405,12 +438,14 @@ import AVFoundation
         }
         // A run made with switches off is recorded apart from normal runs.
         let recorded = label + (CommandLine.value("--tune").map { " [\($0)]" } ?? "")
-        let hands = Hands(snap: tuning.snap, cursor: tuning.cursor)
-        let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality)
+        let hands = Hands(snap: tuning.snap, cursor: tuning.cursor, brisk: tuning.brisk, keys: tuning.keys)
+        let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality, webp: tuning.webp && chosen == nil && GGLogin.signedIn,
+                        ready: tuning.ready, wide: tuning.wide, brisk: tuning.brisk)
+        hands.acted = { eyes.forget(next: $0) }
         let loaded = tuning.loaded
-        let calm: (@Sendable (Double, Bool) async -> Void)? = tuning.settle ? { @Sendable since, slow in
-            await eyes.settle(since: since, slow: slow)
-            if slow, loaded, await Pages.wait() { await eyes.still(for: 0.3, most: 1.2) }
+        let calm: (@Sendable (Double, Settle) async -> Void)? = tuning.settle ? { @Sendable since, step in
+            await eyes.settle(since: since, after: step, target: hands.target)
+            if step == .open, loaded, await Pages.wait() { await eyes.still(for: 0.3, most: 1.2) }
         } : nil
         // With the earlier endpoint on, a request is asked about after a short real silence but believed only once the usual lull has passed.
         let agent = DirectAgent(brain: brain, hands: hands, eyes: { try await eyes.capture(target: hands.target) }, calm: calm, lull: .milliseconds(tuning.lull),
@@ -427,7 +462,14 @@ import AVFoundation
         agent.settlesByLastStep = tuning.tail
         agent.freshChecks = !tuning.checks
         agent.quickRestart = tuning.restart
-        agent.asksAhead = tuning.ahead
+        agent.quickHistory = tuning.history
+        agent.seesThrough = tuning.whole
+        agent.knowsDeeds = tuning.deeds
+        agent.standing = isolated ? "" : defaults.string(forKey: "instructions") ?? ""
+        holdSound(for: agent)
+        agent.beat = Pause(exact: tuning.brisk)
+        if tuning.ready { agent.anticipate = { Task { await eyes.prepare(target: hands.target) } } }
+        agent.asksAhead = tuning.ahead; agent.during = tuning.during; agent.onward = tuning.onward
         agent.waitsForWords = tuning.caught; agent.countsFromVoice = tuning.silence
         agent.creditsQueuedWait = tuning.deadline
         agent.wakeOnCommand = tuning.wake
@@ -441,9 +483,15 @@ import AVFoundation
             seeker.owner = { Reach.owner(at: $0) }
             agent.seeker = seeker
         }
+        var shortcuts = [any Shortcuts]()
         if tuning.scroll {
-            agent.shortcuts = LocalScroll(pages: tuning.pages, look: { eyes.patch($0) }, changed: { before, rect in await eyes.changed(from: before, in: rect) })
+            shortcuts.append(LocalScroll(pages: tuning.pages, look: { eyes.patch($0) }, changed: { before, rect in await eyes.changed(from: before, in: rect) }))
         }
+        if tuning.instant { shortcuts += [LocalCommand(eyes: eyes), LocalOpen(eyes: eyes, target: { hands.target })] }
+        if tuning.named { shortcuts.append(LocalPress(eyes: eyes, target: { hands.target })) }
+        if !shortcuts.isEmpty { agent.shortcuts = LocalShortcuts(shortcuts) }
+        if tuning.missed { agent.missed = { await eyes.stirred() == false } }
+        if tuning.ripe { agent.ripen = { try await eyes.ripen($0, target: hands.target, last: $1) } }
         agent.useScreen(ink)
         agent.record = { run in
             var run = run
@@ -467,11 +515,62 @@ import AVFoundation
                 if !Task.isCancelled, agent?.sleeping == false { await brain.warm() }
             }
         }
-        guard installMonitors() else { stop(message: "Escape monitor unavailable."); return false }
+        guard installMonitors() else { stop(issue: Issue("Escape monitor unavailable.")); return false }
         if listening { startVoice(for: agent) } else { receive(.listening) }
         return true
     }
 
+    /// Hears what the Mac plays while Skynoob is on, when the owner has switched that on. A lost stream, such as after a display goes, is started again.
+    private func holdSound(for agent: DirectAgent) {
+        dropSound()
+        guard hearsMac else { return }
+        let heard = HeardSound(), first = MacSound(into: heard)
+        sound = first
+        agent.playing = { heard.told() }
+        Task { [weak self] in
+            var source = first, failures = 0
+            while let self, sound === source {
+                do { try await source.listen { }; failures = 0 } catch { failures += 1 }
+                guard sound === source else { return }
+                guard failures < 3 else { dropSound(); mic?.notice("Couldn’t hear this Mac’s sound.", fix: .settings); return }
+                try? await Task.sleep(for: .seconds(2))
+                guard sound === source else { return }
+                source = MacSound(into: heard); sound = source
+            }
+        }
+    }
+    private func dropSound() {
+        agent?.playing = nil
+        if let sound { Task { await sound.stop() } }
+        sound = nil
+    }
+    private func toggleSound() {
+        let on = !defaults.bool(forKey: "hearMac")
+        defaults.set(on, forKey: "hearMac")
+        if let agent { holdSound(for: agent) }
+        if on { mic?.notice("You can ask about videos and calls.", detail: "Their words go to your model with each request.", warning: false) }
+    }
+    private func readHints() async -> Bool {
+        var words = vocabulary
+        let new = await words.look()
+        vocabulary = words
+        return new
+    }
+    /// While it listens, the names on whatever comes to the front reach the recogniser in the next pause.
+    private func keepHints(for source: SpeechInput) {
+        Task { [weak self] in
+            var scene = Vocabulary.scene(), read = ProcessInfo.processInfo.systemUptime, owed = false
+            while let self, self.speech === source {
+                try? await Task.sleep(for: .milliseconds(500))
+                let now = ProcessInfo.processInfo.systemUptime, next = Vocabulary.scene()
+                if next != scene || now - read > 8 {
+                    scene = next; read = now
+                    if await self.readHints() { owed = true }
+                }
+                if owed { owed = await !source.hint(self.vocabulary.words) }
+            }
+        }
+    }
     private func startVoice(for agent: DirectAgent) {
         // `--open-mic` is for measuring only: voice processing off, so a test voice played from the Mac's own speaker is heard.
         let source = speechSource(hearing)
@@ -480,19 +579,24 @@ import AVFoundation
         session = Task { [weak self] in
             guard let self else { return }
             do {
-                try await source.start(notice: { [weak self] message in
+                if tuning.hints { _ = await readHints() }
+                try await source.start(hints: vocabulary.words, notice: { [weak self] message in
                     guard let self, self.speech === source else { return }
                     self.mic?.notice(message)
+                }, fetching: { [weak self] in
+                    guard let self, self.speech === source else { return }
+                    self.mic?.notice("Downloading speech…", detail: "Your Mac needs it once. You can type meanwhile.", pending: true)
                 }, ready: { [weak self] in
                     guard let self, self.speech === source else { return }
                     self.receive(.listening)
+                    if self.tuning.hints { self.keepHints(for: source) }
                 }, receive: { [weak self] revision in
                     guard let self, self.speech === source else { return }
                     agent.ingest(revision)
                 })
-                if self.speech === source { stop(message: "Microphone stopped.") }
+                if self.speech === source { stop(issue: Issue("Microphone stopped.")) }
             } catch {
-                if self.speech === source { stop(message: (error as? Issue)?.errorDescription ?? "On-device speech could not start. Check the mic and speech assets.") }
+                if self.speech === source { stop(issue: error as? Issue ?? Issue("On-device speech could not start. Check your microphone.")) }
             }
         }
     }
@@ -552,10 +656,14 @@ import AVFoundation
         case .finished(let say):
             message = say.isEmpty ? "Done" : say; ended = agent?.busy != true
             if !ended { mode = typed ? .typedWork : .working }
-        case .failed(let issue): message = issue.errorDescription ?? issue.title; mic?.notice(issue); ended = true
+        case .failed(let issue):
+            message = issue.errorDescription ?? issue.title; ended = true
+            // The setup says it where the owner is looking.
+            if setup?.practising != true { mic?.notice(issue) }
         case .stopped: stop(); return
         }
         mic?.render(mode, hearing: hearing)
+        if records, agent?.busy == true { recorder.begin() } else { recorder.end() }
         setup?.agent(state)
         guard logging else { return }
         print("skynoob [\(Int(Date().timeIntervalSince1970 * 1000))]:", message)
@@ -576,7 +684,7 @@ import AVFoundation
         speech = nil
     }
 
-    func stop(message: String? = nil, interrupted: Bool = false) {
+    func stop(issue: Issue? = nil, interrupted: Bool = false) {
         pauseVoice(sound: !interrupted)
         mic?.dismissMenu(); mic?.endTyping()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
@@ -589,12 +697,20 @@ import AVFoundation
         preparing?.cancel(); preparing = nil
         warming?.cancel(); warming = nil
         eyes?.close(); eyes = nil
-        agent?.cancel(interrupted: interrupted || message != nil)
+        dropSound()
+        agent?.cancel(interrupted: interrupted || issue != nil)
         lastTiming = agent?.timings ?? lastTiming
         agent = nil
+        recorder.end()
         mic?.render(.idle)
-        if let message { mic?.notice(message) }
+        if let issue { mic?.notice(issue) }
         if !interrupted { setup?.stopped() }
+    }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard recorder.running else { return .terminateNow }
+        stop(interrupted: true)
+        Task { await recorder.finish(); sender.reply(toApplicationShouldTerminate: true) }
+        return .terminateLater
     }
     func applicationWillTerminate(_ notification: Notification) {
         setup?.close()
@@ -652,12 +768,20 @@ import AVFoundation
     }
     @objc private func setKey() {
         guard let text = ask("OpenRouter key", detail: "Saved in your Keychain, so you only enter it once.", placeholder: "sk-or-v1-…", secret: true) else { return }
-        guard OpenRouterKey.save(text) else {
+        guard OpenRouterKey.valid(text) else {
             mic?.notice("That is not a valid OpenRouter key.", fix: .models)
             return
         }
-        openRouterKey = text
-        restart()
+        mic?.notice("Checking your key…", pending: true)
+        Task { [weak self] in
+            let trouble = await OpenRouterKey.trouble(text)
+            guard let self else { return }
+            if let trouble { mic?.notice(trouble); return }
+            guard OpenRouterKey.save(text) else { mic?.notice("That key could not be saved.", fix: .models); return }
+            mic?.notice("OpenRouter key saved.", warning: false)
+            openRouterKey = text
+            restart()
+        }
     }
     private func editDictation() {
         Task {
@@ -669,6 +793,32 @@ import AVFoundation
             if speech != nil, !CommandLine.arguments.contains("--hear") { restart() }
         }
     }
+    private func editInstructions() {
+        let dialog = HaloDialog("Custom instructions", detail: "Rules and preferences for every request, such as which browser or folder to use.",
+                                symbol: "text.quote", action: "Save")
+        let current = defaults.string(forKey: "instructions") ?? ""
+        guard let text = dialog.text(current, height: 142, label: "Custom instructions") else { return }
+        var next = current
+        guard dialog.run(save: {
+            next = text.string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard next.utf8.count <= 2_400 else { throw Issue("Too long.", advice: "Keep it under about 2,000 characters.") }
+        }), next != current else { return }
+        defaults.set(next, forKey: "instructions")
+        agent?.standing = next
+    }
+    private func toggleFast() {
+        let on = !fast
+        defaults.set(on, forKey: "fastReplies")
+        restart()
+        if on { mic?.notice("Fast replies are on.", detail: "They use your ChatGPT plan 2.5 times as fast.", warning: false) }
+    }
+    private func toggleLogin() {
+        let item = SMAppService.mainApp
+        do {
+            if item.status == .enabled { try item.unregister() } else { try item.register() }
+            if item.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+        } catch { mic?.notice("Couldn’t change opening at login.") }
+    }
     // The Mac's own sound is cancelled automatically; other voices in the room need the system's Voice Isolation, which only the user can switch on.
     @objc private func micMode() { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
     /// An older stored choice named the picker as the model. Split it in two before either is changed, so choosing a model keeps the picker.
@@ -679,10 +829,10 @@ import AVFoundation
     }
     @objc private func useGPT() { separate(); defaults.set("gpt", forKey: "brain"); restart() }
     private func logInToUse() {
-        mic?.notice("Finish logging in to ChatGPT in your browser.")
+        mic?.notice("Finish logging in to ChatGPT in your browser.", pending: true)
         logIn { [weak self] trouble in
             if let trouble { self?.mic?.notice(trouble, fix: .models); return }
-            self?.mic?.notice("Logged in to ChatGPT.")
+            self?.mic?.notice("Logged in to ChatGPT.", warning: false)
             self?.useGPT()
         }
     }
@@ -726,7 +876,7 @@ import AVFoundation
         let values = fields.map { $0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
         guard !values[0].isEmpty, !values[1].isEmpty, !values[2].isEmpty else { return }
         let choice = ModelChoice(name: values[0], address: values[1], model: values[2])
-        mic?.notice("Testing \(choice.name)…", warning: false)
+        mic?.notice("Testing \(choice.name)…", pending: true)
         let display = CGDisplayBounds(CGMainDisplayID()), scale = min(1, Double(tuning.side) / max(display.width, display.height, 1))
         Task { [weak self] in
             do {
@@ -745,15 +895,13 @@ import AVFoundation
             mic?.render(.idle)
             return
         }
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+        if let url = URL(string: Doors.control) { NSWorkspace.shared.open(url) }
     }
     @objc private func toggleScreen() {
         guard agent == nil else { return }
         if visionEnabled { screenAccess.disable(); mic?.render(.idle); return }
         screenAccess.enable(allowRequest: !diagnostics)
-        mic?.notice(visionEnabled ? "Screen enabled while listening" : "Allow Screen Recording in Settings", warning: !visionEnabled)
+        if visionEnabled { mic?.notice("Screen capture is on.", warning: false) } else { mic?.notice(Self.screenOff) }
     }
     func openMenu(_ page: MicPage) { mic?.showMenu(page) }
 
@@ -776,7 +924,7 @@ import AVFoundation
         if page == .files { openMenu(page) }
     }
     private func test(_ server: MCPServer) {
-        mic?.notice("Testing \(server.name)…", warning: false)
+        mic?.notice("Testing \(server.name)…", pending: true)
         testingServer = Task { [weak self] in
             guard let self else { return }
             defer { if !Task.isCancelled { testingServer = nil } }
@@ -948,13 +1096,30 @@ import AVFoundation
         case .voice:
             items.append(MicItem("Hands-free", .check(!talkKey), enabled: !tuning.talk, stay: true) { if $0.talkKey { $0.toggleTalkKey() } })
             items.append(MicItem("Hold right Option", .check(talkKey), stay: true) { if !$0.talkKey { $0.toggleTalkKey() } })
-        case .settings:
-            items.append(MicItem("Sound effects", .toggle(HaloSound.enabled)) { _ in HaloSound.enabled.toggle() })
-            items.append(MicItem("Hold right Option to talk", .toggle(talkKey)) { $0.toggleTalkKey() })
+            items.append(.divider)
             items.append(MicItem("Dictation…") { $0.editDictation() })
             items.append(MicItem("Microphone mode…") { $0.micMode() })
+        case .shortcut:
+            for shortcut in StartShortcut.allCases {
+                items.append(MicItem(shortcut.title, .check(shortcut == .chosen(defaults)), stay: true) { owner in
+                    owner.defaults.set(shortcut.rawValue, forKey: "startShortcut"); owner.holdShortcut()
+                })
+            }
+        case .settings:
+            items.append(MicItem("Start shortcut", .link(.shortcut), detail: StartShortcut.chosen(defaults).keys))
+            items.append(MicItem("Open at login", .toggle(SMAppService.mainApp.status == .enabled)) { $0.toggleLogin() })
+            items.append(MicItem("Sound effects", .toggle(HaloSound.enabled)) { _ in HaloSound.enabled.toggle() })
             let updates = updater.standing == .ready
             items.append(MicItem("Automatic updates", .toggle(updates && updater.automatic), enabled: updates) { $0.updater.automatic.toggle() })
+            items.append(.divider)
+            items.append(MicItem("Custom instructions…") { $0.editInstructions() })
+            if chosen == nil, GGLogin.signedIn { items.append(MicItem("Fast ChatGPT replies", .toggle(fast)) { $0.toggleFast() }) }
+            items.append(MicItem("Hear what this Mac plays", .toggle(defaults.bool(forKey: "hearMac"))) { $0.toggleSound() })
+            items.append(MicItem("Save task recordings", .toggle(defaults.bool(forKey: "recordTasks"))) { owner in
+                let on = !owner.defaults.bool(forKey: "recordTasks")
+                owner.defaults.set(on, forKey: "recordTasks")
+                if on { owner.mic?.notice("Recordings go to Movies/Skynoob.", warning: false) }
+            })
             if agent == nil {
                 items.append(.divider)
                 if showControlSettings && !diagnostics { items.append(MicItem("Device Control Settings…") { $0.openControlSettings() }) }

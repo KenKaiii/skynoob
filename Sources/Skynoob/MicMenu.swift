@@ -6,6 +6,7 @@ enum MicPage: String {
     case addServer = "Add MCP server", token = "Server token", importSkills = "Import skills"
     case tools = "Tools", files = "Session files", skills = "Skills", servers = "MCP servers"
     case main = "Skynoob", models = "Model", voice = "Voice", sessions = "Sessions", settings = "Settings", drawings = "Erase drawings", timings = "Last request"
+    case shortcut = "Start shortcut"
     case tasks = "Unfinished tasks", allSessions = "All sessions"
 }
 
@@ -435,14 +436,15 @@ enum MicPage: String {
     private let dismiss = NSButton()
     private let action = NoticeButton()
     let warning: Bool
+    let pending: Bool
     private var expiry: Task<Void, Never>?
     override var canBecomeKey: Bool { false }
     /// Its first line, which is what makes two notices the same one.
     var says: String { text.stringValue }
     private var card: Bool { !more.stringValue.isEmpty }
 
-    init(_ title: String, detail: String = "", warning: Bool, action offer: NoticeAction?, panel: MicPanel) {
-        self.panel = panel; self.warning = warning; self.offer = offer
+    init(_ title: String, detail: String = "", warning: Bool, pending: Bool = false, action offer: NoticeAction?, panel: MicPanel) {
+        self.panel = panel; self.warning = warning; self.pending = pending; self.offer = offer
         text = NSTextField(wrappingLabelWithString: title)
         more = NSTextField(wrappingLabelWithString: detail)
         super.init(radius: 22)
@@ -452,7 +454,7 @@ enum MicPage: String {
             label.maximumNumberOfLines = lines; label.lineBreakMode = .byWordWrapping
             label.cell?.truncatesLastVisibleLine = true; label.toolTip = label.stringValue
         }
-        icon.image = NSImage(systemSymbolName: warning ? "exclamationmark.triangle" : "checkmark", accessibilityDescription: nil)
+        icon.image = NSImage(systemSymbolName: warning ? "exclamationmark.triangle" : pending ? "ellipsis" : "checkmark", accessibilityDescription: nil)
         icon.contentTintColor = warning ? .labelColor : HaloInk.accent
         icon.symbolConfiguration = .init(pointSize: 13, weight: .medium)
         dismiss.title = ""; dismiss.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: "Dismiss")
@@ -519,7 +521,7 @@ enum MicPage: String {
     }
     /// Long enough to read: a line as before, a card by how much it says.
     private var life: Double {
-        guard warning else { return 3 }
+        guard warning || pending else { return 3 }
         guard card else { return 7 }
         let words = (text.stringValue + " " + more.stringValue).split(separator: " ").count
         return min(20, max(8, 3 + Double(words) * 0.4))

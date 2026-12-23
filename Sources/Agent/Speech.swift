@@ -159,6 +159,7 @@ package actor SpeechInput {
     }
     private let fast: Bool
     private let settings: DictationSettings?
+    private var dictating = false, hinted = [String]()
     /// `fast` listens with the Mac's dictation engine, which hands words over about three times as often.
     /// Measuring only: the same microphone path with voice processing left off, so sound from the Mac's own speaker is heard.
     private let processing: Bool
@@ -232,18 +233,17 @@ package actor SpeechInput {
         status == .installed || installed.contains(locale)
     }
 
+    static let unsupported = Issue("On-device speech unavailable for this language.")
+    static let missing = Issue("On-device speech is not installed.")
     static func makeTranscriber(for requested: Locale) async throws -> SpeechTranscriber {
         guard SpeechTranscriber.isAvailable,
               let locale = await SpeechTranscriber.supportedLocale(equivalentTo: requested) else {
-            throw Issue("On-device speech unavailable for this language.")
+            throw unsupported
         }
         let transcriber = SpeechTranscriber(locale: locale, preset: .timeIndexedProgressiveTranscription)
         let status = await AssetInventory.status(forModules: [transcriber])
         let installed = status == .installed ? [] : await SpeechTranscriber.installedLocales
-        guard hasLocalSpeech(locale, status: status, installed: installed) else {
-            if status == .downloading { throw Issue("Speech is downloading. Try again shortly.") }
-            throw Issue("On-device speech for \(locale.identifier) is not installed.")
-        }
+        guard hasLocalSpeech(locale, status: status, installed: installed) else { throw missing }
         return transcriber
     }
 
@@ -264,14 +264,39 @@ package actor SpeechInput {
         return SpeechAnalyzer(modules: modules)
     }
 
-    package func start(audioDuration: (@Sendable (Double) -> Void)? = nil, notice: @MainActor @Sendable (String) -> Void = { _ in },
+    /// Gives the dictation engine new words from the screen. It takes them up where it last settled, so they wait for a pause: false when there was none.
+    package func hint(_ words: [String]) async -> Bool {
+        guard dictating, let settings, let analyzer, !stopped, words != hinted else { return true }
+        guard quiet else { return false }
+        hinted = words
+        do {
+            try await settings.apply(to: analyzer, screen: words)
+            // Someone who began to speak meanwhile is not cut in two: the words are then taken up at the end of that sentence.
+            if quiet, !stopped { try await analyzer.finalize(through: nil) }
+        } catch { return true }
+        return true
+    }
+    private var quiet: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let sound = hearing?.sound(now: now) else { return true }
+        return now - sound.at > 0.8
+    }
+
+    package func start(hints: [String] = [], audioDuration: (@Sendable (Double) -> Void)? = nil, notice: @MainActor @Sendable (String) -> Void = { _ in },
+                       fetching: @MainActor @Sendable () -> Void = {},
                        ready: @MainActor @Sendable () -> Void, receive: @escaping @MainActor @Sendable (Revision) -> Void) async throws {
         let accents = fast && settings != nil ? await DictationSettings.installedAccents() : []
         let locale = fast ? settings?.locale(in: accents) ?? .current : .current
         if fast, let settings, !settings.accent.isEmpty, !accents.contains(where: { $0.identifier(.bcp47) == settings.accent }) {
             await notice("Saved dictation accent unavailable. Using Automatic.")
         }
-        let transcriber = try await Self.makeTranscriber(for: locale)
+        let transcriber: SpeechTranscriber
+        do { transcriber = try await Self.makeTranscriber(for: locale) } catch let gap as Issue where gap == Self.missing {
+            await fetching()
+            try await SpeechAssets.shared.prepare(locale)
+            try Task.checkCancellation()
+            transcriber = try await Self.makeTranscriber(for: locale)
+        }
         let dictation = fast ? await Self.makeDictation(for: locale, accurate: settings != nil) : nil
         // The dictation engine supplies the words; the transcriber listens alongside for a lone "stop", which the dictation engine can drop.
         let modules: [any LocaleDependentSpeechModule] = dictation.map { [$0, transcriber] } ?? [transcriber]
@@ -279,13 +304,13 @@ package actor SpeechInput {
         let allowed = await Permissions.microphone(AVCaptureDevice.authorizationStatus(for: .audio)) {
             await AVCaptureDevice.requestAccess(for: .audio)
         }
-        guard allowed, let mic = AVCaptureDevice.default(for: .audio) else {
-            throw Issue("Allow Microphone in Privacy & Security and connect a mic.")
-        }
+        guard allowed else { throw Issue("Microphone is off", advice: "Turn on Skynoob in System Settings.", fix: .open("Open Settings", Doors.microphone)) }
+        guard let mic = AVCaptureDevice.default(for: .audio) else { throw Issue("No microphone found", advice: "Connect one and try again.") }
         try Task.checkCancellation()
         let engine = try await Self.makeAnalyzer(for: modules)
         if dictation != nil, let settings {
-            do { try await settings.apply(to: engine) }
+            dictating = true; hinted = hints
+            do { try await settings.apply(to: engine, screen: hints) }
             catch { await notice("Dictation couldn’t use the vocabulary. Listening without hints.") }
         }
         let target = wantsEchoCancel ? await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) : nil

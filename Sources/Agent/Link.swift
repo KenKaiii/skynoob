@@ -109,7 +109,7 @@ final class ModelAttempt: NSObject, URLSessionTaskDelegate {
     enum Route: String, Codable, CaseIterable { case gpt, jev, clef, gemini, decision }
     enum Terminal: String, Codable { case completed, deferred, failed, incomplete, canceled, rejected }
     /// Why a picker left a look to the writer. A fixed label, never anything from the request or the screen.
-    enum Handover: String, Codable { case think, unsure, noTarget = "no target", notListed = "not listed" }
+    enum Handover: String, Codable { case think, unsure, noTarget = "no target", notListed = "not listed", again }
     struct Sample: Codable, Sendable {
         let route: Route
         var handed: Handover?
@@ -123,8 +123,14 @@ final class ModelAttempt: NSObject, URLSessionTaskDelegate {
         var atMs: Int?, chose: String?, sure: Double?, last: Double?, next: String?, nextSure: Double?
         /// The weakest answer a decision model's step rested on, taken or not, and whether the writer's first command was that same step.
         var low: Double?, agreed: Bool?
+        /// How sure it was that its step could be put right afterwards.
+        var undo: Double?
         /// On a handover, which of its answers was missing or too weak: the name of the question, never what was asked or answered.
         var weak: String?
+        /// A sure step from the list of controls was left to the picture, because its app named something else at the control's point.
+        var covered: Bool?
+        /// The speed tier the service says it answered at.
+        var tier: String?
         static var times: [(String, KeyPath<Self, Int?>)] {
             [("prepare", \.prepareMs), ("connect", \.connectMs), ("upload", \.uploadMs), ("headers", \.headersMs), ("first text", \.textMs),
              ("first command", \.stepMs), ("decision", \.decisionMs), ("writer blocked", \.blockedMs), ("writer lead before late pick", \.leadMs),

@@ -6,9 +6,13 @@ import AppKit
     func fits(_ request: String) -> Bool
     /// The step to take, or nil when it is not certain what is meant.
     func step(for request: String) async -> Step?
+    /// Whether that step is still the right one, asked when it is about to be taken: the words may have been waited out since.
+    func stands(_ step: Step) -> Bool
     /// Called just before that step is taken. What it returns is asked afterwards: did the step take effect?
     func watch(_ step: Step) async -> @Sendable () async -> Bool
 }
+
+extension Shortcuts { package func stands(_ step: Step) -> Bool { true } }
 
 /// "Scroll down", said on its own, with an amount if they gave one.
 package struct ScrollAsk: Equatable, Sendable {
@@ -478,7 +482,7 @@ package struct SeenLine: Sendable, Equatable {
         if !covered, !ended || !pending.isEmpty {
             left = Bookmark(area: area, owner: whose, up: up, texts: Self.rows(lines).map(\.text), reach: reach, pending: pending, cut: cut, ended: ended)
         }
-        let more = "there is more \(up ? "above" : "below"): read again from here to carry on, without going back"
+        let more = "there is more \(up ? "above" : "below"): read X,Y N at the same place carries on from here, without going back"
         let stopped = ended && pending.isEmpty ? " and reached the \(up ? "top" : "end"): that is all of it"
             : covered ? " and stopped, because another window came in front of it; this is what was read before that"
             : size >= room ? " and stopped, as that is as much as can be handed over at once; \(more)" : "; \(more)"

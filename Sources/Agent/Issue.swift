@@ -39,7 +39,10 @@ package struct Issue: LocalizedError, Equatable, Sendable {
 package enum Doors {
     package static let chatGPTUsage = "https://chatgpt.com/settings/usage"
     package static let openRouterCredits = "https://openrouter.ai/settings/credits"
+    package static let openRouterKeys = "https://openrouter.ai/settings/keys"
     package static let ggCoder = "com.ggcoder.app"
+    private static let privacy = "x-apple.systempreferences:com.apple.preference.security?Privacy_"
+    package static let screen = privacy + "ScreenCapture", control = privacy + "Accessibility", microphone = privacy + "Microphone"
 }
 
 /// What a service said when it turned a request down, read without knowing which service it is.
@@ -88,6 +91,8 @@ struct Fault: Equatable {
         while let last = line.last, ".!?:;,- ".contains(last) { line.removeLast() }
         return line.isEmpty ? "" : line + (cut ? "…" : "")
     }
+    /// Whether it is the asked-for speed that was turned down.
+    var tier: Bool { part == "service_tier" || said.contains("service_tier") }
     /// Whether the refusal is about money: the account has no credit or paid quota left, rather than being asked to slow down.
     var unpaid: Bool {
         let text = code + " " + said.lowercased()

@@ -25,10 +25,10 @@ import QuartzCore
     }
     private enum Access: Int, CaseIterable {
         case screen, control, microphone
-        var name: String { ["Screen", "Control", "Microphone"][rawValue] }
+        var name: String { ["Screen Recording", "Device Control", "Microphone"][rawValue] }
         var use: String { ["See what’s on your screen", "Click and type for you", "Hear your requests"][rawValue] }
         var symbol: String { ["rectangle.on.rectangle", "cursorarrow.rays", "mic"][rawValue] }
-        var pane: String { ["Privacy_ScreenCapture", "Privacy_Accessibility", "Privacy_Microphone"][rawValue] }
+        var pane: String { [Doors.screen, Doors.control, Doors.microphone][rawValue] }
     }
     private enum Lane { case list, key }
 
@@ -53,16 +53,24 @@ import QuartzCore
     /// When the ChatGPT login was last sent to the browser.
     private var asked: Date?
     private let back = SetupButton("Back", look: .quiet)
-    private let key = SetupEntry("Key", hint: "sk-or-v1-…", secret: true)
+    private let getKey = SetupButton("Get a key", look: .chip)
+    private lazy var key = SetupEntry("Key", hint: "sk-or-v1-…", secret: true, offer: getKey)
+    private var checking: Task<Void, Never>?
+    /// Back here because an account would not work, so one that is connected can be connected again.
+    private var mending = false
     private let keyError = SetupInk.label("", SetupInk.small, SetupInk.warn, centered: false), loginError = SetupInk.label("", SetupInk.small, SetupInk.warn, centered: false)
     // Practice
     private(set) var practising = false
     private let practice = PracticeHost()
     private var succeeded = false, running = false, tries = 0
+    /// Why the last try could not run, when it was the account and not the screen.
+    private var trouble: Issue?
     private var fronts: NSObjectProtocol?
     private let phrase = SetupInk.label("“" + PracticePhrase.request + "”", SetupInk.title), finished = SetupInk.label("That’s it.", SetupInk.title)
     private let hint = SetupInk.label("", SetupInk.small, SetupInk.soft)
     private let skip = SetupButton("Skip", look: .quiet)
+    // Ready
+    private let resting = SetupInk.label("", SetupInk.body, SetupInk.soft)
 
     init(owner: App, start: SetupStep) {
         self.owner = owner
@@ -125,6 +133,11 @@ import QuartzCore
         return button
     }
     private let foot = CGRect(x: 388, y: 484, width: 184, height: 44)
+    /// The place of a quiet second button, below the main one.
+    private func under(_ button: SetupButton) -> CGRect {
+        let size = button.intrinsicContentSize
+        return CGRect(x: (Self.size.width - size.width) / 2, y: 538, width: size.width, height: size.height)
+    }
     private func line(_ y: CGFloat, _ height: CGFloat) -> CGRect { CGRect(x: 0, y: y, width: Self.size.width, height: height) }
 
     private func welcome() -> Panel {
@@ -144,8 +157,17 @@ import QuartzCore
         }
         panel.addSubview(word)
         panel.parts.append(word)
-        panel.add(SetupInk.label("Say it. Your Mac does it.", SetupInk.body, SetupInk.soft), line(388, 22))
-        panel.add(primary("Get started", in: panel) { [weak self] in self?.go(.access) }, foot)
+        // Run from its disk image it could never update, and it would be gone once the image is put away.
+        let unmoved = owner?.unmoved == true
+        panel.add(SetupInk.label(unmoved ? "Drag Skynoob to Applications, then open it there." : "Say it. Your Mac does it.", SetupInk.body, SetupInk.soft), line(388, 22))
+        panel.add(primary(unmoved ? "Show me" : "Get started", in: panel) { [weak self] in
+            if unmoved { self?.owner?.showInstaller() } else { self?.go(.access) }
+        }, foot)
+        if unmoved {
+            let later = SetupButton("Not now", look: .quiet)
+            later.onPress = { [weak self] in self?.go(.access) }
+            panel.add(later, under(later))
+        }
         return panel
     }
 
@@ -196,6 +218,8 @@ import QuartzCore
         loginError.frame.size.height = 36
         loginError.lineBreakMode = .byWordWrapping; loginError.maximumNumberOfLines = 2; loginError.cell?.wraps = true
         key.onSubmit = { [weak self] in self?.submitModel() }
+        getKey.setAccessibilityLabel("Get a key, opens your browser")
+        getKey.onPress = { if let page = URL(string: Doors.openRouterKeys) { NSWorkspace.shared.open(page) } }
         // The two ways in share one place on the step, so they come in as one part.
         if let list = lanes[.list] { panel.parts.append(list) }
         panel.add(primary("Continue", in: panel) { [weak self] in self?.submitModel() }, foot)
@@ -203,8 +227,7 @@ import QuartzCore
         panel.add(SetupInk.label("What you ask, and a picture of your screen, go to the service you connect here.", SetupInk.small, SetupInk.soft), line(580, 18))
         back.onPress = { [weak self] in self?.open(.list) }
         back.isHidden = true
-        let size = back.intrinsicContentSize
-        back.frame = CGRect(x: (Self.size.width - size.width) / 2, y: 538, width: size.width, height: size.height)
+        back.frame = under(back)
         panel.addSubview(back)
         return panel
     }
@@ -219,8 +242,7 @@ import QuartzCore
         panel.add(primary("Try it", in: panel) { [weak self] in self?.pressPractice() }, foot)
         skip.onPress = { [weak self] in self?.go(.ready) }
         skip.isHidden = true
-        let size = skip.intrinsicContentSize
-        skip.frame = CGRect(x: (Self.size.width - size.width) / 2, y: 538, width: size.width, height: size.height)
+        skip.frame = under(skip)
         panel.addSubview(skip)
         return panel
     }
@@ -228,7 +250,13 @@ import QuartzCore
     private func ready() -> Panel {
         let panel = Panel()
         panel.add(title("Ready."), line(330, 32))
-        panel.add(SetupInk.label("Skynoob rests at the top of your screen.", SetupInk.body, SetupInk.soft), line(370, 22))
+        panel.add(resting, line(370, 22))
+        let shortcut = StartShortcut.chosen(defaults)
+        var keys = [(caps: ["esc"], use: "Stop")], spoken = "Escape stops it."
+        if shortcut != .off { keys.insert((caps: shortcut.caps, use: "Talk"), at: 0); spoken = shortcut.title + " to talk. " + spoken }
+        let row = SetupKeys(keys, width: Self.size.width)
+        row.setAccessibilityElement(true); row.setAccessibilityRole(.staticText); row.setAccessibilityLabel(spoken)
+        panel.add(row, line(414, 26))
         panel.add(primary("Start", in: panel) { [weak self] in self?.launch() }, foot)
         return panel
     }
@@ -247,7 +275,7 @@ import QuartzCore
         let old = step, leaving = panels[old]
         if old == .practice, !first { endPractice() }
         if old == .access { watching?.cancel(); watching = nil }
-        if old == .model { owner?.cancelLogin() }
+        if old == .model { owner?.cancelLogin(); checking?.cancel(); checking = nil }
         step = next
         defaults.set(next.rawValue, forKey: "setupStep")
         if !first, let leaving {
@@ -291,6 +319,8 @@ import QuartzCore
             }
         case .model: open(.list)
         case .practice: beginPractice()
+        case .ready:
+            resting.stringValue = SpeechAssets.shared.fetching ? "Speech is still downloading. You can type until it’s here." : "Skynoob rests at the top of your screen."
         default: break
         }
         sound.music?.scene(scene(next), calm: next == .access && had.count == Access.allCases.count)
@@ -333,7 +363,7 @@ import QuartzCore
         }
     }
     private func settings(_ access: Access) {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?" + access.pane) { NSWorkspace.shared.open(url) }
+        if let url = URL(string: access.pane) { NSWorkspace.shared.open(url) }
     }
     /// The first press shows the Mac's own request. After that the Mac will not ask again, so the same button opens the right page of Settings.
     private func allow(_ access: Access) {
@@ -345,7 +375,9 @@ import QuartzCore
         case .control:
             if again { settings(access) } else { Permissions.askControl() }
         case .microphone:
-            if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            if has(.microphone) {
+                fetchSpeech()
+            } else if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
                 Task { [weak self] in
                     _ = await AVCaptureDevice.requestAccess(for: .audio)
                     self?.paintAccess()
@@ -354,11 +386,30 @@ import QuartzCore
         }
         paintAccess()
     }
+    private func fetchSpeech() {
+        Task { [weak self] in
+            try? await SpeechAssets.shared.prepare()
+            self?.paintAccess()
+        }
+    }
+    /// The microphone is no use without the Mac's speech recognition, so its row also says when that is being fetched. It holds nothing up.
+    private func paintSpeech(_ row: SetupRow) {
+        var use = Access.microphone.use, state = SetupRow.State.done
+        switch SpeechAssets.shared.state {
+        case .unknown: fetchSpeech()
+        case .fetching(let part):
+            use = "Downloading speech" + (part < 0.01 ? "" : " · \(Int(part * 100))%"); state = .waiting
+        case .failed: use = "Speech didn’t download"; state = .action("Try again")
+        case .unsupported: use = "Not in your language yet. You can still type."
+        case .ready: break
+        }
+        row.describe(use); row.state = state
+    }
     private func paintAccess() {
         for access in Access.allCases {
             guard let row = rows[access] else { continue }
             if has(access) {
-                row.state = .done
+                if access == .microphone { paintSpeech(row) } else { row.state = .done }
                 guard had.insert(access).inserted, step == .access else { continue }
                 sound.music?.cue(.grant(had.count))
                 say(access.name + " allowed")
@@ -389,17 +440,20 @@ import QuartzCore
         let keyed = OpenRouterKey.load() != nil, waiting = owner?.loggingIn == true
         // A login sent to the browser shows as waiting for a few seconds, then offers to start again in case the tab was closed.
         let fresh = waiting && Date().timeIntervalSince(asked ?? .distantPast) < 6
-        models["gpt"]?.describe(signedIn ? "Logged in" : waiting ? "Finish in your browser" : "Use your ChatGPT plan")
-        models["gpt"]?.state = signedIn ? .done : fresh ? .waiting : .action(waiting ? "Try again" : "Log in")
+        let logged = owner?.fast == true && !mending ? "Fast replies use your plan 2.5 times as fast" : "Logged in"
+        models["gpt"]?.describe(signedIn ? logged : waiting ? "Finish in your browser" : "Use your ChatGPT plan")
+        models["gpt"]?.state = fresh ? .waiting : signedIn && !mending ? .done : .action(waiting ? "Try again" : signedIn ? "Log in again" : "Log in")
         models["openrouter"]?.describe(keyed ? "Key saved" : "Faster, with your own key")
-        models["openrouter"]?.state = keyed ? .done : .action("Add key")
+        models["openrouter"]?.state = keyed && !mending ? .done : .action(keyed ? "Change key" : "Add key")
         guard let next = panels[.model]?.primary else { return }
-        next.title = lane == .list ? "Continue" : "Connect"
+        next.title = lane == .list ? "Continue" : checking == nil ? "Connect" : "Checking"
+        next.busy = checking != nil
         next.isEnabled = lane != .list || signedIn || keyed
         back.isHidden = lane == .list
     }
     private func open(_ next: Lane) {
         lane = next
+        checking?.cancel(); checking = nil
         keyError.stringValue = ""; loginError.stringValue = ""
         for (which, box) in lanes {
             box.isHidden = which != next
@@ -430,6 +484,7 @@ import QuartzCore
         guard step == .model else { return }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        if trouble == nil { mending = false }
         paintModel()
         if let trouble { refuse(loginError, trouble); return }
         sound.music?.cue(.grant(3)); sound.music?.settle()
@@ -445,16 +500,30 @@ import QuartzCore
         switch lane {
         case .list: if connected { go(.practice) }
         case .key:
-            guard OpenRouterKey.valid(key.text) else { refuse(keyError, "That is not a valid OpenRouter key."); return }
-            guard OpenRouterKey.save(key.text) else { refuse(keyError, "That key could not be saved."); return }
-            // With a key the fast picker is used; one the owner already chose is left as it is.
-            if DecisionModel(rawValue: defaults.string(forKey: "brain") ?? "") == nil { defaults.set(DecisionModel.jev.rawValue, forKey: "brain") }
-            owner?.modelChanged()
-            key.clear()
-            open(.list)
-            sound.music?.cue(.grant(3)); sound.music?.settle()
-            say("OpenRouter connected")
+            guard checking == nil else { return }
+            let text = key.text
+            guard OpenRouterKey.valid(text) else { refuse(keyError, "That is not a valid OpenRouter key."); return }
+            keyError.stringValue = ""
+            checking = Task { [weak self] in
+                let trouble = await OpenRouterKey.trouble(text)
+                guard let self, !Task.isCancelled else { return }
+                checking = nil
+                paintModel()
+                if let trouble { refuse(keyError, trouble.message) } else { keep(text) }
+            }
+            paintModel()
         }
+    }
+    private func keep(_ text: String) {
+        guard OpenRouterKey.save(text) else { refuse(keyError, "That key could not be saved."); return }
+        // With a key the fast picker is used; one the owner already chose is left as it is.
+        if DecisionModel(rawValue: defaults.string(forKey: "brain") ?? "") == nil { defaults.set(DecisionModel.jev.rawValue, forKey: "brain") }
+        owner?.modelChanged()
+        mending = false
+        key.clear()
+        open(.list)
+        sound.music?.cue(.grant(3)); sound.music?.settle()
+        say("OpenRouter connected")
     }
 
     // MARK: Practice
@@ -462,7 +531,7 @@ import QuartzCore
     private func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: window.frame.minX + x, y: window.frame.maxY - y) }
     /// The step as it is before the button is pressed, and again after a try that did not land.
     private func offer(_ text: String = "Watch Skynoob do it.") {
-        running = false
+        running = false; trouble = nil
         hint.stringValue = text
         phrase.alphaValue = 1; finished.alphaValue = 0
         hero.show(.rest)
@@ -503,6 +572,7 @@ import QuartzCore
     /// The one thing to do on this step. Once it has worked, the same button moves on.
     private func pressPractice() {
         if succeeded { go(.ready); return }
+        if trouble?.fix == .models { mending = true; go(.model); return }
         guard practising, !running, let button = panels[.practice]?.primary else { return }
         running = true; tries = 0
         hint.stringValue = ""
@@ -545,11 +615,12 @@ import QuartzCore
         guard practising, running, !succeeded else { return }
         switch state {
         case .finished, .failed:
+            if case .failed(let issue) = state { trouble = issue }
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(1200))
                 guard let self, practising, running, !succeeded, owner?.working != true else { return }
                 // One quiet second try before saying so: a model can misread a screen once.
-                if tries < 2 { practice.send("reset"); attempt() } else { failed() }
+                if tries < 2, trouble?.fix == nil { trouble = nil; practice.send("reset"); attempt() } else { failed() }
             }
         default: break
         }
@@ -562,10 +633,13 @@ import QuartzCore
     }
     private func failed() {
         practice.send("reset"); practice.send("float")
-        offer("That didn’t land. Try it once more.")
+        let why = trouble, words = why?.errorDescription ?? "That didn’t land. Try it once more."
+        offer(words)
+        trouble = why
+        if why?.fix == .models { panels[.practice]?.primary?.title = "Change account" }
         skip.isHidden = false
         sound.music?.cue(.error)
-        say("That didn’t land. Try it once more.")
+        say(words)
     }
     private func succeed() {
         succeeded = true; running = false

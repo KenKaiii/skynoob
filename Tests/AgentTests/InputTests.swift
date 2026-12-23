@@ -129,3 +129,13 @@ extension InputTests {
         #expect(events == [.otherMouseDown, .otherMouseUp])
     }
 }
+
+@Test func spacesAreNeverTypedAlone() {
+    #expect(Hands.pieces("a big cat") == ["a", " b", "i", "g", " c", "a", "t"])
+    #expect(Hands.pieces("end \nnext\t x ") == ["e", "n", "d ", "\n", "n", "e", "x", "t", "\t", " x "])
+    #expect(Hands.pieces(" ") == [" "])
+    for text in ["", "two  spaces", "  indented\n\n  again  ", "é 🙂 你好 ok"] {
+        #expect(Hands.pieces(text).joined() == text)
+        #expect(!Hands.pieces(text).contains(" "))
+    }
+}

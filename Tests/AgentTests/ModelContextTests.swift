@@ -157,7 +157,8 @@ extension ModelContextTests {
                 }
                 var normal = try body(tuning)
                 #expect(normal.removeValue(forKey: "instructions") as? String == instructions)
-                #expect(normal["service_tier"] == nil && normal["previous_response_id"] == nil)
+                #expect(normal["service_tier"] as? String == "priority" && normal["previous_response_id"] == nil)
+                #expect(try body(Tuning("tier=standard"))["service_tier"] == nil)
                 let messages = try #require(normal.removeValue(forKey: "input") as? [[String: Any]])
                 #expect(messages.count == 1 && messages.first?["role"] as? String == "user")
                 let parts = try #require(messages.last?["content"] as? [[String: Any]])
@@ -165,6 +166,26 @@ extension ModelContextTests {
                 #expect(parts[tuning.first ? 0 : 1]["image_url"] as? String == "data:image/jpeg;base64," + shot.jpeg.base64EncodedString())
                 #expect(parts[tuning.first ? 1 : 0]["text"] as? String == Briefing.request(turn, shot: shot, .pixels))
             }
+        }
+    }
+
+    @Test func customInstructionsReachBothModelsAndAreLeftOutWhenEmpty() async throws {
+        for standing in ["", "Use Arc, not Safari."] {
+            var raw = conversation()
+            raw.answer = nil; raw.source?.standing = standing
+            let turn = ContextPlan(ModelContext()).fit(raw, shot: smallShot)
+            #expect(turn.text.contains("custom instructions") == !standing.isEmpty)
+            #expect(standing.isEmpty || turn.text.contains(standing))
+            let recorded = Mutex(Data())
+            let brain = DecisionBrain(.jev, send: { data in
+                recorded.withLock { $0 = data }
+                return Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8)
+            }, fallback: nil, appNames: [])
+            _ = try await brain.quick(turn, shot: smallShot)
+            let body = try #require(JSONSerialization.jsonObject(with: recorded.withLock { $0 }) as? [String: Any])
+            let state = try #require((body["state"] as? [Any])?.first as? String)
+            let fields = try #require(JSONSerialization.jsonObject(with: Data(state.utf8)) as? [String: Any])
+            #expect((fields["customInstructions"] as? String)?.hasSuffix(standing) == (standing.isEmpty ? nil : true))
         }
     }
 

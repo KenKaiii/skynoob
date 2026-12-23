@@ -5,11 +5,30 @@ struct WindowKey: Sendable, Equatable {
     let id: CGWindowID
     let bounds: CGRect
     var level: CGWindowLevel = 0
+    /// Floats above the ordinary windows and is worked in all the same: an alert, a palette or a panel of an app in use (`marked`).
+    var raised = false
 
-    static func visible() -> [WindowKey] {
-        let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return visible(info)
+    /// Whether it can be worked in and hides what is behind it. Anything else that floats may be see-through, so it is not believed to be in the way.
+    var solid: Bool { level == 0 || raised }
+    /// Menu bars and the icons in them belong to apps too, and are not windows to work in.
+    private static let bars = [CGWindowLevelForKey(.mainMenuWindow), CGWindowLevelForKey(.statusWindow)]
+    var floats: Bool { level > 0 && !Self.bars.contains(level) }
+
+    /// The same windows, with those that `apps` float above the ordinary ones marked. A sheet of glass over the whole display is left out,
+    /// unless that is the only window its app has there.
+    static func marked(_ windows: [WindowKey], apps: [pid_t?], display: CGRect) -> [WindowKey] {
+        windows.map { window in
+            var window = window
+            window.raised = window.floats && apps.contains(window.pid) && (!window.bounds.contains(display)
+                || !windows.contains { $0.pid == window.pid && $0.level == 0 && $0.bounds.intersects(display) })
+            return window
+        }
     }
+
+    static func listed() -> [[String: Any]] {
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+    }
+    static func visible() -> [WindowKey] { visible(listed()) }
     static func visible(_ info: [[String: Any]]) -> [WindowKey] {
         // WindowServer's cursor sprite follows the pointer but never owns the target.
         let cursor = CGWindowLevelForKey(.cursorWindow)

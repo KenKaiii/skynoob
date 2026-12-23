@@ -185,11 +185,39 @@ extension CommandLine {
         }
         return lines.joined(separator: "\n")
     }
+    /// How many listed controls pass the check a step from the list has to pass (`WindowControls.onTop`), in the front window of each running
+    /// app, and for those that do not, what kind of thing the app says is at their point instead. Counts and kinds only, never a label.
+    /// No model is asked and nothing is clicked or kept.
+    static func top() async -> String {
+        let eyes = Eyes(live: false)
+        let wanted = CommandLine.value("--apps")?.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        var lines = ["Listed controls that are what lies at their own point, front window of each app:"]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != getpid() {
+            let name = app.localizedName ?? "?"
+            if let wanted, !wanted.contains(name) { continue }
+            guard let shot = try? await eyes.alone(app.processIdentifier, inside: nil) else { lines.append("  \(name): no window that could be looked at"); continue }
+            let (held, all, kinds, over) = shot.onTopDetail
+            func said(_ counts: [String: Int]) -> String { counts.sorted { $0.value > $1.value }.prefix(5).map { "\($0.key) \($0.value)" }.joined(separator: ", ") }
+            lines.append("  \(name): \(held) of \(all)" + (held < all ? " · not passed: \(said(kinds)) · found there: \(said(over))" : ""))
+        }
+        return lines.joined(separator: "\n")
+    }
+    /// How often a control named outright could be pressed without a model (`LocalPress`), in the front window of each running app: how many
+    /// listed names are the only one there once the window has been read to its end, and what that reading takes. And how many of the
+    /// everyday commands the app's menus offer (`LocalCommand`). Counts and times only, never a label. Nothing is clicked, sent or kept.
+    static func names() -> String {
+        var lines = ["Names that are the only one in their window, front window of each app:"]
+        for app in NSWorkspace.shared.runningApplications where app.activationPolicy == .regular && app.processIdentifier != getpid() {
+            lines.append("  \(app.localizedName ?? "?"): " + LocalPress.survey(app.processIdentifier))
+        }
+        return lines.joined(separator: "\n")
+    }
     /// Whether a step can be taken from the list of controls alone on real apps (`Tuning.listFirst`). Nothing is clicked. Each app's front
     /// window is photographed by itself, so nothing else on the screen is in the picture. For each labelled control the decision model is
     /// asked to click it three ways: with the picture, from the list alone, and from the list with that control left off it, where the only
     /// right answer is to leave the step to the picture. `--web` keeps only the page inside a browser window, without the browser's own bars.
-    /// `--sight` asks with the picture only, for trying a picture size (`--tune side=…` or `glance=…`). An app written as `Name=words` is
+    /// `--sight` asks with the picture only, for trying a picture size or weight (`--tune side=…`, `glance=…` or `quality=…`), and with
+    /// `--writer` it is the writer that is asked. An app written as `Name=words` is
     /// only looked at when its front window's title has those words, so a window that was not opened for the check is never photographed.
     static func list(_ model: DecisionModel, key: String, ledger: String) async -> String {
         let display = CGDisplayBounds(CGMainDisplayID())
@@ -198,7 +226,10 @@ extension CommandLine {
         let tuning = Tuning(CommandLine.value("--tune") ?? "")
         guard let meter = Race.Meter(model, key: key, ledger: ledger, tuning: tuning) else { return "probe list: the ledger or the key could not be opened" }
         await meter.brain.warm()
-        let eyes = Eyes(live: false, side: tuning.side, quality: tuning.quality)
+        // `--writer` (with `--sight`) asks the writer through the owner's sign-in instead, for trying a picture setting on it too.
+        let writer: GPTBrain? = CommandLine.arguments.contains("--writer") && sightOnly ? GPTBrain(tuning) : nil
+        await writer?.warm()
+        let eyes = Eyes(live: false, side: tuning.side, quality: tuning.quality, webp: tuning.webp && writer != nil)
         struct Tally { var asked = 0, hit = 0, left = 0, wrong = 0, times = [Int](), notes = [String]() }
         var seen = Tally(), listed = Tally(), missing = Tally(), absent = Tally(), agreed = 0, both = 0
         var lines = [String]()
@@ -235,7 +266,14 @@ extension CommandLine {
                 func ask(_ shot: Shot, sightless: Bool, into tally: inout Tally) async -> Bool? {
                     let began = now()
                     tally.asked += 1
-                    guard let steps = try? await meter.brain.quick(turn, shot: shot, sightless: sightless) else { tally.left += 1; return nil }
+                    var steps: [Step]?
+                    if let writer {
+                        // The writer is asked as the app asks it, and its first command is what counts.
+                        let got = Box()
+                        try? await writer.stream(turn, shot: shot) { step in await got.take(step, at: ProcessInfo.processInfo.systemUptime) }
+                        steps = await got.value.0.map { [$0] }
+                    } else { steps = try? await meter.brain.quick(turn, shot: shot, sightless: sightless) }
+                    guard let steps else { tally.left += 1; return nil }
                     tally.times.append(ms(now() - began))
                     if case .click(let point, _, _)? = steps.first?.move, target.frame.insetBy(dx: -3, dy: -3).contains(point) { tally.hit += 1; return true }
                     tally.wrong += 1
@@ -311,6 +349,23 @@ extension CommandLine {
             after.append(await ask())
         }
         return "first command, asked alone: \(alone) ms · asked right after a stopped request: \(after) ms"
+    }
+
+    /// What the Mac plays in the next `--n` seconds, in words, and when each was heard. Touches nothing.
+    static func sound() async -> String {
+        let heard = HeardSound(), source = MacSound(into: heard), began = now(), length = Double(CommandLine.value("--n") ?? "") ?? 15
+        let work = Task { () -> String in
+            do { try await source.listen { print("listening after \(Int((ProcessInfo.processInfo.systemUptime - began) * 1000)) ms"); fflush(stdout) }; return "ended" }
+            catch { return (error as? Issue)?.errorDescription ?? error.localizedDescription }
+        }
+        var last = ""
+        while now() - began < length {
+            try? await Task.sleep(for: .milliseconds(50))
+            let words = heard.told().split(separator: "\n").map { String($0.drop { $0 != ":" }.dropFirst(2)) }.joined(separator: " | ")
+            if words != last { last = words; print("\(Int(Date().timeIntervalSince1970 * 1000)) \(words.suffix(160))"); fflush(stdout) }
+        }
+        await source.stop()
+        return "probe sound: \(await work.value)\n" + heard.told()
     }
 
     @MainActor static func words() async -> String {

@@ -286,8 +286,9 @@ import QuartzCore
         render(owner.questioning ? .reply : .typedWork)
     }
 
-    func notice(_ text: String, detail: String = "", warning: Bool = true, fix: MicPage? = nil) {
-        show(text, detail: detail, warning: warning, action: fix.map { NoticeAction($0) })
+    /// `pending` is for something still going on: the next notice takes its place.
+    func notice(_ text: String, detail: String = "", warning: Bool = true, pending: Bool = false, fix: MicPage? = nil) {
+        show(text, detail: detail, warning: warning && !pending, pending: pending, action: fix.map { NoticeAction($0) })
     }
     /// A failure: what happened, what to do about it, and the one place to do it.
     func notice(_ issue: Issue) { show(issue.title, detail: issue.detail, warning: true, action: NoticeAction(issue.fix)) }
@@ -299,12 +300,12 @@ import QuartzCore
         let display = (screen ?? NSScreen.main)?.frame ?? .zero
         return "notices \(alerts.count): \(places) · overlap \(clash) · on screen \(alerts.allSatisfy { area.contains($0.frame) }) · display \(Int(display.width))x\(Int(display.height))"
     }
-    private func show(_ text: String, detail: String, warning: Bool, action: NoticeAction?) {
+    private func show(_ text: String, detail: String, warning: Bool, pending: Bool = false, action: NoticeAction?) {
         // The same notice again takes the place of the one showing instead of stacking under it.
-        for old in alerts where old.says == text { old.hide() }
-        alerts.removeAll { $0.says == text }
+        for old in alerts where old.says == text || old.pending { old.hide() }
+        alerts.removeAll { $0.says == text || $0.pending }
         if alerts.count == 2 { alerts.removeFirst().hide() }
-        let pill = HaloNotice(text, detail: detail, warning: warning, action: action, panel: self)
+        let pill = HaloNotice(text, detail: detail, warning: warning, pending: pending, action: action, panel: self)
         alerts.append(pill)
         refresh()
         pill.appear()

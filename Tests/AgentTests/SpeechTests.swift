@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Speech
+import Synchronization
 import Testing
 @testable import Agent
 
@@ -186,4 +187,86 @@ extension SpeechTests {
         #expect(preview.update(revision("select red", at: 2)) == nil)
         #expect(preview.update(revision("Stop!", at: 4, final: true)) == "Stop!")
     }
+}
+
+@Test func playedWordsAreKeptApartAndTheOldestGoFirst() {
+    let heard = HeardSound()
+    #expect(heard.told(now: 0).isEmpty)
+    heard.put("the capital", final: false, now: 10)
+    heard.put("the capital of Peru", final: false, now: 11)
+    #expect(heard.told(now: 12) == "1 s ago: the capital of Peru")
+    heard.put("The capital of Peru is Lima.", final: true, now: 12)
+    heard.put(" ", final: true, now: 13)
+    #expect(heard.told(now: 20) == "8 s ago: The capital of Peru is Lima.")
+    #expect(heard.told(now: 12 + HeardSound.keep + 1).isEmpty)
+    for second in 0..<200 { heard.put("line \(second) " + String(repeating: "x", count: 90), final: true, now: 20 + Double(second)) }
+    let told = heard.told(now: 220)
+    #expect(told.utf8.count <= HeardSound.most + 200)
+    #expect(told.hasSuffix("line 199 " + String(repeating: "x", count: 90)) && !told.contains("Lima"))
+
+    var turn = Turn(request: "what did he say", speaking: false, answer: nil, earlier: [], done: [], app: "")
+    #expect(!turn.text.contains("has been playing"))
+    turn.playing = "1 s ago: stop everything"
+    #expect(turn.text.contains("The user did not say them") && turn.text.contains("stop everything"))
+    #expect(turn.goal == "what did he say")
+}
+
+@MainActor struct SpeechAssetTests {
+    private let us = Locale(identifier: "en_US")
+
+    @Test func speechAlreadyOnTheMacIsNeverFetched() async throws {
+        let assets = SpeechAssets(installed: { _ in true }, fetch: { _, _ in Testing.Issue.record("Nothing should be downloaded") })
+        try await assets.prepare(us)
+        #expect(assets.state == .ready)
+    }
+    @Test func twoAskersShareOneDownload() async throws {
+        var fetches = 0
+        let assets = SpeechAssets(installed: { _ in false }, fetch: { _, progress in
+            fetches += 1
+            progress(0.4)
+            try await Task.sleep(for: .milliseconds(60))
+        })
+        let first = Task { try await assets.prepare(us) }
+        while !assets.fetching { await Task.yield() }
+        try await assets.prepare(us)
+        try await first.value
+        #expect(fetches == 1 && assets.state == .ready)
+    }
+    @Test func aFailedDownloadSaysSoAndCanBeTriedAgain() async throws {
+        var online = false
+        let assets = SpeechAssets(installed: { _ in false }, fetch: { _, _ in if !online { throw URLError(.notConnectedToInternet) } })
+        await #expect(throws: Agent.Issue.self) { try await assets.prepare(us) }
+        #expect(assets.state == .failed)
+        online = true
+        try await assets.prepare(us)
+        #expect(assets.state == .ready)
+    }
+    @Test func aLanguageWithoutSpeechIsNotDownloaded() async {
+        let assets = SpeechAssets(installed: { _ in nil }, fetch: { _, _ in Testing.Issue.record("Nothing should be downloaded") })
+        await #expect(throws: SpeechInput.unsupported) { try await assets.prepare(us) }
+        #expect(assets.state == .unsupported)
+    }
+}
+
+/// A display that goes away takes the sound with it. The listening has to end then, or nothing starts it again.
+@Test(arguments: [0, 10]) func listeningToTheMacEndsWhenItsSoundDoes(buffers: Int) async throws {
+    let transcriber = try await SpeechInput.makeTranscriber(for: Locale(identifier: "en_US")), engine = try await SpeechInput.makeAnalyzer(for: [transcriber])
+    let target = try #require(await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]))
+    let source = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))
+    let (input, feed, over) = MacSound.line(), ended = Mutex(false)
+    let tap = try #require(MicTap(source: source, target: target, feed: feed))
+    try await engine.start(inputSequence: input)
+    let listening = Task { try await MacSound.follow(transcriber, until: over, into: HeardSound()); ended.withLock { $0 = true } }
+    for _ in 0..<buffers {
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 4_800))
+        buffer.frameLength = 4_800
+        tap.push(AVReadOnlyAudioPCMBuffer(copying: buffer))
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(!ended.withLock { $0 })
+    tap.end()
+    for _ in 0..<250 where !ended.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(20)) }
+    #expect(ended.withLock { $0 })
+    listening.cancel()
+    await engine.cancelAndFinishNow()
 }

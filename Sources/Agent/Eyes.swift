@@ -86,6 +86,24 @@ private final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     }
 }
 
+/// What the last step was, for how long the screen is given to react to it.
+package enum Settle: Sendable {
+    /// Anything ordinary, going back or forward in a page or a folder, and opening an app or an address.
+    case step, turn, open
+
+    /// When the wait is over: `first` seconds after a step nothing visible came of, or once nothing has changed for `calm`, and never later than `most`.
+    /// A click that itself took long, on a busy Mac, does not use up the screen's time to react: that is at least 95 ms from its end (`done`).
+    func due(since: Double, done: Double = 0, changed: Double?) -> Double {
+        let (first, calm, most) = switch self {
+        case .step: (0.15, 0.1, 0.6)
+        // A page comes back in one go or in two: it gets as long to start as the slow picture used to give it, and longer to finish than a click.
+        case .turn: (0.43, 0.15, 0.9)
+        case .open: (0.9, 0.3, 1.5)
+        }
+        return min(changed.map { $0 + calm } ?? max(since + first, done + 0.095), max(since, done) + most)
+    }
+}
+
 /// Looks at the display the user is working on, leaving this app's own windows out. Reads writing only when asked to (`words`).
 package final class Eyes: Sendable {
     private let cache = Mutex<DisplayFilter?>(nil)
@@ -109,10 +127,141 @@ package final class Eyes: Sendable {
     private let side: Double
     private let prewarm: Bool
     private let quality: Double
-    package init(live: Bool = true, side: Int = 1568, prewarm: Bool = true, quality: Double = 0.7) {
-        self.live = live; self.side = Double(side); self.prewarm = prewarm; self.quality = quality
+    private let webp: Bool
+    private let ready: Bool, wide: Bool, pause: Pause
+    package init(live: Bool = true, side: Int = 1568, prewarm: Bool = true, quality: Double = 0.7, webp: Bool = false,
+                 ready: Bool = false, wide: Bool = true, brisk: Bool = true) {
+        self.live = live; self.side = Double(side); self.prewarm = prewarm; self.quality = quality; self.webp = webp
+        self.ready = ready; self.wide = wide; pause = Pause(exact: brisk)
     }
 
+    /// The controls read ahead of a look, with what they were read from.
+    private struct Listing {
+        let began: Double, front: pid_t?, target: pid_t?, display: CGRect, windows: [WindowKey], sketch: Sketch, ground: Sketch.Ground
+        let controls: Task<[WindowControls], Never>
+        /// The apps whose windows had moved on by the very next frame, such as one playing a video.
+        let restless: Task<Set<pid_t>, Never>
+    }
+    private let listing = Mutex<(ahead: Listing?, acted: Double)>((nil, 0))
+    /// The screen just before the last input or in the last look, whichever came later, and when each app was last seen moving on its own.
+    private let motion = Mutex<(before: Task<Sketch, Never>?, restless: [pid_t: Double])>((nil, [:]))
+    /// The frame just before the last input, boiled down to one number.
+    private let glimpse = Mutex<(at: Double, mark: Task<UInt64, Never>)?>(nil)
+    private func restless() -> Set<pid_t> { motion.withLock { Set($0.restless.filter { Marks.now - $0.value < 5 }.keys) } }
+    /// These windows changed since `listing` was read. In the window being worked in that says nothing just after an input: it is what the input did.
+    private func moved(_ changed: Set<pid_t>, since listing: (began: Double, front: pid_t?, target: pid_t?)) {
+        let reacting = listing.began - self.listing.withLock { $0.acted } < 1
+        let own = reacting ? changed.filter { $0 != listing.front && $0 != listing.target } : changed
+        motion.withLock { for pid in own { $0.restless[pid] = Marks.now } }
+    }
+    /// Input is about to go out (`next`) or has gone out: what was read before it no longer counts.
+    package func forget(next: Bool = false) {
+        listing.withLock { $0 = (nil, Marks.now) }
+        guard next, ready, let frame = feed.withLock({ $0 })?.newest else { return }
+        nonisolated(unsafe) let buffer = frame.buffer
+        remember(buffer)
+        let mark = Task.detached(priority: .userInitiated) { Self.mark(of: buffer) }
+        glimpse.withLock { $0 = (frame.at, mark) }
+    }
+    private func remember(_ frame: CVPixelBuffer) {
+        guard ready else { return }
+        nonisolated(unsafe) let buffer = frame
+        let before = Task.detached(priority: .userInitiated) { Sketch(buffer) }
+        motion.withLock { $0.before = before }
+    }
+    /// Every pixel of a frame in one number: two frames with the same one look exactly the same.
+    static func mark(of buffer: CVPixelBuffer) -> UInt64 {
+        CVPixelBufferLockBaseAddress(buffer, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(buffer) else { return 0 }
+        let pairs = CVPixelBufferGetWidth(buffer) / 2, stride = CVPixelBufferGetBytesPerRow(buffer)
+        var mark: UInt64 = 14_695_981_039_346_656_037
+        for row in 0..<CVPixelBufferGetHeight(buffer) {
+            let line = (base + row * stride).assumingMemoryBound(to: UInt64.self)
+            for pair in 0..<pairs { mark = (mark ^ line[pair]) &* 1_099_511_628_211 }
+        }
+        return mark
+    }
+    /// Whether the screen looks any different from just before the last input: one pixel is enough, so a blinking caret or a video says yes.
+    /// Nil when there is nothing to tell it by.
+    package func stirred() async -> Bool? {
+        guard let before = glimpse.withLock({ $0 }), let frame = feed.withLock({ $0 })?.newest else { return nil }
+        guard frame.at != before.at else { return false }
+        return await before.mark.value != Self.mark(of: frame.buffer)
+    }
+    /// The same, waiting up to `within` seconds for the difference to show. With nothing to compare against it cannot tell, and says yes.
+    package func reacted(within: Double = 0.4) async -> Bool {
+        let began = Marks.now
+        repeat {
+            guard await stirred() == false else { return true }
+            try? await Task.sleep(for: .milliseconds(8))
+        } while !Task.isCancelled && Marks.now - began < within
+        return false
+    }
+
+    /// The controls on show, read ahead when that still stands, so a look taken straight after pays nothing for them again.
+    func listed(target: pid_t?) async -> [WindowControls] {
+        await prepare(target: target)
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        if let known = listing.withLock({ $0.ahead }), known.front == front, known.target == target, Marks.now - known.began < 1 { return await known.controls.value }
+        return await read(target: target, depth: WindowControls.Depth())
+    }
+    func read(target: pid_t?, depth: WindowControls.Depth) async -> [WindowControls] {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier, display = CGDisplayBounds(Self.display())
+        let windows = WindowKey.marked(WindowKey.desktop(), apps: [front, target], display: display)
+        return await WindowControls.visible(front: front, target: target, windows: windows, display: display, wide: wide, depth: depth)
+    }
+
+    /// Makes the next look ready: reads the controls and encodes the newest frame. Does nothing while what is ready still stands.
+    package func prepare(target: pid_t?) async {
+        guard ready, live, view.withLock({ $0 }) == nil, let feed = feed.withLock({ $0 }), let frame = feed.newest else { return }
+        let began = Marks.now, front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let known = listing.withLock { $0.ahead }
+        if let known, known.front == front, known.target == target, began - known.began < 1, await stands(known) { return }
+        let all = WindowKey.desktop(), id = Self.activeDisplay(in: all), display = CGDisplayBounds(id)
+        let windows = WindowKey.marked(all, apps: [front, target], display: display)
+        let sketch = Sketch(frame.buffer), ground = Sketch.Ground(windows, display: display, over: sketch)
+        let controls = Task.detached(priority: .userInitiated) { [wide] in
+            await WindowControls.visible(front: front, target: target, windows: windows, display: display, wide: wide)
+        }
+        let restless = Task.detached(priority: .userInitiated) { [self, feed, at = frame.at] in
+            while Marks.now - began < 0.08 {
+                if let next = feed.newest, next.at > at {
+                    let moving = sketch.changed(to: Sketch(next.buffer), on: ground) ?? []
+                    moved(moving, since: (began, front, target))
+                    return moving
+                }
+                try? await Task.sleep(for: .milliseconds(6))
+            }
+            return Set<pid_t>()
+        }
+        listing.withLock { state in
+            guard began >= state.acted else { return }
+            state.ahead = Listing(began: began, front: front, target: target, display: display, windows: windows, sketch: sketch, ground: ground,
+                                  controls: controls, restless: restless)
+        }
+        if prewarm { _ = try? await capture(on: id) }
+    }
+    /// What was read ahead, when it was read from this same screen and is recent.
+    private func ahead(front: pid_t?, target: pid_t?, windows: [WindowKey], display: CGRect) -> Listing? {
+        guard ready, let known = listing.withLock({ $0.ahead }), known.front == front, known.target == target, known.display == display,
+              known.windows == windows, Marks.now - known.began < 2 else { return nil }
+        return known
+    }
+    /// Nothing has been done since, and the windows still look the same. The one in front and the one being worked in have to; one behind them
+    /// that was moving on its own already says nothing by moving on.
+    private func stands(_ known: Listing) async -> Bool {
+        guard let frame = feed.withLock({ $0 })?.newest, listing.withLock({ $0.acted }) <= known.began,
+              let changed = known.sketch.changed(to: Sketch(frame.buffer), on: known.ground) else { return false }
+        if changed.isEmpty { return true }
+        let before = restless()
+        moved(changed, since: (known.began, known.front, known.target))
+        guard !changed.contains(where: { $0 == known.front || $0 == known.target }) else { return false }
+        if changed.isSubset(of: before) { return true }
+        return await changed.isSubset(of: known.restless.value.union(before))
+    }
+
+    package static func display() -> CGDirectDisplayID { activeDisplay() }
     static func activeDisplay(in windows: [WindowKey] = WindowKey.desktop()) -> CGDirectDisplayID {
         if let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
            let window = windows.first(where: { $0.pid == pid && $0.bounds.height > 40 }) {
@@ -158,12 +307,15 @@ package final class Eyes: Sendable {
     }
     private func encode(_ image: CGImage, bounds: CGRect) throws -> Shot {
         let began = Marks.now
+        let light = webp ? LightPicture.start(image, quality: quality) : nil
         let data = NSMutableData()
         guard let writer = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else { throw Issue("Could not encode the screen") }
         CGImageDestinationAddImage(writer, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         guard CGImageDestinationFinalize(writer) else { throw Issue("Could not encode the screen") }
         Marks.note("encode", since: began, phase: .encode)
-        return Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
+        var shot = Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
+        shot.light = light
+        return shot
     }
 
     /// One app's front window by itself on an empty screen, with its controls read as if it were in front: for a check on a real app that
@@ -239,16 +391,24 @@ package final class Eyes: Sendable {
     package func capture(target: pid_t? = nil, uncached: Bool = false) async throws -> Shot {
         guard CGPreflightScreenCaptureAccess() else { throw Issue("Screen Recording is off · right-click to enable") }
         let began = Marks.now
-        let windows = WindowKey.desktop()
+        let all = WindowKey.desktop()
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier
         let layout = ScreenLayout.current()
         let selection = view.withLock { value in
             if value?.layout != layout { value = nil }
             return value
         }
-        let id = selection?.id ?? Self.activeDisplay(in: windows)
+        let id = selection?.id ?? Self.activeDisplay(in: all)
         let display = selection?.crop ?? CGDisplayBounds(id)
-        async let controls = WindowControls.visible(front: pid, target: target, windows: windows, display: display)
+        let windows = WindowKey.marked(all, apps: [pid, target], display: CGDisplayBounds(id))
+        let known = uncached || selection != nil ? nil : ahead(front: pid, target: target, windows: windows, display: display)
+        let read: @Sendable () async -> [WindowControls] = { [wide] in
+            await WindowControls.visible(front: pid, target: target, windows: windows, display: display, wide: wide)
+        }
+        async let listed: (controls: [WindowControls], ahead: Bool) = {
+            if let known, await stands(known) { return (await known.controls.value, true) }
+            return (await read(), false)
+        }()
         // A failure can leave a partial effect newer than the stream's last encoded frame.
         var shot: Shot
         if selection?.crop != nil {
@@ -259,8 +419,13 @@ package final class Eyes: Sendable {
         let pictured = Marks.now
         Marks.current?.measure(.picture, since: began, until: pictured)
         shot.layout = layout; shot.displayID = id
+        if layout.monitors.count > 1 { shot.elsewhere = layout.elsewhere(id, WindowKey.listed()) }
         shot.windows = windows.filter { $0.bounds.intersects(display) }
-        let fresh = await controls
+        var (fresh, early) = await listed
+        // Something was drawn while the picture was being taken: the list has to be as new as the picture.
+        if early, let known {
+            if await stands(known) { Marks.remark("controls read ahead") } else { fresh = await read() }
+        }
         Marks.current?.measure(.controls, since: pictured)
         if NSWorkspace.shared.frontmostApplication?.processIdentifier == pid { shot.controls = fresh }
         return shot
@@ -278,6 +443,7 @@ package final class Eyes: Sendable {
         // A stream that stopped or never produced a frame is not trusted: take a picture the slow way and restart it next time.
         guard let frame else { close(); return try await once(id) }
         Marks.note("frame age", since: frame.at)
+        remember(frame.buffer)
         if let encoded = frame.encoded { Marks.remark("frame already encoded"); return encoded }
         var image: CGImage?
         VTCreateCGImageFromCVPixelBuffer(frame.buffer, options: nil, imageOut: &image)
@@ -419,24 +585,59 @@ package final class Eyes: Sendable {
         }
     }
 
-    /// Waits for the screen to finish reacting to what was just done. `slow` is for steps that open something, which take longer to show.
+    /// A pause the writer asked for, ended as soon as the window being worked in has changed since the last input or look and then stood still:
+    /// what it was waiting for has come. It is the whole pause when nothing changes, while anything there keeps moving, and without a stream.
+    /// 0.4 s on 70 clicks on 36 public sites, 23 December 2026: shorter looked at half-drawn pages more often than it saved, longer saved less.
+    package func ripen(_ seconds: Double, target: pid_t?, last: @Sendable () async -> Bool = { true }) async throws {
+        let end = Marks.now + seconds
+        guard live, let feed = feed.withLock({ $0 }), feed.alive, var watch = await watch(target, restless: true) else {
+            return try await pause(max(0, end - Marks.now))
+        }
+        var seen = 0.0
+        while true {
+            if let frame = feed.newest, frame.at > seen { seen = frame.at; _ = watch.see(Sketch(frame.buffer), at: frame.at) }
+            let now = Marks.now
+            if now >= end { return }
+            if watch.settled(at: now, for: 0.4), await last() { return }
+            try await pause(min(0.008, end - now))
+        }
+    }
+
+    /// `restless` follows a window even when it was moving on its own a moment ago.
+    private func watch(_ target: pid_t?, restless: Bool = false) async -> Watch? {
+        guard ready, let before = motion.withLock({ $0.before }), let pid = target ?? NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              restless || !self.restless().contains(pid) else { return nil }
+        let all = WindowKey.desktop(), display = CGDisplayBounds(Self.activeDisplay(in: all)), sketch = await before.value
+        return Watch(pid, on: Sketch.Ground(WindowKey.marked(all, apps: [pid], display: display), display: display, over: sketch), from: sketch)
+    }
+
+    /// Waits for the screen to finish reacting to what was just done.
     /// Without a running stream this is the older fixed pause.
-    package func settle(since: Double, slow: Bool) async {
+    package func settle(since: Double, after step: Settle, target: pid_t? = nil) async {
         guard live, let feed = feed.withLock({ $0 }), feed.alive else {
-            try? await Task.sleep(for: .milliseconds(slow ? 900 : 150))
+            try? await Task.sleep(for: .milliseconds(step == .open ? 900 : 150))
             return
         }
-        // Nothing changing within `first` means nothing is coming; once it changes, `calm` without change means it has finished.
+        // Nothing changing within a moment means nothing is coming; once it changes, a short calm means it has finished (`Settle.due`).
         // A blinking caret is not a change, and neither is motion that was already there before the step, such as a playing video:
         // on a screen that busy the step's own effect cannot be told apart, and this falls back to the older fixed wait.
-        let first = slow ? 0.9 : 0.15, calm = slow ? 0.3 : 0.1, most = slow ? 1.5 : 0.6
         let bar = max(0.004, feed.busiest(from: since - 0.5, to: since) * 1.5 + 0.002)
+        let done = listing.withLock { $0.acted }
+        var early: Double?
+        // Going back need not fall back to it: the window being worked in is followed by itself when the motion is in another one. A click's fixed
+        // wait is already as short as following it would be.
+        var watch = step == .turn && bar > 0.004 ? await watch(target) : nil, seen = 0.0, moved: Double?
         while !Task.isCancelled {
-            let now = Marks.now
-            if let changed = feed.lastChange(over: bar, after: since) { if now - changed >= calm { return } }
-            else if now - since >= first { return }
-            if now - since >= most { return }
-            try? await Task.sleep(for: .milliseconds(8))
+            if watch != nil, let frame = feed.newest, frame.at > seen { seen = frame.at; moved = watch?.see(Sketch(frame.buffer), at: frame.at) }
+            let now = Marks.now, changed = watch == nil ? feed.lastChange(over: bar, after: since) : moved
+            let due = min(step.due(since: since, done: done, changed: changed), watch == nil ? .infinity : step.due(since: since, done: done, changed: nil))
+            if now >= due { return }
+            // The next look is made ready while the last of the wait runs out, and again if the screen moved after that.
+            if ready, due - now <= 0.06, early.map({ ($0 < changed ?? 0) }) ?? true {
+                early = now
+                Task { await prepare(target: target) }
+            }
+            try? await pause(pause.exact ? min(0.008, due - now) : 0.008)
         }
     }
 }
