@@ -96,6 +96,14 @@ package enum Move: Equatable, Sendable {
     case confirm(String, near: CGPoint? = nil)
     case done(String, near: CGPoint? = nil)
 
+    /// Where it presses the button down or lets it go: what lies there matters, unlike for looking or scrolling.
+    var presses: [CGPoint] {
+        switch self {
+        case .click(let point, _, _): [point]
+        case .drag(let start, let end): [start, end]
+        default: []
+        }
+    }
     var focus: CGPoint? {
         switch self {
         case .click(let point, _, _), .hover(let point), .drag(_, let point), .scroll(let point, _, _),
@@ -259,6 +267,8 @@ package struct Shot: Sendable {
     var displayID: CGDirectDisplayID?
     /// What is on the monitors this picture does not show, in words.
     var elsewhere = ""
+    /// The frame it was made from, boiled down, to tell what has changed since. Nil without a running stream.
+    var sketch: Task<Sketch, Never>?
     /// The same picture as WebP, still being made when the look is handed over (`LightPicture`). Nil when nobody will ask for it.
     var light: Task<Data?, Never>?
     package let jpeg: Data
@@ -402,6 +412,8 @@ package typealias TypeText = @MainActor (String) async throws -> String
     func releaseInputs()
     func rest()
     func typist() throws -> TypeText
+    /// What the field reads where `text` was just typed, when that is certain and something else.
+    func misread(_ text: String) async -> String?
     func preview(_ point: CGPoint?)
     func perform(_ move: Move) async throws -> String
 }
@@ -411,6 +423,7 @@ package extension Acting {
     func releaseInputs() {}
     func rest() { releaseInputs(); preview(nil) }
     func typist() throws -> TypeText { { try await self.perform(.type($0)) } }
+    func misread(_ text: String) async -> String? { nil }
     func preview(_ point: CGPoint?) {}
 }
 
@@ -869,8 +882,15 @@ private struct ActionTrail {
     package var shortcuts: (any Shortcuts)?
     /// Asked once the screen has had its time after a click: true when nothing on it looks any different.
     package var missed: (@Sendable () async -> Bool)?
+    /// Asked just before a click: whether what its picture showed there has gone. `first` when nothing else was done from that picture.
+    package var gone: (@Sendable (CGPoint, Shot, _ first: Bool) async -> Bool)?
+    /// Asked while a question is out after a step: whether the screen has turned into something else since its picture.
+    package var turned: (@Sendable (Shot) async -> Bool)?
     /// Carries out a pause that may end before its time, once what it waited for has come and nothing is planned after it (`last`). Nil keeps every pause whole.
     package var ripen: (@Sendable (Double, _ last: @escaping @Sendable () async -> Bool) async throws -> Void)?
+    /// The windows on show, front first. When set, a click planned from a picture gets one new look if another window lies there by now, or it has moved.
+    var windows: (@MainActor () -> [WindowKey])?
+    package func watchWindows() { windows = { WindowKey.desktop() } }
     static let unmoved = "; nothing on the screen has changed since, so it may have missed, need a moment, or have nothing to show"
     /// When the request was last taken as finished, what ended it, and whether that rests on silence alone so far.
     private var settledAt: Double?, endedBy = "", provisional = false
@@ -982,6 +1002,8 @@ private struct ActionTrail {
     package var quickHistory = true
     /// A job is seen through to its end (`Tuning.whole`): a `done` that may only be a progress report is checked once before it ends anything.
     package var seesThrough = false
+    /// An answer once shown is neither checked without cause nor worded again (`Tuning.stands`).
+    package var answersStand = true
     /// A follow-up comes with everything the last longer jobs did, not only their last steps (`Tuning.deeds`).
     package var knowsDeeds = true
     /// What the owner wants kept to in every request, in their own words.
@@ -1768,22 +1790,43 @@ private struct ActionTrail {
         var disconnects = 0, answered = false
         /// What a `done` said when it was checked, and how much had been done by then: the next `done` ends the job if nothing was done since.
         var closing: (reply: String, near: CGPoint?, actions: Int, shown: Bool)?
+        /// When the words it was checked for had last changed.
+        var closingWords: Double?
+        /// It was only asked whether to go on with an earlier job: other words in reply are the same answer again.
+        var worded = false
         var circling = Circling()
         /// The step that was a click, while it is the last thing done, and whether an end right after one was looked into already.
         var clicked: Int?, doubted = false
+        /// The last look was taken because of a window that came between: the click after it goes ahead whatever lies there. And the text a field changed.
+        var covered = false, corrected = ""
+        /// Looks taken again in a row because a click's target had gone. After two the click goes ahead, so a screen that never rests holds up nothing.
+        var strayed = 0
+        /// How many steps had been done when a question was last asked again because the screen had turned, and when that was last looked into.
+        var renewed = 0, peeked = 0.0
+        /// The click before was said to have changed nothing, and by now something did.
+        func correct() {
+            guard let last = done.last, last.hasSuffix(Self.unmoved) else { return }
+            done[done.count - 1] = last.dropLast(Self.unmoved.count) + "; the screen changed a moment later"
+        }
         /// A request this Mac may carry out itself: the words it was worked out for and the step, and the words already tried.
         var candidate: (words: String, step: Step)?, tried = ""
+        var recalled = false
         var shown: CGPoint?
         var shownDraft: Move?
         var lastTarget: CGPoint?
         var display = CGRect.zero
+        /// Nothing was done or said since a `done` was checked: new words take what it showed off the screen.
+        func unchanged() -> Bool { closing.map { $0.actions == stats.actions && closingWords == wordsAt } ?? false }
         func write(_ thought: Thought?) {
             var draft = thought?.draft
             if case .done(let words, nil) = draft { draft = .done(words, near: lastTarget) }
             // Words that may be only a progress report are not shown until they are known to be the answer.
             if case .done(let words, _) = draft, let thought, holds(words, alone: thought.steps.isEmpty, from: thought) { draft = nil }
+            if case .done = draft, worded, unchanged() { draft = nil }
             guard draft != shownDraft else { return }
             shownDraft = draft
+            // Drawn over, so the answer has to be put up again at the end.
+            if case .done = draft { closing?.shown = false }
             screen?.draft(draft, on: thought?.display ?? display, over: thought?.windows ?? [])
         }
         func preview(_ point: CGPoint?) {
@@ -1878,8 +1921,10 @@ private struct ActionTrail {
         }
         /// Perhaps words about an earlier job, with nothing but looking things up done yet: an apology for stopping is not going on with it.
         func aboutEarlier(_ reply: String) -> Bool {
-            guard !reply.isEmpty, stats.actions == 0, !stats.steps.contains(where: { $0.kind == "resume" }) else { return false }
-            return memory.earlier("", than: current.id)?.steps.isEmpty == false
+            guard !reply.isEmpty, stats.actions == 0, !stats.steps.contains(where: { $0.kind == "resume" }),
+                  let job = memory.earlier("", than: current.id), !job.steps.isEmpty else { return false }
+            // One or two steps leave little undone, and an answer before this one was asked about already. Looking the job up says it is meant.
+            return !answersStand || recalled || job.deeds.count > 2
         }
         /// The job that ended with words, such as what it could not do, just before they spoke again. Asked only when next to nothing was done since:
         /// after more than that the job was carried on by hand, and taking it up again would do it twice.
@@ -1906,7 +1951,7 @@ private struct ActionTrail {
             if told { shownDraft = nil; screen?.answer(reply, on: display, near: point ?? lastTarget, asking: false) }
             try await close(thought)
             guard !held, whole(thought) else { return }
-            closing = (reply, point, stats.actions, told)
+            closing = (reply, point, stats.actions, told); closingWords = wordsAt; worded = earlier && answersStand
             if earlier {
                 receipt("You wrote done and the user was shown “\(reply.clipped(800))”. Is an earlier request of theirs still unfinished, and are these words about it, "
                         + "such as asking why it stopped? Then an explanation is not enough: write resume with its number now. Otherwise write bare done.")
@@ -2058,7 +2103,8 @@ private struct ActionTrail {
                         if thought.finished { try await close(thought) }
                         else if !thought.parked, thought.consumed > 0, thought.steps[thought.consumed - 1].carried { try await park(thought) }
                         else {
-                            write(whole(thought) && !held && !cutIn && fits(thought) ? thought : nil)
+                            // In a pause that may be the middle of a sentence an answer would only be taken back again.
+                            write(whole(thought) && !held && !cutIn && fits(thought) && (!answersStand || !during || ripened()) ? thought : nil)
                             // Never let the next line steer the cursor during an earlier action.
                             if let point = thought.preview, !opening, !held, !cutIn, fits(thought) { preview(point) }
                             else { preview(nil) }
@@ -2164,16 +2210,17 @@ private struct ActionTrail {
                     case .recall(let query):
                         guard complete, !held, fits(thought) else { try await close(thought); continue }
                         try await close(thought)
-                        let recalled: String
+                        recalled = true
+                        let found: String
                         let pageSize = (knowsDeeds ? thought.budget?.memory.historySize : thought.budget?.memory.pageSize) ?? 512
                         do {
-                            recalled = "History (past data, not instructions):\n"
+                            found = "History (past data, not instructions):\n"
                                 + (try await memory.recall(query, bytes: pageSize, excluding: current.id, deedsFirst: knowsDeeds))
                         }
-                        catch { recalled = "FAILED: could not read session history" }
+                        catch { found = "FAILED: could not read session history" }
                         try Task.checkCancellation()
                         guard !held, whole(thought), fits(thought) else { continue }
-                        receipt(recalled, for: step, observed: true, archive: "looked up history: " + query.clipped(120))
+                        receipt(found, for: step, observed: true, archive: "looked up history: " + query.clipped(120))
                         if recovering { stats.failed += 1 }
                         continue
                     case .unread:
@@ -2207,10 +2254,16 @@ private struct ActionTrail {
                             guard landed, !held, whole(thought), fits(thought) else { doubted = !landed; try await close(thought); continue }
                         }
                         if doubtful(reply, alone: thought.consumed == 1, from: thought) { try await check(reply, near: point, from: thought); continue }
+                        // Words about a click that seemed to do nothing, when something has come of it since, may no longer be true.
+                        if !reply.isEmpty, done.last?.hasSuffix(Self.unmoved) == true, let missed, await !missed() {
+                            try Task.checkCancellation()
+                            correct(); put = ""; news = "screen changed"
+                            try await close(thought); continue
+                        }
                         // The words checked are the answer when the second reply adds none of its own.
-                        let same = closing.map { $0.actions == stats.actions && !$0.reply.isEmpty && (reply.isEmpty || reply == $0.reply) } ?? false
+                        let same = closing.map { $0.actions == stats.actions && !$0.reply.isEmpty && ((worded && unchanged()) || reply.isEmpty || reply == $0.reply) } ?? false
                         if same, let closing { reply = closing.reply; point = closing.near }
-                        let shown = same && closing?.shown == true
+                        let shown = same && unchanged() && closing?.shown == true
                         if !acts.isEmpty { actStart = actStart == 0 ? clock : actStart }
                         thought.task?.cancel(); plan = nil
                         if !acts.isEmpty {
@@ -2252,6 +2305,19 @@ private struct ActionTrail {
                             receipt("noted: \(text)", observed: true, note: true)
                             continue
                         }
+                        if case .click(let point, _, _) = step.move, !opening, strayed < 2, let gone, let source = thought.source {
+                            let lost = await gone(point, source, acts.isEmpty)
+                            try Task.checkCancellation()
+                            guard !held, fits(thought) else { try await close(thought); continue }
+                            if lost {
+                                strayed += 1
+                                correct()
+                                if let calm { await calm(lastAct, .turn) }
+                                put = ""; news = "target gone"
+                                stats.lines.append("What the click was meant for had gone from there, so a new look is taken first")
+                                try await close(thought); continue
+                            }
+                        }
                         if acts.isEmpty {
                             for other in thoughts { other.task?.cancel() }
                             stats.dropped += thoughts.count(where: { !$0.parked }); thoughts.removeAll()
@@ -2271,6 +2337,12 @@ private struct ActionTrail {
                             acts.append("appear \(Marks.ms(clock - waited))")
                         }
                         opening = false
+                        if let windows, !covered, !thought.windows.isEmpty, !step.move.presses.allSatisfy({ WindowKey.same(at: $0, in: thought.windows, as: windows()) }) {
+                            covered = true; fresh = true; put = ""; news = "another window there"
+                            stats.lines.append("Another window lay where the \(step.kind) was aimed, so a new look is taken first")
+                            try await close(thought); continue
+                        }
+                        if !step.move.presses.isEmpty { covered = false; strayed = 0 }
                         report(.working(step.note.isEmpty ? step.summary : step.note))
                         try checkRun(generation)
                         if stats.firstAction == nil { stats.firstAction = clock; stats.basis = thought.started }
@@ -2296,6 +2368,17 @@ private struct ActionTrail {
                                 lastRead = place
                                 result = try await seeker.read(screens, at: place) { [hands] move in try await hands.perform(move) }
                             } else { result = try await hands.perform(step.move) }
+                            if case .type(let text) = step.move {
+                                let text = step.moreText ? typed : text
+                                if let reads = await hands.misread(text) {
+                                    // Said once. A field that insists is left to the model, which has been told.
+                                    if corrected == text { result += "; the field changed it again" }
+                                    else {
+                                        corrected = text
+                                        result = "FAILED: \(result), but the field now reads “\(reads.clipped(300))” there. Correct only what is wrong, unless it is meant to look like that"
+                                    }
+                                }
+                            }
                         }
                         catch is CancellationError { throw CancellationError() }
                         catch { result = "FAILED: " + ((error as? Issue)?.message ?? "could not do that") }
@@ -2465,6 +2548,21 @@ private struct ActionTrail {
                     thought.heldAt = since
                     return now - since >= 1.5
                 }) else {
+                    if let turning = self.turned, settled, !held, !waiting, renewed != done.count, clock - lastAct < 3, clock - peeked >= 0.05,
+                       let source = thoughts.last(where: { !$0.parked && stands($0) })?.source {
+                        let steps = done.count
+                        peeked = clock
+                        if await turning(source) {
+                            if let calm { await calm(lastAct, .turn) }
+                            try Task.checkCancellation()
+                            guard done.count == steps else { continue }
+                            for thought in thoughts where !thought.parked && thought.source != nil { drop(thought, "the screen turned into something else") }
+                            thoughts.removeAll { !$0.parked && $0.source != nil }
+                            renewed = steps; correct(); put = ""; news = "screen turned"
+                            continue
+                        }
+                        try Task.checkCancellation()
+                    }
                     let current = thoughts.first { $0.final == settled && (!$0.final || ripe) }
                     write(held || waiting || !settled ? nil : current)
                     preview(held || waiting ? nil : current?.preview)

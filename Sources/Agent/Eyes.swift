@@ -163,11 +163,12 @@ package final class Eyes: Sendable {
         let mark = Task.detached(priority: .userInitiated) { Self.mark(of: buffer) }
         glimpse.withLock { $0 = (frame.at, mark) }
     }
-    private func remember(_ frame: CVPixelBuffer) {
-        guard ready else { return }
+    @discardableResult private func remember(_ frame: CVPixelBuffer) -> Task<Sketch, Never>? {
+        guard ready else { return nil }
         nonisolated(unsafe) let buffer = frame
         let before = Task.detached(priority: .userInitiated) { Sketch(buffer) }
         motion.withLock { $0.before = before }
+        return before
     }
     /// Every pixel of a frame in one number: two frames with the same one look exactly the same.
     static func mark(of buffer: CVPixelBuffer) -> UInt64 {
@@ -415,6 +416,7 @@ package final class Eyes: Sendable {
             guard let (image, area) = await picture(of: display, limit: side) else { throw Issue("Could not capture zoomed region") }
             shot = try encode(image, bounds: area)
         } else { shot = try await (uncached ? once(id) : capture(on: id)) }
+        if uncached, selection == nil, let feed = feed.withLock({ $0 }), feed.id == id, let frame = feed.newest { shot.sketch = remember(frame.buffer) }
         // The picture, and then how much longer the look waited for the list of controls.
         let pictured = Marks.now
         Marks.current?.measure(.picture, since: began, until: pictured)
@@ -443,12 +445,13 @@ package final class Eyes: Sendable {
         // A stream that stopped or never produced a frame is not trusted: take a picture the slow way and restart it next time.
         guard let frame else { close(); return try await once(id) }
         Marks.note("frame age", since: frame.at)
-        remember(frame.buffer)
-        if let encoded = frame.encoded { Marks.remark("frame already encoded"); return encoded }
+        let sketch = remember(frame.buffer)
+        if var encoded = frame.encoded { Marks.remark("frame already encoded"); encoded.sketch = sketch; return encoded }
         var image: CGImage?
         VTCreateCGImageFromCVPixelBuffer(frame.buffer, options: nil, imageOut: &image)
         guard let image else { return try await once(id) }
-        let shot = try encode(image, bounds: feed.bounds)
+        var shot = try encode(image, bounds: feed.bounds)
+        shot.sketch = sketch
         if prewarm { feed.keep(shot, at: frame.at) }
         return shot
     }
@@ -508,6 +511,38 @@ package final class Eyes: Sendable {
             try? await Task.sleep(for: .milliseconds(10))
         } while !Task.isCancelled && Marks.now - began < within
         return false
+    }
+
+    /// Whether what a picture showed at a point has gone from there since, so that a click planned from it would land on something else. A place
+    /// that looks the same is taken for the same at once, and so is a listed control its app still has there, whatever moves on it. Without
+    /// one to ask about, a place that looks quite different has to be in another page by now, or in an app that is not moving by itself
+    /// (`first`: nothing else was done from that picture, which would explain it).
+    package func gone(_ point: CGPoint, since shot: Shot, first: Bool) async -> Bool {
+        guard let before = await shot.sketch?.value, let feed = feed.withLock({ $0 }), feed.id == shot.displayID, let frame = feed.newest else { return false }
+        let view = shot.controls.first { $0.window?.owns(point, in: shot.windows) == true }, item = view?.item(at: point)
+        let near = CGRect(x: point.x - 120, y: point.y - 60, width: 240, height: 120)
+        let place = item?.bounds.map { $0.intersection(near) } ?? near.insetBy(dx: 60, dy: 30)
+        guard let seen = before.difference(to: Sketch(frame.buffer), in: place, of: shot.bounds), seen.cells > 6, seen.share > 0.03,
+              let pid = view?.window?.pid ?? shot.windows.first(where: { $0.owns(point, in: shot.windows) })?.pid else { return false }
+        let now = await Task.detached(priority: .userInitiated) {
+            let held = item.flatMap { WindowControls.holds($0, at: point, pid: pid) }
+            return (held, held == nil && view != nil ? WindowControls.heading(pid) : nil)
+        }.value
+        let elsewhere = view.flatMap { view in now.1.map { $0 != view.heading } } ?? false
+        return Self.lost(held: now.0, share: seen.share, elsewhere: elsewhere, first: first, restless: restless().contains(pid))
+    }
+    /// `held` is the app's own answer, `share` how much of the place looks different, `elsewhere` that the window is on another page by its title.
+    static func lost(held: Bool?, share: Double, elsewhere: Bool, first: Bool, restless: Bool) -> Bool {
+        if let held { return !held }
+        return share >= 0.12 && (elsewhere || (first && !restless))
+    }
+
+    /// Whether the screen has turned into something else since a picture of it: a page came in. An app that was moving by itself says nothing by it.
+    package func turned(since shot: Shot) async -> Bool {
+        guard let before = await shot.sketch?.value, let feed = feed.withLock({ $0 }), feed.id == shot.displayID, let frame = feed.newest,
+              let seen = before.difference(to: Sketch(frame.buffer), in: shot.bounds, of: shot.bounds), seen.share >= 0.2 else { return false }
+        let pid = shot.controls.first(where: \.receivesKeys)?.window?.pid
+        return pid.map { !restless().contains($0) } ?? true
     }
 
     /// The lines of writing that can be read in one part of the screen (in screen points). A picture of just that part is taken for it at two pixels

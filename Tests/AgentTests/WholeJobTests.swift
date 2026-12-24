@@ -221,6 +221,21 @@ private actor Writer: Brain {
         #expect(answers == ["", "", "It is Tuesday"] && hands.moves.count == 2 && memory.recent.first?.id != job)
     }
 
+    /// The owner's log: an answer was put up, checked, and put up again in other words.
+    @Test func anAnswerStaysAsFirstShownAndOnlyOneAfterALongerJobIsChecked() async throws {
+        let long = [Step(.key("tab")), Step(.key("return")), Step(.key("down")), Step(.done(""))], short = [Step(.key("tab")), Step(.done(""))]
+        let day = [Step(.done("Tuesday"))], reworded = [Step(.done("It is Tuesday"))], time = [Step(.done("Noon"))], late = [Step(.done("It is noon"))]
+        // The model's replies in turn, and what was put on the screen. The last is how it was.
+        for (stands, replies, shown) in [(true, [long, day, reworded, time], ["Tuesday", "Noon"]), (true, [short, day, time], ["Tuesday", "Noon"]),
+                                         (false, [short, day, reworded, time, late], ["Tuesday", "It is Tuesday", "Noon", "It is noon"])] {
+            let brain = Writer(replies), screen = InkRecorder(), agent = agent(brain)
+            agent.memory = SessionMemory(); agent.screen = screen; agent.answersStand = stands
+            for request in ["do it", "what day is it?", "what time is it?"] { try await run(agent, request) }
+            #expect(await brain.turns.count == replies.count)
+            #expect(screen.answers == shown)
+        }
+    }
+
     private func reply(_ text: String) async throws -> [Step] {
         let got = Mutex([Step]()), shot = Shot(jpeg: Data(), width: 100, height: 100, bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
         var reader = CommandReader(frame: shot, sent: 0) { step in got.withLock { $0.append(step) } }
@@ -315,6 +330,14 @@ private actor Writer: Brain {
         let lines = ["resume #ID", "done ends the whole job", "never what you are doing", "only for a detail you cannot go on without"]
         for line in lines { #expect(on.contains(line) && !off.contains(line)) }
         #expect(Tuning().whole && !Tuning("whole=0").whole && !Tuning.before.whole)
+    }
+
+    @Test func aPlainOrderIsItsOwnYesAndTheRestIsAskedOnce() {
+        let on = Briefing.instructions(.pixels), off = Briefing.instructions(.pixels, ordered: false)
+        let lines = ["unless they clearly ordered it: that is their yes", "then ask once for all of it", "A yes covers all it named"]
+        for line in lines { #expect(on.contains(line) && !off.contains(line)) }
+        for line in ["cannot be undone", "deleting for good", "the single command confirm"] { #expect(on.contains(line) && off.contains(line)) }
+        #expect(Tuning().ordered && !Tuning("ordered=0").ordered && !Tuning.before.ordered)
     }
 }
 

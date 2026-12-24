@@ -42,10 +42,23 @@ struct Sketch: Sendable {
             }
             self.pids = pids; self.cells = cells
         }
-        private static func span(_ from: Double, _ to: Double, of whole: Double, cells: Int) -> Range<Int> {
+        static func span(_ from: Double, _ to: Double, of whole: Double, cells: Int) -> Range<Int> {
             let start = min(cells, max(0, Int(from / whole * Double(cells))))
             return start..<max(start, min(cells, Int((to / whole * Double(cells)).rounded(.up))))
         }
+    }
+
+    /// How many cells of one place on the display look different in another sketch, and what share of that place they are.
+    func difference(to other: Sketch, in place: CGRect, of display: CGRect) -> (cells: Int, share: Double)? {
+        guard columns > 0, columns == other.columns, cells.count == other.cells.count, !display.isEmpty else { return nil }
+        let rows = cells.count / columns, across = Ground.span(place.minX - display.minX, place.maxX - display.minX, of: display.width, cells: columns)
+        let down = Ground.span(place.minY - display.minY, place.maxY - display.minY, of: display.height, cells: rows)
+        guard !across.isEmpty, !down.isEmpty else { return nil }
+        var different = 0
+        for row in down.map({ $0 * columns }) {
+            for column in across where abs(Int(cells[row + column]) - Int(other.cells[row + column])) > 12 { different += 1 }
+        }
+        return (different, Double(different) / Double(across.count * down.count))
     }
 
     /// The apps whose windows look different by more than `few` cells. Left alone, a blinking caret or a small spinner is the same window and

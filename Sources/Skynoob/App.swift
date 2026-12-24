@@ -1,6 +1,7 @@
 import Agent
 import AppKit
 import AVFoundation
+import Carbon.HIToolbox
 import ServiceManagement
 
 @main @MainActor final class App: NSObject, NSApplicationDelegate {
@@ -53,7 +54,9 @@ import ServiceManagement
     private var vocabulary = Vocabulary()
     private var sound: MacSound?
     private var hearsMac: Bool { tuning.sound || (!isolated && defaults.bool(forKey: "hearMac")) }
-    private lazy var startKey = HotKey { [weak self] in if self?.setup == nil { self?.toggleListening() } }
+    private lazy var startKey = HotKey(1) { [weak self] in if self?.setup == nil { self?.toggleListening() } }
+    private lazy var yesKey = HotKey(2) { [weak self] in self?.sayYes() }
+    private var offering: Task<Void, Never>?
     private lazy var recorder = TaskRecorder { [weak self] text in self?.mic?.notice(text) }
     private var records: Bool { defaults.bool(forKey: "recordTasks") && !scripted }
     /// ChatGPT's faster speed, which uses more of the plan.
@@ -230,6 +233,7 @@ import ServiceManagement
                             print(await Probe.list(model, key: key, ledger: ledger))
                         } else { print("The list probe needs a decision model, its key and --ledger FILE") }
                     case "top": print(await Probe.top())
+                    case "aim": print(await Probe.aim())
                     case "names": print(Probe.names())
                     case "panes": print(Probe.panes(pages: tuning.pages))
                     case "snap": print(Probe.snap())
@@ -438,7 +442,7 @@ import ServiceManagement
         }
         // A run made with switches off is recorded apart from normal runs.
         let recorded = label + (CommandLine.value("--tune").map { " [\($0)]" } ?? "")
-        let hands = Hands(snap: tuning.snap, cursor: tuning.cursor, brisk: tuning.brisk, keys: tuning.keys)
+        let hands = Hands(snap: tuning.snap, cursor: tuning.cursor, brisk: tuning.brisk, keys: tuning.keys, proofs: tuning.proof)
         let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality, webp: tuning.webp && chosen == nil && GGLogin.signedIn,
                         ready: tuning.ready, wide: tuning.wide, brisk: tuning.brisk)
         hands.acted = { eyes.forget(next: $0) }
@@ -464,6 +468,7 @@ import ServiceManagement
         agent.quickRestart = tuning.restart
         agent.quickHistory = tuning.history
         agent.seesThrough = tuning.whole
+        agent.answersStand = tuning.stands
         agent.knowsDeeds = tuning.deeds
         agent.standing = isolated ? "" : defaults.string(forKey: "instructions") ?? ""
         holdSound(for: agent)
@@ -491,7 +496,11 @@ import ServiceManagement
         if tuning.named { shortcuts.append(LocalPress(eyes: eyes, target: { hands.target })) }
         if !shortcuts.isEmpty { agent.shortcuts = LocalShortcuts(shortcuts) }
         if tuning.missed { agent.missed = { await eyes.stirred() == false } }
+        if tuning.renew { agent.turned = { await eyes.turned(since: $0) } }
+        if tuning.aim { agent.gone = { await eyes.gone($0, since: $1, first: $2) } }
+        if tuning.window { agent.watchWindows() }
         if tuning.ripe { agent.ripen = { try await eyes.ripen($0, target: hands.target, last: $1) } }
+        ink.yesKey = scripted ? nil : "tab"
         agent.useScreen(ink)
         agent.record = { run in
             var run = run
@@ -502,6 +511,7 @@ import ServiceManagement
         self.agent = agent
         self.hands = hands
         self.eyes = eyes
+        ink.behind = { [weak eyes] in eyes?.patch($0) }
         // The screen stream and the connection to the model stay open while the app is on, like a call, so a request never pays to set them up.
         preparing = Task { [tuning] in
             async let screen: Void = eyes.open()
@@ -651,7 +661,9 @@ import ServiceManagement
             message = "“" + text.suffix(60) + "”"
             if agent?.busy == true { mode = typed ? .typedWork : .working }
         case .working(let note): message = note; mode = typed ? .typedWork : .working
-        case .asking(let question): message = question; if speech == nil { mode = .reply }
+        case .asking(let question):
+            message = question; if speech == nil { mode = .reply }
+            offerYes()
         case .yielded: message = "You took over · queue paused"; ended = scripted
         case .finished(let say):
             message = say.isEmpty ? "Done" : say; ended = agent?.busy != true
@@ -686,6 +698,7 @@ import ServiceManagement
 
     func stop(issue: Issue? = nil, interrupted: Bool = false) {
         pauseVoice(sound: !interrupted)
+        offering?.cancel(); yesKey.release()
         mic?.dismissMenu(); mic?.endTyping()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
@@ -750,6 +763,26 @@ import ServiceManagement
         agent?.resume(id, group: group)
     }
     var questioning: Bool { agent?.questioning == true }
+    /// Tab says yes while a question shows. Pressed within 2 s of other typing, or in one of Skynoob's own fields, it stays an ordinary Tab.
+    private func offerYes() {
+        offering?.cancel(); yesKey.release()
+        guard setup == nil, !scripted else { return }
+        offering = Task { [weak self] in
+            // Long enough that a Tab already on its way is not taken for an answer to a question nobody has read.
+            try? await Task.sleep(for: .seconds(1))
+            while !Task.isCancelled, let self, questioning {
+                let typing = NSApp.keyWindow != nil || CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 2
+                if typing { yesKey.release() } else { yesKey.hold(kVK_Tab) }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if !Task.isCancelled { self?.yesKey.release() }
+        }
+    }
+    private func sayYes() {
+        offering?.cancel(); yesKey.release()
+        guard questioning, submit("yes") else { return }
+        mic?.render(speech == nil ? .typedWork : .working, hearing: hearing)
+    }
     var typeLabel: String { agent?.draft().label ?? "Type a request" }
     func draft(_ action: DirectAgent.Draft.Action) -> DirectAgent.Draft {
         agent?.draft(action) ?? .init(action, session: memory.selected)

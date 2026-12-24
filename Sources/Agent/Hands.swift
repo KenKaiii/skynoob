@@ -304,14 +304,18 @@ package enum OwnerInput: Equatable {
     private let cursor: Bool
     private var previewing = false
     private let pause: Pause
+    /// Whether typing is read back, and where the last of it began.
+    private let proofs: Bool
+    private var proof: Proof?
+    var prove: @MainActor (pid_t) -> Proof? = { Proof(in: $0) }
     /// The wait after each typed character, in seconds.
     private let stroke: Double
     /// When the last shortcut or scroll will have been taken in, and more input may follow it.
     private var clear = 0.0
     /// Input is going out: what was read off the screen before it no longer counts.
     package var acted: ((_ next: Bool) -> Void)?
-    package init(snap: Bool = false, cursor: Bool = true, brisk: Bool = true, keys: Double = 0.5) {
-        self.snap = snap; self.cursor = cursor; pause = Pause(exact: brisk); stroke = keys / 1000
+    package init(snap: Bool = false, cursor: Bool = true, brisk: Bool = true, keys: Double = 0.5, proofs: Bool = false) {
+        self.snap = snap; self.cursor = cursor; self.proofs = proofs; pause = Pause(exact: brisk); stroke = keys / 1000
     }
     private func gap(_ seconds: Double) async throws {
         if pause.exact { clear = Marks.now + seconds } else { try await pause(seconds) }
@@ -392,9 +396,14 @@ package enum OwnerInput: Equatable {
         let receipt = "typed into \(name(pid))"
         let editor = input.aim == nil ? HostedControl.editor(in: pid) : nil
         let input = self.input, token = input.epoch, pause = self.pause, stroke = self.stroke
+        var begun = false
+        proof = nil
         return { [weak self] text in
             try input.check(token)
             try await self?.cleared()
+            // Only now has a shortcut before it, such as select all, moved the caret.
+            if !begun, let self, proofs { proof = prove(pid) }
+            begun = true
             self?.acted?(true)
             defer { self?.acted?(false) }
             guard !app.isTerminated else { throw Issue("the app being typed into closed") }
@@ -414,6 +423,11 @@ package enum OwnerInput: Equatable {
             }
             return receipt
         }
+    }
+
+    package func misread(_ text: String) async -> String? {
+        defer { proof = nil }
+        return await proof?.differs(from: text)
     }
 
     package func perform(_ move: Move) async throws -> String {

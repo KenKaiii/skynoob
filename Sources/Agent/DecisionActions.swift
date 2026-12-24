@@ -58,7 +58,7 @@ struct DecisionActions {
 
     let addresses: [String: URL]
     let operations: [String: String]
-    init(_ turn: Turn, hasApps: Bool, during: Bool = false) {
+    init(_ turn: Turn, hasApps: Bool, during: Bool = false, told: Bool = true) {
         var actions = Self.early
         if hasApps { actions["open_app"] = "Open or switch to a named app" }
         if turn.speaking, !during { operations = actions; addresses = [:]; return }
@@ -67,7 +67,7 @@ struct DecisionActions {
         if turn.speaking {
             actions["listen"] = "Do nothing yet: every step they have said in full so far is already done, or the words still to come could change what the next one acts on"
         }
-        if !turn.speaking && !turn.done.isEmpty && !turn.newGoal && turn.since == nil { actions["done"] = "Everything requested is already finished" }
+        if !turn.speaking && !turn.done.isEmpty && !turn.newGoal && turn.since == nil { actions["done"] = told ? "Everything requested is already finished and nothing is left to tell them. Never for a question or anything they want to know: that is think" : "Everything requested is already finished" }
         addresses = Self.links(in: turn.goal)
         if !addresses.isEmpty { actions["open_url"] = "Open a literal address from userRequest" }
         operations = actions

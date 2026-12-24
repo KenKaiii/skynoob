@@ -196,9 +196,35 @@ extension CommandLine {
             let name = app.localizedName ?? "?"
             if let wanted, !wanted.contains(name) { continue }
             guard let shot = try? await eyes.alone(app.processIdentifier, inside: nil) else { lines.append("  \(name): no window that could be looked at"); continue }
-            let (held, all, kinds, over) = shot.onTopDetail
+            let (held, all, kinds, over) = shot.onTopDetail, named = shot.named
             func said(_ counts: [String: Int]) -> String { counts.sorted { $0.value > $1.value }.prefix(5).map { "\($0.key) \($0.value)" }.joined(separator: ", ") }
-            lines.append("  \(name): \(held) of \(all)" + (held < all ? " · not passed: \(said(kinds)) · found there: \(said(over))" : ""))
+            lines.append("  \(name): \(held) of \(all)" + (held < all ? " · not passed: \(said(kinds)) · found there: \(said(over))" : "")
+                + " · by name: held \(named.held), not found \(named.lost), no answer \(named.silent)")
+        }
+        return lines.joined(separator: "\n")
+    }
+    /// What the check before a click (`Eyes.gone`) makes of the screen as it is, 1.3 s after a look at it, as if every listed control were about to
+    /// be clicked: how many it would look at again for, and how long it takes. Counts and times only. Nothing is clicked, sent or kept.
+    static func aim() async -> String {
+        let eyes = Eyes(live: true, side: Tuning().side, prewarm: true, ready: true)
+        await eyes.open()
+        defer { eyes.close() }
+        var lines = [String]()
+        for round in 1...5 {
+            guard let shot = try? await eyes.capture() else { return "no picture" }
+            try? await Task.sleep(for: .milliseconds(1300))
+            var gone = 0, times = [Double]()
+            for point in shot.points {
+                let began = ProcessInfo.processInfo.systemUptime
+                if await eyes.gone(point, since: shot, first: true) { gone += 1 }
+                times.append((ProcessInfo.processInfo.systemUptime - began) * 1000)
+            }
+            let began = ProcessInfo.processInfo.systemUptime, turned = await eyes.turned(since: shot)
+            let spent = (ProcessInfo.processInfo.systemUptime - began) * 1000, named = shot.named
+            times.sort()
+            lines.append(String(format: "  %d: %d controls · gone %d · median %.1f ms, longest %.1f ms · turned %@ in %.1f ms · by name: held %d, not found %d, no answer %d",
+                                round, times.count, gone, times.isEmpty ? 0 : times[times.count / 2], times.last ?? 0, turned ? "yes" : "no", spent,
+                                named.held, named.lost, named.silent))
         }
         return lines.joined(separator: "\n")
     }

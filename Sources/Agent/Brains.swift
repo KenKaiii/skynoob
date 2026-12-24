@@ -156,7 +156,7 @@ package struct GPTBrain: Brain {
     private var beforeSend: (@Sendable (GGLogin.Token, Data) throws -> Void)?
     private var instructions: String {
         Briefing.instructions(.pixels, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
-                              whole: tuning.whole, during: tuning.during)
+                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered)
     }
     package var contextPlan: ContextPlan? { ContextPlan(profile, instructions: instructions.utf8.count) }
     package init(_ tuning: Tuning = Tuning()) {
@@ -831,7 +831,7 @@ package struct DecisionBrain: Brain {
     private func pick(_ turn: Turn, shot: Shot, report: (@Sendable (String) -> Void)?, sightless: Bool = false) async throws -> Selection {
         let began = Marks.now
         let apps = (appNames ?? InstalledApp.catalog.map(\.name)).filter { turn.goal.localizedCaseInsensitiveContains($0) }
-        let actions = DecisionActions(turn, hasApps: !apps.isEmpty, during: tuning.during)
+        let actions = DecisionActions(turn, hasApps: !apps.isEmpty, during: tuning.during, told: tuning.told)
         let operations = actions.operations
         let speech = if !turn.speaking { tuning.during && !turn.done.isEmpty
             ? "Steps in stepResults may have been done while they were still talking: if later words took one back or changed it, the next step is to put that right. " : "" }

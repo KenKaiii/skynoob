@@ -28,6 +28,8 @@ struct WindowControls: Sendable {
     var receivesKeys = false
     var host: String?
     var title = ""
+    /// The window's own title as it stands, which for a browser is that of the page.
+    var heading = ""
     var items = [Item]()
     /// Whether everything in the window was read, so that a name found once really is there once.
     var whole = false
@@ -256,7 +258,8 @@ struct WindowControls: Sendable {
               let key = windows.first(where: { $0.pid == pid && $0.solid && $0.bounds.integral == bounds.integral }) else { return Self() }
         let document: String? = window.attr(kAXDocumentAttribute)
         var result = Self(window: key, host: site(document.flatMap(URL.init(string:))))
-        if result.host == nil { result.title = name(window.title) }
+        result.heading = window.title
+        if result.host == nil { result.title = name(result.heading) }
         let deadline = Marks.now + depth.seconds
         var queue = [Branch(element: window, clip: bounds.intersection(display))]
         var content = [Branch]()
@@ -292,6 +295,37 @@ extension WindowControls {
         guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success, let found, let frame = found.bounds else { return true }
         // The control itself or something inside it. Anything larger is around it or over it, and the picture is left to tell which.
         return place.insetBy(dx: -3, dy: -3).contains(frame)
+    }
+}
+
+extension WindowControls {
+    /// The smallest listed control a point lies on.
+    func item(at point: CGPoint) -> Item? {
+        items.filter { $0.bounds?.contains(point) == true }.min { ($0.bounds.map { $0.width * $0.height } ?? 0) < ($1.bounds.map { $0.width * $0.height } ?? 0) }
+    }
+    /// Whether a control of this name is still what its app has at a point, wherever it has moved to under it. Nil when the app does not say:
+    /// browsers often answer for their own tabs and buttons with the page or a pane around them.
+    static func holds(_ item: Item, at point: CGPoint, pid: pid_t) -> Bool? {
+        guard !item.name.isEmpty else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var found: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(app, Float(point.x), Float(point.y), &found) == .success, var element = found else { return nil }
+        let around = item.bounds.flatMap { place in found?.bounds.map { $0.width * $0.height > 4 * place.width * place.height } } ?? false
+        for _ in 0..<12 {
+            AXUIElementSetMessagingTimeout(element, 0.05)
+            guard let attributes = Attributes(element) else { return nil }
+            if name(attributes.label, tab: item.kind == "Tab") == item.name { return true }
+            guard let parent: AXUIElement = element.attr(kAXParentAttribute) else { break }
+            element = parent
+        }
+        return around ? nil : false
+    }
+    static func heading(_ pid: pid_t) -> String? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        guard let window: AXUIElement = app.attr(kAXFocusedWindowAttribute) ?? app.attr(kAXMainWindowAttribute) else { return nil }
+        return window.attr(kAXTitleAttribute)
     }
 }
 
@@ -339,6 +373,24 @@ extension Shot {
         }
         return (held, all)
     }
+
+    /// How the listed controls answer to being asked for by name at their own point, for a window nothing has happened to: still there, not found, or no answer.
+    package var named: (held: Int, lost: Int, silent: Int) {
+        var held = 0, lost = 0, silent = 0
+        for group in controls {
+            guard let pid = group.window?.pid else { continue }
+            for item in group.items {
+                switch WindowControls.holds(item, at: item.point, pid: pid) {
+                case true?: held += 1
+                case false?: lost += 1
+                case nil: silent += 1
+                }
+            }
+        }
+        return (held, lost, silent)
+    }
+    /// Where the listed controls are, for a probe to ask about each.
+    package var points: [CGPoint] { controls.flatMap { $0.items.map(\.point) } }
 
     /// The same count, and for the controls that do not pass, their kinds and the kind of thing their app says is at their point instead
     /// (around the control, or somewhere else). For finding out why a window's controls do not pass; kinds only, never a label.

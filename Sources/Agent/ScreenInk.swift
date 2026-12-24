@@ -6,7 +6,6 @@ import QuartzCore
     static let text = NSColor.white
     static let rim = NSColor.black.withAlphaComponent(0.78)
     static let focus = Nimbus.accent
-    static let question = NSColor(srgbRed: 1, green: 0.82, blue: 0.38, alpha: 1)
     static let replyFont = NSFont.systemFont(ofSize: 17, weight: .regular)
     static let labelFont = NSFont.systemFont(ofSize: 15, weight: .medium)
     static var animate: Bool { !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
@@ -55,6 +54,25 @@ extension Ink.Content {
     }
 }
 
+/// A card's colours: the opposite of what lies behind it, so that it stands out there. A question is gold on any screen.
+@MainActor enum InkLook {
+    case dark, light, question
+    var fill: NSColor {
+        switch self {
+        case .dark: InkStyle.glass
+        case .light: Nimbus.frost
+        case .question: Nimbus.accent
+        }
+    }
+    var text: NSColor { self == .dark ? InkStyle.text : Nimbus.night }
+    /// `behind` is the brightness of that part of the screen, 0 to 255 a cell; without it the Mac's own appearance is the guess.
+    static func over(_ behind: [UInt8]?, asking: Bool) -> InkLook {
+        if asking { return .question }
+        if let behind, !behind.isEmpty { return behind.reduce(0) { $0 + Int($1) } / behind.count < 128 ? .light : .dark }
+        return NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .light : .dark
+    }
+}
+
 enum InkLayout {
     static func flip(_ rect: CGRect, height: CGFloat = CGDisplayBounds(CGMainDisplayID()).height) -> CGRect {
         CGRect(x: rect.minX, y: height - rect.maxY, width: rect.width, height: rect.height)
@@ -92,6 +110,13 @@ enum InkLayout {
         } ?? frames.first(where: { !$0.contains(point) }) ?? frames[0]
     }
 
+    /// Where a card that is still growing goes next: its top left corner stays, until there is no room left or it would cover something.
+    static func grown(_ size: CGSize, from home: CGPoint, near point: CGPoint, in area: CGRect, avoiding occupied: [CGRect]) -> CGRect? {
+        let frame = CGRect(x: home.x, y: max(area.minY, min(home.y, area.maxY - size.height)), width: size.width, height: size.height)
+        guard frame.maxX <= area.maxX, !frame.insetBy(dx: -5, dy: -5).contains(point), !occupied.contains(where: { $0.intersects(frame) }) else { return nil }
+        return frame
+    }
+
     static func closeBox(for frame: CGRect, in area: CGRect) -> CGRect {
         let side: CGFloat = 24
         return CGRect(x: min(max(frame.minX - 8, area.minX), area.maxX - side),
@@ -99,10 +124,48 @@ enum InkLayout {
     }
 }
 
+/// Draws a key of the keyboard round the words marked as one.
+final class KeyLayout: NSLayoutManager {
+    static let mark = NSAttributedString.Key("skynoob.key")
+    static var font: NSFont { .systemFont(ofSize: 14, weight: .medium) }
+    static let side: CGFloat = 11, height: CGFloat = 25, lip: CGFloat = 2.5
+
+    /// The key and what it does, on a line of its own under a question.
+    static func caption(_ key: String, _ does: String, font: NSFont) -> NSAttributedString {
+        let line = NSMutableParagraphStyle()
+        line.firstLineHeadIndent = side; line.headIndent = side
+        line.minimumLineHeight = height + lip + 3; line.paragraphSpacingBefore = 4
+        let shared: [NSAttributedString.Key: Any] = [.paragraphStyle: line, .baselineOffset: 6]
+        let text = NSMutableAttributedString(string: "\n" + key, attributes: shared.merging([.font: Self.font]) { $1 })
+        text.addAttribute(mark, value: true, range: NSRange(location: 1, length: text.length - 1))
+        // Room for the right half of the key.
+        text.addAttribute(.kern, value: side + 4, range: NSRange(location: text.length - 1, length: 1))
+        text.append(NSAttributedString(string: " " + does, attributes: shared.merging([.font: font]) { $1 }))
+        return text
+    }
+
+    override func drawBackground(forGlyphRange range: NSRange, at origin: CGPoint) {
+        super.drawBackground(forGlyphRange: range, at: origin)
+        guard let textStorage else { return }
+        textStorage.enumerateAttribute(Self.mark, in: characterRange(forGlyphRange: range, actualGlyphRange: nil)) { marked, span, _ in
+            guard marked != nil else { return }
+            let glyph = glyphIndexForCharacter(at: span.location)
+            let line = lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil), start = location(forGlyphAt: glyph)
+            let width = (textStorage.string as NSString).substring(with: span).size(withAttributes: [.font: Self.font]).width
+            let middle = origin.y + line.minY + start.y - Self.font.xHeight / 2
+            let top = CGRect(x: origin.x + line.minX + start.x - Self.side, y: middle - Self.height / 2, width: width + Self.side * 2, height: Self.height)
+            NSColor(white: 0, alpha: 1).setFill()
+            NSBezierPath(roundedRect: top.offsetBy(dx: 0, dy: Self.lip), xRadius: 6, yRadius: 6).fill()
+            NSGradient(starting: NSColor(white: 0.27, alpha: 1), ending: NSColor(white: 0.17, alpha: 1))?
+                .draw(in: NSBezierPath(roundedRect: top, xRadius: 6, yRadius: 6), angle: 90)
+        }
+    }
+}
+
 @MainActor final class GlassText: NSGlassEffectView {
     private let clip = NSClipView()
     private let storage = NSTextStorage()
-    private let layout = NSLayoutManager()
+    private let layout = KeyLayout()
     private let container = NSTextContainer(size: .zero)
     private let label: NSTextView
     private let tint = NSView()
@@ -113,14 +176,13 @@ enum InkLayout {
     var hasPrevious: Bool { page > 0 }
     var hasNext: Bool { page + 1 < pages.count }
     var text: String { label.string }
+    var look = InkLook.dark { didSet { if look != oldValue { color() } } }
 
     init() {
         storage.addLayoutManager(layout)
         layout.addTextContainer(container)
         label = NSTextView(frame: .zero, textContainer: container)
         super.init(frame: .zero)
-        appearance = NSAppearance(named: .darkAqua)
-        tintColor = InkStyle.glass.withAlphaComponent(0.28)
         tint.wantsLayer = true
         tint.layer?.masksToBounds = true
         contentView = tint
@@ -138,6 +200,30 @@ enum InkLayout {
     }
     required init?(coder: NSCoder) { nil }
 
+    private func color() {
+        let workspace = NSWorkspace.shared, sharp = workspace.accessibilityDisplayShouldIncreaseContrast
+        appearance = NSAppearance(named: look == .dark ? .darkAqua : .aqua)
+        tint.layer?.backgroundColor = look.fill.withAlphaComponent(sharp || workspace.accessibilityDisplayShouldReduceTransparency ? 1 : 0.94).cgColor
+        tint.layer?.borderColor = look.text.cgColor
+        tint.layer?.borderWidth = sharp ? 1 : 0
+        let whole = NSRange(location: 0, length: storage.length)
+        storage.addAttribute(.foregroundColor, value: look.text, range: whole)
+        storage.enumerateAttribute(.backgroundColor, in: whole) { fill, range, _ in
+            if fill != nil { storage.addAttribute(.backgroundColor, value: look.text.withAlphaComponent(0.12), range: range) }
+        }
+        storage.enumerateAttribute(KeyLayout.mark, in: whole) { key, range, _ in
+            if key != nil { storage.addAttribute(.foregroundColor, value: InkStyle.text, range: range) }
+        }
+    }
+
+    static func width(in area: CGRect, reply: Bool) -> CGFloat { max(1, min(reply ? 560 : 316, area.width - (reply ? 36 : 28))) }
+    /// Whether an answer still being written has gone past its first line.
+    static func wraps(_ text: String, in area: CGRect) -> Bool {
+        let size = CGSize(width: width(in: area, reply: true), height: .greatestFiniteMagnitude)
+        let value = InkMarkdown.render(text, font: InkStyle.replyFont, streaming: true)
+        return value.boundingRect(with: size, options: .usesLineFragmentOrigin).height > InkStyle.replyFont.pointSize * 2
+    }
+
     func turn(_ direction: Int) {
         if direction < 0 && hasPrevious { page -= 1 }
         if direction > 0 && hasNext { page += 1 }
@@ -152,13 +238,14 @@ enum InkLayout {
         clip.scroll(to: CGPoint(x: 0, y: slice.minY))
     }
 
-    func fit(_ text: String, in area: CGRect, reply: Bool, asking: Bool, streaming: Bool = false) -> CGSize {
+    func fit(_ text: String, in area: CGRect, reply: Bool, asking: Bool, streaming: Bool = false, full: Bool = false, key: String? = nil) -> CGSize {
         let font = reply ? InkStyle.replyFont : InkStyle.labelFont
         let pad: CGFloat = reply ? 18 : 14, inset: CGFloat = reply ? 12 : 9
-        let width = max(1, min(reply ? 560 : 316, area.width - 2 * pad))
+        let width = Self.width(in: area, reply: reply)
         if source != text { page = 0; source = text }
         container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
         storage.setAttributedString(InkMarkdown.render(text, font: font, streaming: streaming))
+        if let key { storage.append(KeyLayout.caption(key, "for yes", font: font)) }
         layout.ensureLayout(for: container)
         // Use actual line fragments: headings, list spacing and code do not share one line height.
         let limit = max(ceil(layout.defaultLineHeight(for: font)), floor(area.height * 0.72) - inset * 2)
@@ -183,14 +270,11 @@ enum InkLayout {
         }
         if pages.isEmpty { pages.append(CGRect(x: 0, y: 0, width: 1, height: ceil(layout.defaultLineHeight(for: font)))) }
         page = min(page, pages.count - 1)
-        let w = min(width, ceil(layout.usedRect(for: container).maxX) + 1)
+        let w = full ? width : min(width, ceil(layout.usedRect(for: container).maxX) + 1)
         label.frame = CGRect(x: 0, y: 0, width: w, height: pages[pages.count - 1].maxY)
         padding = CGSize(width: pad, height: inset)
         turn(0)
-        let solid = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency || NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-        tint.layer?.backgroundColor = InkStyle.glass.withAlphaComponent(solid ? 1 : 0.63).cgColor
-        tint.layer?.borderColor = (asking ? InkStyle.question : InkStyle.text.withAlphaComponent(0.23)).cgColor
-        tint.layer?.borderWidth = asking ? 2 : 1
+        color()
         return frame.size
     }
 }
@@ -204,6 +288,11 @@ enum InkLayout {
     private var box = CGRect.zero
     private var region = CGRect.zero
     private var selection: CAShapeLayer?
+    /// Room round a card for its shadow and its glow, which the window's own shadow would draw with an edge.
+    private static let margin: CGFloat = 40
+    private let shade = CALayer(), glow = CALayer()
+    /// The card itself, without that room.
+    var card: CGRect { glass == nil ? frame : frame.insetBy(dx: Self.margin, dy: Self.margin) }
 
     init() {
         super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -219,7 +308,8 @@ enum InkLayout {
     }
 
     private var wasStreaming = false
-    func prepare(_ content: Ink.Content, in area: CGRect, reply: Bool = false, asking: Bool = false, streaming: Bool = false) -> CGRect {
+    func prepare(_ content: Ink.Content, in area: CGRect, reply: Bool = false, asking: Bool = false, streaming: Bool = false, full: Bool = false,
+                 key: String? = nil) -> CGRect {
         if !reply, content == ink, area == region, streaming == wasStreaming { return box }
         wasStreaming = streaming
         region = area
@@ -229,14 +319,17 @@ enum InkLayout {
         defer { CATransaction.commit() }
         switch content {
         case .label(_, let text):
-            hasShadow = true
+            hasShadow = false
             let view = glass ?? GlassText()
             if glass == nil {
                 root.layer?.sublayers = nil
+                shade.shadowColor = NSColor.black.cgColor; shade.shadowOpacity = 0.45; shade.shadowRadius = 16; shade.shadowOffset = CGSize(width: 0, height: -6)
+                glow.shadowColor = InkStyle.focus.cgColor; glow.shadowOpacity = 0; glow.shadowRadius = 14; glow.shadowOffset = .zero
+                root.layer?.addSublayer(shade); root.layer?.addSublayer(glow)
                 root.addSubview(view)
                 glass = view
             }
-            box = CGRect(origin: .zero, size: view.fit(text, in: area, reply: reply, asking: asking, streaming: streaming))
+            box = CGRect(origin: .zero, size: view.fit(text, in: area, reply: reply, asking: asking, streaming: streaming, full: full, key: key))
             setAccessibilityLabel(view.text)
         case .path(let shape, let pen, let width, _):
             hasShadow = false
@@ -270,13 +363,21 @@ enum InkLayout {
         return box
     }
 
-    func show(_ rect: CGRect, selected: Bool = false) {
-        let frame = InkLayout.flip(rect)
-        if self.frame != frame { setFrame(frame, display: true); invalidateShadow() }
+    func show(_ rect: CGRect, selected: Bool = false, calling: Bool = false) {
+        let room = glass == nil ? 0 : -Self.margin
+        let frame = InkLayout.flip(rect).insetBy(dx: room, dy: room)
+        if let glass {
+            glass.setFrameOrigin(CGPoint(x: Self.margin, y: Self.margin))
+            let path = CGPath(roundedRect: glass.frame, cornerWidth: glass.cornerRadius, cornerHeight: glass.cornerRadius, transform: nil)
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            shade.shadowPath = path; glow.shadowPath = path
+            CATransaction.commit()
+        }
+        if self.frame != frame { setFrame(frame, display: true) }
         if selected, selection == nil {
             let outline = CAShapeLayer()
             let radius = glass?.cornerRadius ?? 8
-            outline.path = CGPath(roundedRect: root.bounds.insetBy(dx: 2, dy: 2), cornerWidth: radius, cornerHeight: radius, transform: nil)
+            outline.path = CGPath(roundedRect: (glass?.frame ?? root.bounds).insetBy(dx: 2, dy: 2), cornerWidth: radius, cornerHeight: radius, transform: nil)
             outline.fillColor = nil
             outline.strokeColor = InkStyle.focus.cgColor
             outline.lineWidth = 2.5; outline.lineDashPattern = [5, 4]
@@ -286,12 +387,34 @@ enum InkLayout {
         } else if !selected { selection?.removeFromSuperlayer(); selection = nil }
         if !isVisible {
             orderFrontRegardless()
-            if glass != nil, InkStyle.animate {
-                let fade = CABasicAnimation(keyPath: "opacity")
-                fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.14
-                root.layer?.add(fade, forKey: "appear")
-            }
+            if glass != nil { appear(calling: calling) }
         }
+    }
+
+    private func appear(calling: Bool) {
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0; fade.toValue = 1; fade.duration = 0.18
+        root.layer?.add(fade, forKey: "appear")
+        guard InkStyle.animate else { return }
+        let center = CGPoint(x: root.bounds.midX, y: root.bounds.midY)
+        let small = CATransform3DTranslate(CATransform3DScale(CATransform3DMakeTranslation(center.x, center.y - 8, 0), 0.92, 0.92, 1), -center.x, -center.y, 0)
+        let rise = CASpringAnimation(perceptualDuration: 0.34, bounce: 0.2)
+        rise.keyPath = "transform"; rise.fromValue = small; rise.toValue = CATransform3DIdentity
+        root.layer?.add(rise, forKey: "rise")
+        guard calling else { return }
+        let call = CAKeyframeAnimation(keyPath: "shadowOpacity")
+        call.values = [0, 1, 1, 0]; call.keyTimes = [0, 0.2, 0.45, 1]; call.duration = 1.5
+        call.repeatCount = glass?.look == .question ? 3 : 1
+        glow.add(call, forKey: "call")
+    }
+
+    /// Fades out and goes. Nothing is waited for: whoever let go of it is done with it.
+    func leave() {
+        guard isVisible, glass != nil else { orderOut(nil); return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0.14
+            animator().alphaValue = 0
+        } completionHandler: { MainActor.assumeIsolated { self.orderOut(nil) } }
     }
 }
 
@@ -302,14 +425,22 @@ enum InkLayout {
     private var tracking: Task<Void, Never>?
     private var temporary: Annotation?
     private var reply: InkPanel?
-    private var streaming = false, question = false, closedReply = false
+    private var streaming = false, question = false, closedReply = false, closedAnswer = false
     private var closedLabel: String?
     private var replyAnchor: CGPoint?
+    /// The top left corner of the reply since it was first put up.
+    private var home: CGPoint?
+    /// How bright a part of the screen is, a value a cell, without this app's own windows.
+    package var behind: ((CGRect) -> [UInt8]?)?
     private(set) var closeControl: InkClose?
     /// The first-run setup shows what happened itself, so an answer there is not also written on screen. A question still is.
     package var quiet = false
+    /// The key that says yes to a question, named under it. Nil when no key does.
+    package var yesKey: String?
     var onCloseQuestion: (() -> Void)?
-    var inventory: String { board.inventory }
+    var inventory: String {
+        [board.inventory, closedAnswer ? "the user closed your last answer" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+    }
     package var drawings: [(id: String, name: String)] { board.items.map { ($0.mark.id, $0.mark.name) } }
     package var hasReply: Bool { reply != nil }
     package var previous: Bool { reply?.glass?.hasPrevious == true }
@@ -317,6 +448,7 @@ enum InkLayout {
     package func page(_ direction: Int) {
         guard let reply, let glass = reply.glass, let anchor = replyAnchor else { return }
         glass.turn(direction)
+        home = nil
         place(reply, size: glass.frame.size, near: anchor, in: area(at: anchor))
     }
     package init(avoiding mic: NSWindow? = nil) { self.mic = mic }
@@ -342,6 +474,7 @@ enum InkLayout {
     }
     func clear() {
         board = InkBoard()
+        closedAnswer = false
         resetReply()
         refresh()
     }
@@ -353,13 +486,14 @@ enum InkLayout {
     }
     private func hideReply() {
         if closeControl?.item == .reply { closeControl?.hide() }
-        reply?.orderOut(nil); reply = nil; replyAnchor = nil
+        reply?.leave(); reply = nil; replyAnchor = nil; home = nil
         streaming = false; question = false
         track()
     }
     package func dismissReply() {
         let cancel = question
         closedReply = streaming
+        closedAnswer = !cancel
         hideReply()
         if cancel { onCloseQuestion?() }
     }
@@ -368,7 +502,9 @@ enum InkLayout {
         case .done(let text, let point):
             guard !closedReply else { return }
             streaming = true
-            write(text, on: display, near: point, asking: false)
+            // A word shows once it is whole.
+            guard let end = text.lastIndex(where: \.isWhitespace) else { return }
+            write(String(text[..<end]), on: display, near: point, asking: false)
         case .ink(.put(let mark)):
             guard mark.id != closedLabel else { return }
             temporary = Annotation(mark, over: windows)
@@ -382,12 +518,12 @@ enum InkLayout {
         if temporary != nil { temporary = nil; refresh() }
         if closedReply && !asking { closedReply = false; return }
         guard !text.isEmpty else { hideReply(); return }
-        if !streaming { replyAnchor = nil }
+        if !streaming { hideReply() }
         streaming = false; question = asking
         write(text, on: display, near: point, asking: asking)
         if let reply {
             NSAccessibility.post(element: reply, notification: .announcementRequested,
-                                 userInfo: [.announcement: reply.glass?.text ?? text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
+                                 userInfo: [.announcement: replyText ?? text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
         }
     }
     private func write(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool) {
@@ -398,15 +534,25 @@ enum InkLayout {
         let anchor = InkLayout.anchor(near: prior ?? point, pointer: pointer, in: bounds)
         replyAnchor = anchor
         let area = area(at: anchor)
+        // One line is written in a moment and would only be seen growing sideways: it shows once it is whole.
+        if streaming, reply == nil, !GlassText.wraps(text, in: area) { return }
+        closedAnswer = false
         let panel = reply ?? InkPanel()
+        let box = panel.prepare(.label(anchor, text), in: area, reply: true, asking: asking, streaming: streaming, full: streaming || reply != nil,
+                                key: asking && !quiet ? yesKey : nil)
         reply = panel
-        let box = panel.prepare(.label(anchor, text), in: area, reply: true, asking: asking, streaming: streaming)
         place(panel, size: box.size, near: anchor, in: area)
         track()
     }
     private func place(_ panel: InkPanel, size: CGSize, near anchor: CGPoint, in area: CGRect) {
-        let occupied = obstacles + panels.values.filter(\.isVisible).map { InkLayout.flip($0.frame) }
-        panel.show(InkLayout.place(size, near: anchor, in: area, avoiding: occupied, reply: true))
+        let occupied = obstacles + panels.values.filter(\.isVisible).map { InkLayout.flip($0.card) }
+        // Placed with room for the lines still to come, so that they push nothing about.
+        let room = CGSize(width: size.width, height: streaming ? max(size.height, min(200, area.height * 0.4)) : size.height)
+        let frame = home.flatMap { InkLayout.grown(size, from: $0, near: anchor, in: area, avoiding: occupied) }
+            ?? CGRect(origin: InkLayout.place(room, near: anchor, in: area, avoiding: occupied, reply: true).origin, size: size)
+        home = home ?? frame.origin
+        if !panel.isVisible { panel.glass?.look = .over(behind?(frame), asking: question) }
+        panel.show(frame, calling: true)
     }
 
     private func refresh() {
@@ -418,7 +564,7 @@ enum InkLayout {
         guard !items.isEmpty else { return }
         let windows = WindowKey.desktop()
         var occupied = obstacles
-        if let reply { occupied.append(InkLayout.flip(reply.frame)) }
+        if let reply { occupied.append(InkLayout.flip(reply.card)) }
         for item in items {
             let mark = item.mark
             let panel = panels[mark.id] ?? InkPanel()
@@ -446,6 +592,7 @@ enum InkLayout {
                 if panel.isVisible { panel.orderOut(nil) }
                 continue
             }
+            if !panel.isVisible { panel.glass?.look = .over(behind?(rect), asking: false) }
             panel.show(rect, selected: board.selection == mark.id)
             occupied.append(rect)
         }
@@ -477,19 +624,20 @@ enum InkLayout {
         case .mark(let id): return panels[id]
         }
     }
-    var replyFrame: CGRect? { reply?.frame }
+    var replyFrame: CGRect? { reply?.card }
+    var replyText: String? { reply?.glass?.text }
 
     func hover(at pointer: CGPoint) {
         if let control = closeControl, let item = control.item, let panel = panel(for: item), panel.isVisible,
-           control.frame.insetBy(dx: -3, dy: -3).contains(pointer), panel.frame.intersects(control.frame) { return }
+           control.frame.insetBy(dx: -3, dy: -3).contains(pointer), panel.card.intersects(control.frame) { return }
         var hit: InkClose.Item?
-        if reply?.frame.contains(pointer) == true { hit = .reply }
-        else if let temporary, panels[temporary.mark.id]?.frame.contains(pointer) == true { hit = .mark(temporary.mark.id) }
-        else if let note = board.items.last(where: { panels[$0.mark.id]?.frame.contains(pointer) == true && panels[$0.mark.id]?.isVisible == true }) {
+        if reply?.card.contains(pointer) == true { hit = .reply }
+        else if let temporary, panels[temporary.mark.id]?.card.contains(pointer) == true { hit = .mark(temporary.mark.id) }
+        else if let note = board.items.last(where: { panels[$0.mark.id]?.card.contains(pointer) == true && panels[$0.mark.id]?.isVisible == true }) {
             hit = .mark(note.mark.id)
         }
         guard let hit, let panel = panel(for: hit), panel.isVisible, let screen = panel.screen else { closeControl?.hide(); return }
-        let box = InkLayout.closeBox(for: InkLayout.flip(panel.frame), in: InkLayout.flip(screen.visibleFrame))
+        let box = InkLayout.closeBox(for: InkLayout.flip(panel.card), in: InkLayout.flip(screen.visibleFrame))
         if closeControl == nil {
             closeControl = InkClose { [weak self] item in
                 switch item {
@@ -498,7 +646,7 @@ enum InkLayout {
                 }
             }
         }
-        closeControl?.show(hit, frame: InkLayout.flip(box))
+        closeControl?.show(hit, frame: InkLayout.flip(box), look: panel.glass?.look ?? .dark)
     }
 }
 
@@ -526,20 +674,18 @@ enum InkLayout {
         control.title = ""
         control.isBordered = false
         control.wantsLayer = true
-        control.layer?.backgroundColor = InkStyle.glass.withAlphaComponent(0.96).cgColor
         control.layer?.cornerRadius = 12
-        control.layer?.borderWidth = 1
-        control.layer?.borderColor = InkStyle.text.withAlphaComponent(0.4).cgColor
         control.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 11, weight: .bold))
         control.imagePosition = .imageOnly
-        control.contentTintColor = InkStyle.text
         control.target = self
         control.action = #selector(dismiss)
         contentView = control
     }
-    func show(_ item: Item, frame: CGRect) {
+    func show(_ item: Item, frame: CGRect, look: InkLook) {
         if self.item == item, self.frame == frame, isVisible { return }
         self.item = item
+        control.layer?.backgroundColor = look.text.cgColor
+        control.contentTintColor = look.fill
         let label = item == .reply ? "Dismiss reply" : "Erase this drawing"
         control.setAccessibilityLabel(label)
         control.toolTip = label

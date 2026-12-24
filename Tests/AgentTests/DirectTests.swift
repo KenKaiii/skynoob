@@ -2071,6 +2071,77 @@ extension LiveCommandTests {
         #expect(hands.moves.isEmpty)
     }
 
+    @Test func anAnswerIsNotShownInAPauseTheyMayStillGoOnAfter() async throws {
+        // Asked about the words as they came, it is slow. Asked in the pause after them, it has a step to do at once and is writing its answer.
+        let open = Mutex([AsyncThrowingStream<String, any Error>.Continuation]())
+        defer { for writer in open.withLock({ $0 }) { writer.finish() } }
+        let chat = try #require(ChatBrain(ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m"), key: nil) { _ in
+            let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+            let first = open.withLock { $0.append(writer); return $0.count == 1 }
+            if !first { writer.yield(#"data: {"choices":[{"delta":{"content":"key tab\ndone It is open"}}]}"#) }
+            return (200, stream)
+        })
+        let hands = RecordingHands(), log = Log(), screen = ScreenLog()
+        let agent = DirectAgent(brain: chat, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(20), sure: .milliseconds(400),
+                                status: { log.states.append($0) })
+        defer { agent.cancel() }
+        agent.screen = screen; agent.during = true
+        let began = Marks.now
+        agent.ingest(said("next field", at: began, final: false))
+        await wait { !screen.drafts.isEmpty }
+        #expect(hands.moves == [.key("tab")] && screen.drafts == [.done("It is open")])
+        #expect(Marks.now - began >= 0.4)
+    }
+
+    /// A longer job, then a question. Its answer is on the screen while it is asked whether the job goes on; `later` answers from then on.
+    private func checking(_ screen: ScreenLog, _ log: Log,
+                          later: @escaping @Sendable (String) -> AsyncThrowingStream<String, any Error>) async throws -> (agent: DirectAgent, asked: () -> Int) {
+        let calls = Mutex(0), counter = { @Sendable in calls.withLock { $0 } }
+        let chat = try #require(ChatBrain(ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m"), key: nil) { request in
+            let first = [#"key tab\nkey return\nkey down\ndone"#, "done Tuesday it is"], call = calls.withLock { $0 += 1; return $0 }
+            guard call > first.count else { return (200, lines([#"data: {"choices":[{"delta":{"content":"\#(first[call - 1])"}}]}"#, "data: [DONE]"])) }
+            return (200, later(String(decoding: request.httpBody ?? Data(), as: UTF8.self)))
+        })
+        let agent = DirectAgent(brain: chat, hands: RecordingHands(), eyes: { shot }, calm: { _, _ in }, quiet: .milliseconds(5), lull: .milliseconds(20),
+                                status: { log.states.append($0) })
+        agent.memory = SessionMemory(); agent.screen = screen; agent.seesThrough = true; agent.during = true; agent.asksAhead = false
+        agent.submit("do it")
+        await wait { log.ended }
+        log.states = []
+        return (agent, counter)
+    }
+
+    @Test func otherWordsForAnAnswerOnTheScreenAreNotDrawnOverIt() async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream(), screen = ScreenLog(), log = Log()
+        let (agent, asked) = try await checking(screen, log) { _ in stream }
+        defer { writer.finish(); agent.cancel() }
+        agent.submit("what day is it")
+        await wait { asked() == 3 }
+        writer.yield(#"data: {"choices":[{"delta":{"content":"done It is Tuesday"}}]}"#)
+        try await Task.sleep(for: .milliseconds(80))
+        writer.yield(#"data: {"choices":[{"delta":{"content":" today"}}]}"#)
+        writer.yield("data: [DONE]"); writer.finish()
+        await wait { log.ended }
+        #expect(log.states.last == .finished("Tuesday it is") && screen.answers.filter { !$0.isEmpty } == ["Tuesday it is"])
+        #expect(!screen.drafts.contains { if case .done(let text, _) = $0 { text.hasPrefix("It is") } else { false } })
+    }
+
+    /// New words take the answer off the screen: what is said to them is shown, and a bare end puts the answer back.
+    @Test(arguments: [("done It is noon", "It is noon"), ("done", "Tuesday it is")])
+    func whatIsAskedDuringTheCheckGetsItsOwnAnswer(reply: String, shown: String) async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream(), screen = ScreenLog(), log = Log()
+        let (agent, asked) = try await checking(screen, log) { body in
+            body.contains("what time") ? lines([#"data: {"choices":[{"delta":{"content":"\#(reply)"}}]}"#, "data: [DONE]"]) : stream
+        }
+        defer { writer.finish(); agent.cancel() }
+        let start = Marks.now
+        agent.ingest(said("what day is it", at: start))
+        await wait { asked() == 3 }
+        agent.ingest(said("and what time is it", at: start + 2))
+        await wait { log.ended }
+        #expect(log.states.last == .finished(shown) && screen.answers.filter { !$0.isEmpty } == ["Tuesday it is", shown])
+    }
+
     @Test func streamedLabelsAndMultilineAnswersNeverBecomeKeystrokes() async throws {
         for picker in [false, true] {
             let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()

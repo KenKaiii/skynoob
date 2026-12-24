@@ -177,6 +177,22 @@ private struct Writer: Brain {
         #expect(sent.withLock { $0 } == text)
     }
 
+    /// Where typing begins is read once, after a shortcut before it has been taken in: select all moves the caret.
+    @MainActor @Test func whereTypingBeginsIsReadOnceTheShortcutBeforeItIsTakenIn() async throws {
+        let app = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
+        let hands = Hands(proofs: true)
+        var read = [Double]()
+        hands.prove = { _ in read.append(Marks.now); return nil }
+        hands.changeTask(to: app.processIdentifier)
+        try await Reach.$deliver.withValue({ _, _ in true }, operation: {
+            _ = try await hands.perform(.key("cmd+a"))
+            let sent = Marks.now, type = try hands.typist()
+            #expect(read.isEmpty)
+            for part in ["Quarterly ", "report"] { _ = try await type(part) }
+            #expect(read.count == 1 && read.allSatisfy { $0 - sent >= 0.03 })
+        })
+    }
+
     /// The moment a shortcut needs to be taken in is waited out before the next input, not at the end of the shortcut.
     @MainActor @Test(arguments: [true, false]) func theWaitAfterAShortcutIsPaidOnlyWhenInputFollows(on: Bool) async throws {
         let running = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder")

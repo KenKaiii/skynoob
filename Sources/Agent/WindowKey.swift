@@ -48,6 +48,14 @@ struct WindowKey: Sendable, Equatable {
     static func desktop() -> [WindowKey] {
         visible().filter { $0.pid != getpid() }
     }
+    /// Whether what lies at `point` now is the window that lay there in the picture, and has not moved. Growing at the bottom or the right is no move.
+    static func same(at point: CGPoint, in picture: [WindowKey], as now: [WindowKey]) -> Bool {
+        let then = picture.first { $0.bounds.contains(point) }, now = now.first { $0.bounds.contains(point) }
+        guard let then, let now else { return then == nil && now == nil }
+        // Some apps put up a new window in place of the old one and show the same thing in it.
+        return then.pid == now.pid && (then.id == now.id || (then.level == now.level && then.bounds == now.bounds))
+            && abs(then.bounds.minX - now.bounds.minX) < 1 && abs(then.bounds.minY - now.bounds.minY) < 1
+    }
     func exposed(_ rect: CGRect, in windows: [WindowKey]) -> Bool {
         guard bounds.contains(rect), let i = windows.firstIndex(of: self) else { return false }
         return !windows[..<i].contains { $0.bounds.intersects(rect) }

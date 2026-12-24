@@ -152,6 +152,10 @@ package struct Tuning: Sendable, Equatable {
     /// A follow-up comes with everything the last longer jobs did, a line a step, and looking further back starts with the same list;
     /// off shows an earlier job's first and last steps alone.
     package var deeds = true
+    /// What the owner has plainly ordered is not asked about again, and what does need a yes is asked once, after everything else.
+    package var ordered = true
+    /// An answer on screen stays as first written: only one that may be about a longer job is checked, and it shows once they have stopped talking.
+    package var stands = true
     /// A click a decision model would repeat on the same thing is left to the writer, which can wait for the first one to take effect.
     package var again = true
 
@@ -171,6 +175,20 @@ package struct Tuning: Sendable, Equatable {
     /// that have changed since are dropped. Off: either one starts all of it over.
     package var onward = true
 
+    /// A click or drag planned from a picture gets one new look first when another window lies at its place by now, or that window has moved.
+    package var window = true
+    /// So does a click whose target has gone from its place since the picture: a page that came in late or was loaded again (`Eyes.gone`).
+    package var aim = true
+    /// A question still out when the screen turns into something else after a step is asked again of the new one at once, instead of being heard
+    /// and then found to be about a page that has gone (`Eyes.turned`).
+    package var renew = true
+    /// Typed text is read back from the field, and the model is told when it reads something else (`Proof`).
+    package var proof = true
+    /// The writer is told to note the exact value a later step needs before it leaves the page that shows it.
+    package var facts = true
+    /// The decision model's "done" means that nothing is left to tell either, so a question is not closed before the writer has answered it.
+    package var told = true
+
     package init() {}
     /// How the app worked before any of these existed.
     package static var before: Tuning {
@@ -182,7 +200,8 @@ package struct Tuning: Sendable, Equatable {
         tuning.ahead = true; tuning.caught = false; tuning.listFirst = false; tuning.quality = 0.7; tuning.beside = false; tuning.webp = false
         tuning.history = false; tuning.ready = false; tuning.wide = false; tuning.handed = false; tuning.brisk = false; tuning.whole = false
         tuning.deeds = false; tuning.again = false; tuning.ripe = false; tuning.during = false; tuning.joined = false; tuning.onward = false; tuning.keys = 2; tuning.hints = false
-        tuning.named = false; tuning.instant = false; tuning.missed = false
+        tuning.named = false; tuning.instant = false; tuning.missed = false; tuning.ordered = false; tuning.stands = false
+        tuning.window = false; tuning.aim = false; tuning.renew = false; tuning.proof = false; tuning.facts = false; tuning.told = false
         tuning.cursor = false; tuning.adaptive = false; tuning.forecast = false; tuning.screenLead = false; tuning.dynamic = false
         tuning.prewarm = false; tuning.typing = false; tuning.credit = false; tuning.deadline = false; tuning.wake = false
         tuning.effort = "low"; tuning.early = "low"; tuning.side = 1568
@@ -242,11 +261,19 @@ package struct Tuning: Sendable, Equatable {
             case "brisk": brisk = on
             case "whole": whole = on
             case "deeds": deeds = on
+            case "ordered": ordered = on
+            case "stands": stands = on
             case "again": again = on
             case "ripe": ripe = on
             case "during": during = on
             case "joined": joined = on
             case "onward": onward = on
+            case "window": window = on
+            case "aim": aim = on
+            case "renew": renew = on
+            case "proof": proof = on
+            case "facts": facts = on
+            case "told": told = on
             case "hints": hints = on
             case "sound": sound = on
             case "keys": keys = min(max(Double(pair[1]) ?? keys, 0), 20)

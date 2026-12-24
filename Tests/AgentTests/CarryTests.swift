@@ -18,11 +18,11 @@ private let pick = #"{"answers":{"action":{"choice":"click","confidence":1},"sou
 /// Answers each look in turn after its own delay; the last answer repeats.
 private actor Writer: Brain {
     private var script: [(delay: Int, reply: [Step])]
-    private(set) var asked = 0
+    private(set) var asked = 0, done = [String]()
     init(after delay: Int = 0, _ reply: [Step]) { script = [(delay, reply)] }
     init(script: [(delay: Int, reply: [Step])]) { self.script = script }
     func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
-        asked += 1
+        asked += 1; done = turn.done
         let (delay, reply) = script.count > 1 ? script.removeFirst() : script[0]
         try await Task.sleep(for: .milliseconds(delay))
         return reply
@@ -168,5 +168,97 @@ private actor Writer: Brain {
             #expect(Briefing.instructions(coordinates, once: false).contains("as soon as the requested outcome is clear"))
             #expect(Briefing.instructions(coordinates).contains("If a command is meant to reveal the target, end that reply after the command without done."))
         }
+    }
+}
+
+/// A click planned from a picture that no longer holds.
+@MainActor @Suite struct StrayClickTests {
+    private let aimed = Move.click(target, right: false, count: 1), other = Move.click(CGPoint(x: 600, y: 100), right: false, count: 1)
+
+    private func run(_ replies: [[Step]], gone: @escaping @Sendable (Int) -> Bool, dead: Bool = false) async throws -> (moves: [Move], asked: Int, done: [String]) {
+        let writer = Writer(script: replies.map { (5, $0) }), hands = Hands(), checks = Mutex(0)
+        let agent = DirectAgent(brain: writer, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 8, status: { _ in })
+        agent.gone = { point, _, _ in point == target && gone(checks.withLock { $0 += 1; return $0 }) }
+        agent.missed = { dead }
+        defer { agent.cancel() }
+        agent.submit("open the first one")
+        for _ in 0..<600 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(!agent.busy)
+        return (hands.moves, await writer.asked, await writer.done)
+    }
+
+    /// Neither the click nor anything planned after it goes out; the next picture shows where the thing is now.
+    @Test func aClickWhoseTargetHasGoneWaitsForANewLook() async throws {
+        let end = Step(.done(""))
+        let moved = try await run([[Step(aimed), Step(.key("return")), end], [Step(other), end]], gone: { _ in true })
+        #expect(moved.moves == [other] && moved.asked == 2)
+        let there = try await run([[Step(aimed), Step(.key("return")), end]], gone: { _ in false })
+        #expect(there.moves == [aimed, .key("return")] && there.asked == 1)
+    }
+
+    /// A screen that never rests costs two looks and holds up nothing.
+    @Test func aTargetThatNeverStandsStillIsClickedAfterTwoNewLooks() async throws {
+        let restless = try await run([[Step(aimed), Step(.done(""))]], gone: { _ in true })
+        #expect(restless.moves == [aimed] && restless.asked == 3)
+    }
+
+    /// Opening something slow: nothing had changed when the next picture was taken, so the same click is planned again, and by then it would land on what opened.
+    @Test func aClickIsNotRepeatedOnWhatItOpened() async throws {
+        let late = try await run([[Step(aimed)], [Step(aimed)], [Step(.key("tab")), Step(.done(""))]], gone: { $0 > 1 }, dead: true)
+        #expect(late.moves == [aimed, .key("tab")])
+        // What was said of the first click by then is put right.
+        #expect(late.done.count == 1 && late.done.first?.contains("changed a moment later") == true && late.done.first?.contains("nothing on the screen") == false)
+    }
+
+    /// The page came in while the question about the old one was out: it is asked again at once, once for each step, and the old answer is not used.
+    @Test func aQuestionAboutAPageThatHasGoneIsAskedAgainAtOnce() async throws {
+        let writer = Writer(script: [(5, [Step(aimed)]), (3_000, [Step(aimed)]), (60, [Step(.key("tab")), Step(.done(""))])]), hands = Hands()
+        let agent = DirectAgent(brain: writer, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 8, status: { _ in })
+        agent.turned = { _ in true }
+        defer { agent.cancel() }
+        let began = Marks.now
+        agent.submit("open the first one")
+        for _ in 0..<600 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(hands.moves == [aimed, .key("tab")] && Marks.now - began < 1.5)
+        #expect(await writer.asked == 3)
+    }
+
+    /// “It did not open” is not said once it has.
+    @Test(arguments: [true, false]) func wordsAboutAClickThatDidNothingAreCheckedWhenSomethingCameOfIt(opened: Bool) async throws {
+        let writer = Writer(script: [(5, [Step(aimed)]), (60, [Step(.done("It did not open."))]), (5, [Step(.done("Open."))])]), hands = Hands()
+        let status = Mutex<DirectAgent.Status?>(nil)
+        let agent = DirectAgent(brain: writer, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 8, status: { new in status.withLock { $0 = new } })
+        agent.seesThrough = false
+        // It opens once the second question is out.
+        agent.missed = { if opened { await writer.asked < 2 } else { true } }
+        defer { agent.cancel() }
+        agent.submit("open the first one")
+        for _ in 0..<600 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(status.withLock { $0 } == .finished(opened ? "Open." : "It did not open."))
+    }
+
+    @Test func aPlaceIsGoneByTheAppsOwnWordOrBecauseThePageIsAnotherOne() {
+        func lost(_ held: Bool?, _ share: Double, elsewhere: Bool = false, first: Bool = true, restless: Bool = false) -> Bool {
+            Eyes.lost(held: held, share: share, elsewhere: elsewhere, first: first, restless: restless)
+        }
+        #expect(!lost(true, 1, elsewhere: true) && lost(false, 0.04))
+        #expect(lost(nil, 0.5) && !lost(nil, 0.05, elsewhere: true))
+        // Pausing a video that is playing goes ahead; the same place on another page does not.
+        #expect(!lost(nil, 1, restless: true) && lost(nil, 1, elsewhere: true, restless: true))
+        // What an earlier step of the same plan did to the place was counted on.
+        #expect(!lost(nil, 1, first: false))
+        #expect(Tuning().aim && Tuning().renew && !Tuning("aim=0,renew=0").aim && !Tuning("aim=0,renew=0").renew && !Tuning.before.aim && !Tuning.before.renew)
+    }
+
+    @Test func onlyThePlaceAskedAboutIsCompared() {
+        let display = CGRect(x: 0, y: 0, width: 400, height: 200), blank = [UInt8](repeating: 240, count: 100 * 50)
+        var cells = blank
+        for row in 10..<20 { for column in 20..<40 { cells[row * 100 + column] = 20 } }
+        let before = Sketch(columns: 100, cells: blank), now = Sketch(columns: 100, cells: cells)
+        let whole = before.difference(to: now, in: CGRect(x: 80, y: 40, width: 80, height: 40), of: display)
+        #expect(whole?.cells == 200 && whole?.share == 1)
+        #expect(before.difference(to: now, in: CGRect(x: 200, y: 40, width: 80, height: 40), of: display)?.cells == 0)
+        #expect(before.difference(to: Sketch(columns: 50, cells: blank), in: display, of: display) == nil)
+        #expect(before.difference(to: now, in: CGRect(x: 900, y: 0, width: 10, height: 10), of: display) == nil)
     }
 }

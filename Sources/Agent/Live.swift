@@ -274,7 +274,7 @@ package final class LiveBrain: Brain, Sendable {
         let tuning = tuning
         return (preset.mode == .tool ? Self.preface : "") + Briefing.instructions(
             preset.coordinates, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
-            whole: tuning.whole, during: tuning.during)
+            whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered)
     }
     private func make() -> LiveSession {
         let session = LiveSession(model: preset.model, key: key, instructions: instructions, mode: preset.mode, frames: preset.frames, manual: preset.manual)

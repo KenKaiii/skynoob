@@ -136,7 +136,8 @@ extension InkTests {
         let point = CGPoint(x: display.midX * 0.6, y: display.midY)
         let screen = ScreenInk()
         defer { screen.clear() }
-        screen.draft(.done("Hello", near: point), on: display, over: [])
+        // One line shows once it is whole, so the draft that is closed here is a longer one.
+        screen.draft(.done(String(repeating: "Hello ", count: 40), near: point), on: display, over: [])
         let frame = try #require(screen.replyFrame)
         screen.hover(at: .zero)
         #expect(screen.closeControl?.isVisible != true)
@@ -160,6 +161,84 @@ extension InkTests {
         #expect(!close.isVisible && screen.hasReply)
         screen.clear()
         #expect(!screen.hasReply && !close.isVisible)
+    }
+
+    @Test @MainActor func theModelHearsThatItsAnswerWasClosedUntilTheNextOneShows() {
+        _ = NSApplication.shared
+        let screen = ScreenInk()
+        defer { screen.clear() }
+        let display = CGDisplayBounds(CGMainDisplayID())
+        screen.answer("Three left", on: display, asking: false)
+        #expect(screen.inventory.isEmpty)
+        screen.dismissReply()
+        screen.resetReply()
+        #expect(screen.inventory == "the user closed your last answer")
+        screen.answer("Two left", on: display, asking: false)
+        #expect(screen.inventory.isEmpty)
+        screen.answer("Send it?", on: display, asking: true)
+        screen.dismissReply()
+        #expect(screen.inventory.isEmpty)
+    }
+
+    @Test @MainActor func onlyAQuestionNamesTheKeyThatSaysYes() {
+        _ = NSApplication.shared
+        let screen = ScreenInk()
+        defer { screen.clear() }
+        let display = CGDisplayBounds(CGMainDisplayID())
+        screen.answer("Send it?", on: display, asking: true)
+        #expect(screen.replyText == "Send it?")
+        screen.yesKey = "Tab"
+        screen.answer("Send it?", on: display, asking: true)
+        #expect(screen.replyText?.hasPrefix("Send it?") == true && screen.replyText?.hasSuffix("Tab for yes") == true)
+        screen.answer("Sent", on: display, asking: false)
+        #expect(screen.replyText == "Sent")
+        // Only the key's own name is drawn as one.
+        let caption = KeyLayout.caption("tab", "for yes", font: InkStyle.replyFont)
+        var keys = [String]()
+        caption.enumerateAttribute(KeyLayout.mark, in: NSRange(location: 0, length: caption.length)) { mark, range, _ in
+            if mark != nil { keys.append((caption.string as NSString).substring(with: range)) }
+        }
+        #expect(caption.string == "\ntab for yes" && keys == ["tab"])
+        screen.quiet = true
+        screen.answer("Send it?", on: display, asking: true)
+        #expect(screen.replyText == "Send it?")
+    }
+
+    @Test @MainActor func anAnswerBeingWrittenKeepsItsPlaceAndOneLineShowsOnceItIsWhole() throws {
+        _ = NSApplication.shared
+        let screen = ScreenInk()
+        defer { screen.clear() }
+        let display = CGDisplayBounds(CGMainDisplayID()), point = CGPoint(x: display.midX * 0.6, y: display.midY)
+        screen.draft(.done("It is four", near: point), on: display, over: [])
+        #expect(!screen.hasReply)
+        screen.answer("It is four degrees", on: display, near: point, asking: false)
+        #expect(screen.replyText == "It is four degrees")
+        screen.resetReply()
+        let text = String(repeating: "one two three ", count: 30)
+        var frames = [CGRect]()
+        for length in [120, 200, 300, 400] {
+            screen.draft(.done(String(text.prefix(length)), near: point), on: display, over: [])
+            frames.append(try #require(screen.replyFrame))
+            #expect(screen.replyText.map { text.hasPrefix($0 + " ") } == true)
+        }
+        screen.answer(text, on: display, near: point, asking: false)
+        frames.append(try #require(screen.replyFrame))
+        #expect(Set(frames.map(\.minX)).count == 1 && Set(frames.map(\.maxY)).count == 1 && Set(frames.map(\.width)).count == 1)
+        #expect(try #require(frames.last).height > frames[0].height)
+    }
+
+    @Test @MainActor func aCardIsTheOppositeOfWhatLiesBehindItAndAQuestionIsGold() {
+        #expect(InkLook.over([20, 30, 90], asking: false) == .light)
+        #expect(InkLook.over([240, 250, 90], asking: false) == .dark)
+        #expect(InkLook.over([20], asking: true) == .question && InkLook.over(nil, asking: true) == .question)
+        for look in [InkLook.dark, .light, .question] {
+            let values = [look.fill, look.text].compactMap { $0.usingColorSpace(.sRGB) }.map { color in
+                zip([color.redComponent, color.greenComponent, color.blueComponent], [0.2126, 0.7152, 0.0722]).reduce(0.05) { sum, part in
+                    sum + part.1 * (part.0 <= 0.04045 ? part.0 / 12.92 : pow((part.0 + 0.055) / 1.055, 2.4))
+                }
+            }
+            #expect(values.count == 2 && (values.max() ?? 0) / (values.min() ?? 1) > 7)
+        }
     }
 
     @Test @MainActor func closingAStreamingLabelDoesNotClearOthersOrBringItBack() throws {

@@ -4,7 +4,7 @@ import CoreGraphics
 /// The model is told so and decides; no click is refused.
 struct Circling {
     static let between = "You went back and forth between the same two places and changed nothing at either. Going there again shows the same. "
-        + "Decide from what you have seen: take a step that changes something, or try another way."
+        + "Decide from what you have seen: take a step that changes something, or try another way. If a later step needs something you read at one of them, write note with it there before you leave."
     // A stepper or a “Next” button is pressed again for good reason, so this one leaves it open.
     static let again = "That is the third click in a row on this same place, each after a new look. If the picture did not change, clicking there does nothing: "
         + "check what is really under that point and whether it still needs doing, then try another way or go on with the rest."

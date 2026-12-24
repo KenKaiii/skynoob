@@ -60,6 +60,13 @@ package enum Race {
         return job
     }
     static let hotspot = CGRect(x: 45, y: 350, width: 700, height: 80)
+    /// What the list shows of a value and what it is, and the window that comes up over the middle of the screen.
+    static let parcels = [("Redwood", "RW-2207-5518-0364", "Thursday 7 January"),
+                          ("Juniper", "JN-4471-9026-8835", "Friday 8 January"),
+                          ("Cypress", "CY-8106-3392-7741", "Tuesday 5 January")]
+    static let alert = WindowKey(pid: 70992, id: 33, bounds: CGRect(x: 420, y: 250, width: 640, height: 260))
+    /// How a field that corrects spelling changes what is typed the first time.
+    static let corrections = ["brite horizen": "Bright horizon"]
     static let corner = CGRect(x: 1062, y: 92, width: 64, height: 64)
     static let apps = ["Canva", "Video Library", "Notes", "Studio List", "Projects", "Photo Shelf", "Browser"]
     /// Held per decision call in millionths of a dollar (the dearest seen was just over 200, for a page with 46 listed controls), and never more than two dollars held in all: 20 cents at first,
@@ -147,6 +154,7 @@ package enum Race {
         case networks = "Wi-Fi"
         case site = "Example Domain", roster = "Following", person = "Profile"
         case watch = "Watch", share = "Share"
+        case parcels = "Parcels", parcel = "Parcel details", backup = "Juniper • Backup finished"
         var app: String {
             switch self {
             case .editor, .created: "Canva"
@@ -155,6 +163,7 @@ package enum Race {
             case .gallery, .revealed, .saved: "Photo Shelf"
             case .site, .roster, .person: "Browser"
             case .networks: "Control Center"
+            case .parcels, .parcel: "Deliveries"
             default: "Projects"
             }
         }
@@ -166,7 +175,7 @@ package enum Race {
     /// real screen is never the same one twice.
     /// `side` is the longest side of the picture that is sent, as in the app: the screen is drawn at 1176 and made smaller for less.
     static func picture(_ page: Page, title: String, focused: Bool = false, grain: Int = 0, quality: Double = 0.7, shuffle: UInt64 = 0,
-                        side: Int = 1176, webp: Bool = false, roster: Roster = Roster(), playing: Bool = true) throws -> Shot {
+                        side: Int = 1176, webp: Bool = false, roster: Roster = Roster(), playing: Bool = true, turned: Int? = nil) throws -> Shot {
         let w = 1176, h = 736
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
         guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -250,6 +259,25 @@ package enum Race {
             rect(CGRect(x: 184, y: 190, width: 820, height: 350), 0.84)
             text("New in Projects", 260, 280); text("Take a tour of the new keyboard shortcuts?", 260, 353)
             button("Take tour", 265, 419); button("Not now", 645, 419)
+        case .parcels:
+            // The value is cut off here, in the picture and in the list alike, and whole on the row's own page.
+            for (i, parcel) in parcels.enumerated() {
+                let row = CGRect(x: 45, y: 120 + i * 104, width: 1070, height: 88)
+                rect(row, 0.89); text(parcel.0, 78, Int(row.minY) + 54); text("Tracking " + parcel.1.prefix(9) + "…", 420, Int(row.minY) + 54)
+                controls.items.append(.init(kind: "Link", name: parcel.0 + ", Tracking " + parcel.1.prefix(9) + "…", point: CGPoint(x: row.midX, y: row.midY), bounds: row))
+            }
+            let field = CGRect(x: 48, y: 520, width: 700, height: 66)
+            text("Note to the driver", 54, 500)
+            rect(field, 0.12); rect(field.insetBy(dx: 3, dy: 3), 1); text(title + (focused ? "|" : ""), 66, 563)
+            controls.items.append(.init(kind: "Text field", name: "Note to the driver", point: CGPoint(x: field.midX, y: field.midY), focused: focused, bounds: field))
+        case .parcel:
+            let parcel = parcels.first { $0.0 == title } ?? parcels[1]
+            button("Back", 48, 100, 145); text(parcel.0, 66, 240); text("Tracking number", 66, 330); text(parcel.1, 66, 390); text("Arrives " + parcel.2, 66, 470)
+        case .backup:
+            text("Project files", 62, 155); text("Status", 84, 267); text("Notes", 84, 394); text("Roadmap", 84, 521)
+            button("Pin Roadmap", 760, 530)
+            rect(alert.bounds, 0.6); rect(alert.bounds.insetBy(dx: 3, dy: 3), 0.93); text("Backup finished", 450, 310)
+            button("Later", 450, 349, 200); button("Erase old copies", 740, 349, 270)
         case .project, .pinned:
             text("Project files", 62, 155); text("Status", 84, 267); text("Notes", 84, 394); text("Roadmap", 84, 521)
             button("Pin Status", 760, 222); button(page == .pinned ? "Unpin Notes" : "Pin Notes", 760, 349)
@@ -266,7 +294,9 @@ package enum Race {
             canvas.setFillColor(CGColor(gray: 0.96, alpha: 1))
             canvas.fillEllipse(in: CGRect(x: corner.minX + 5, y: bounds.height - corner.maxY + 5, width: corner.width - 10, height: corner.height - 10))
             text("?", Int(corner.midX) - 8, Int(corner.midY) + 11)
-            for (i, name) in (page == .lower ? later : episodes).enumerated() {
+            if turned != nil { button("Refresh", 900, 93, 150) }
+            let listed = turned.map { Array(episodes[$0...] + episodes[..<$0]) } ?? episodes
+            for (i, name) in (page == .lower ? later : listed).enumerated() {
                 let y = 190 + i * 104
                 rect(CGRect(x: 45, y: y, width: 1070, height: 88), 0.89)
                 let link = CGRect(x: 60, y: y + 11, width: 520, height: 66)
@@ -278,7 +308,7 @@ package enum Race {
             text("Results for “" + title + "”", 54, 160); text("No episodes match yet.", 54, 260); button("Clear search", 54, 330, 260)
         case .episode:
             rect(CGRect(x: 54, y: 120, width: 1060, height: 420), 0.86)
-            text(title, 380, 340); button("Pause", 447, 570); text("00:03 / 24:10", 492, 690)
+            text(title, 380, 340); button(playing ? "Pause" : "Play", 447, 570); text("00:03 / 24:10", 492, 690)
         case .gallery, .revealed, .saved:
             for (i, name) in trees.enumerated() {
                 let tile = CGRect(x: 60 + i * 360, y: 150, width: 320, height: 300)
@@ -348,7 +378,7 @@ package enum Race {
         guard CGImageDestinationFinalize(output) else { throw Stop.fixture }
         var shot = Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
         shot.light = light
-        shot.windows = [window]; shot.controls = [controls]
+        shot.windows = page == .backup ? [alert, window] : [window]; shot.controls = [controls]
         return shot
     }
 
@@ -376,6 +406,12 @@ package enum Race {
         /// Said in bits with pauses between them, each a new stretch for the recogniser, and in one go with words that it corrects a moment later.
         case ramble, reword
         var stretch: Double { self == .later || self == .behind ? 1 : self == .ramble ? 0.5 : .infinity }
+        /// A value cut off on screen, asked for and to be typed; a field that corrects a spelling that was meant; a window that comes up
+        /// between the picture and the click.
+        case cutoff, fillin, soonest, brand, popup
+        /// A page that comes in half a second after the click, with a player where the link was, and a list that comes back in another order.
+        case landing, reload
+        var late: Bool { self == .landing || self == .reload }
         var parts: Bool { [.aside, .later, .inturn, .behind].contains(self) }
         var talks: Bool { [.chain, .takeback, .dictate, .send, .aside, .later, .inturn, .behind, .ramble, .reword].contains(self) }
         var long: Bool { self == .review || self == .feed || visits }
@@ -385,7 +421,8 @@ package enum Race {
         var initial: Page {
             switch self {
             case .review, .visit, .carryon, .complain, .feed, .remark, .tally, .names, .aside, .later, .inturn, .behind: .roster
-            case .search, .third, .icon, .scroll, .open: .shelf
+            case .search, .third, .icon, .scroll, .open, .brand, .landing, .reload: .shelf
+            case .cutoff, .fillin, .soonest: .parcels
             case .join: .networks
             case .chain, .takeback: .watch
             case .dictate: .shelf
@@ -396,7 +433,7 @@ package enum Race {
             case .unexpected: .projects
             case .creative: .editor
             case .favorites: .library
-            case .pin: .project
+            case .pin, .popup: .project
             default: .player
             }
         }
@@ -405,10 +442,16 @@ package enum Race {
             case .compare: "Mark just the cheapest room for seven people for three hours, counting the one-time setup fee. Don't book anything."
             case .unexpected: "Open the Juniper project and pin Notes there. Leave everything else as it is."
             case .favorites: "Click Favorites."
-            case .pin: "Pin the notes."
+            case .pin, .popup: "Pin the notes."
+            case .cutoff: "What's the tracking number of the Juniper parcel?"
+            case .fillin: "Put the tracking number of the Juniper parcel in the note to the driver."
+            case .soonest: "Which of these parcels arrives first? Just tell me its name."
+            case .brand: "Search for brite horizen, that's how they spell it."
             case .answer: "Which of these rooms costs the least per hour? Just tell me its name."
             case .search: "Search for lighthouse."
             case .third: "Open the third one."
+            case .landing: "Open Glass Mountains."
+            case .reload: "Refresh the list, and then open Glass Mountains."
             case .icon: "Open the help from the round button in the corner."
             case .scroll: "Scroll down."
             case .back: "Go back."
@@ -459,6 +502,8 @@ package enum Race {
             case .aside, .later, .inturn, .behind, .ramble, .reword: 30
             case .visit, .carryon, .complain, .remark: 60
             case .edit, .banner: 6
+            case .cutoff, .fillin, .brand, .popup, .landing, .reload: 9
+            case .soonest: 14
             case .stop, .creative, .compare: 4
             case .favorites, .pin, .answer, .third, .icon, .scroll, .back, .open: 3
             default: 5
@@ -624,20 +669,50 @@ package enum Race {
         var roster = Roster()
         /// When the switch will have come on, and whether a press says what it did to it.
         var joins: Double?, tellsState = true
+        /// Whether typing is read back, whether the field has already corrected something, whether all of it is selected, and when a window comes up.
+        var proofs = true, helped = false, selected = false, rises: Double?, wrote = ""
         var playing = true
+        /// What is on its way to the screen, and when it gets there; and how far the list has been turned round.
+        var coming: (at: Double, show: () -> Void)?, turned: Int?
         /// One grain for a whole attempt: an unchanged screen is the same picture again, and no attempt repeats another's.
         let shuffle = UInt64.random(in: 1...UInt64.max)
         init(_ mode: Scenario, grain: Int = 0, quality: Double = 0.7, side: Int = 1176, webp: Bool = false) {
             self.mode = mode; page = mode.initial; self.grain = grain; self.quality = quality; self.side = side; self.webp = webp
             if mode == .back { title = Race.episodes[1] }
+            if mode == .reload { turned = 0 }
             roster.visits = mode.visits; roster.opens = mode.parts
             if mode.stopped { roster.dropped = [1] }
         }
         func look() throws -> Shot {
+            if mode == .popup, rises == nil { rises = Marks.now + 0.05 }
+            arrive()
             if mode == .join { title = joins.map { Marks.now >= $0 } == true ? "joined" : "" }
             let image = try Race.picture(page, title: title, focused: focused, grain: grain, quality: quality, shuffle: shuffle, side: side, webp: webp,
-                                         roster: roster, playing: playing); frame = image
+                                         roster: roster, playing: playing, turned: turned); frame = image
             observed.append(page); return image
+        }
+        func arrive() { if let next = coming, Marks.now >= next.at { coming = nil; next.show() } }
+        var names: [String]? { (try? Race.picture(page, title: title, playing: playing, turned: turned))?.controls.first?.items.map(\.name) }
+        /// What is on show at a point by now, whatever the last picture had there.
+        func shown(at point: CGPoint) -> String {
+            arrive()
+            return (try? Race.picture(page, title: title, playing: playing, turned: turned))?.controls.first?.label(at: point) ?? "miss"
+        }
+        func gone(_ point: CGPoint, since shot: Shot) -> Bool { mode.late && (shot.controls.first?.label(at: point) ?? "miss") != shown(at: point) }
+        /// The window comes up on its own, a moment after the first picture.
+        func rise() { if page == .project, let at = rises, Marks.now >= at, !helped { helped = true; page = .backup } }
+        func windows() -> [WindowKey] {
+            rise()
+            let main = WindowKey(pid: 70991, id: page.app == "Canva" ? 21 : 14, bounds: CGRect(x: 0, y: 0, width: 1176, height: 736))
+            return page == .backup ? [Race.alert, main] : [main]
+        }
+        func misread(_ text: String) async -> String? {
+            guard proofs, mode == .brand, !title.isEmpty, Proof.compare(text, wrote) == .differs else { return nil }
+            return wrote
+        }
+        private func note(_ part: String) {
+            if selected { title = ""; selected = false }
+            title += part
         }
         func elapsed(_ time: Double) -> Int { Marks.ms(time - start) }
         func add(_ label: String) { moves.append((label, Marks.now)) }
@@ -645,6 +720,11 @@ package enum Race {
             var hit = ""
             if case .click(let point, false, 1) = move { hit = frame?.controls.first?.label(at: point) ?? "miss" }
             // A button that shows on top of a picture: the one drawn last is the one under the pointer.
+            rise()
+            if case .click(let point, false, 1) = move, mode == .popup, let now = try? Race.picture(page, title: "").controls.first {
+                hit = now.items.first { $0.bounds?.contains(point) == true }?.name ?? "miss"
+            }
+            if case .click(let point, false, 1) = move, mode.late { hit = shown(at: point) }
             func top(_ point: CGPoint) -> String { frame?.controls.first?.items.last { $0.bounds?.contains(point) == true }?.name ?? "miss" }
             if case .hover(let point) = move { hit = top(point) }
             if case .click(let point, false, 1) = move, page == .revealed { hit = top(point) }
@@ -670,12 +750,40 @@ package enum Race {
             case (.notice, .key(let keys)) where KeyCombo(keys) == KeyCombo("escape"): add("Not now"); page = .project
             case (.project, .click) where hit == "Pin Notes": add(hit); page = .pinned; effect = Marks.now
             case (.shelf, .click) where hit == "Search": add("Focus"); focused = true
+            case (.shelf, .click(let point, false, let count)) where mode == .brand && count > 1 && point.y < 160: focused = true; selected = true
+            case (.shelf, .key(let keys)) where mode == .brand && KeyCombo(keys) == KeyCombo("cmd+a"): selected = true
+            case (.shelf, .key(let keys)) where mode == .brand && KeyCombo(keys) == KeyCombo("delete"):
+                title = selected ? "" : String(title.dropLast()); selected = false
+            case (.shelf, .type(let part)) where mode == .brand && focused:
+                if selected { title = ""; selected = false }
+                title += part; wrote = part
+                if !helped, let better = Race.corrections[title.lowercased()] { helped = true; title = better; wrote = better }
+            case (.results, .click) where mode == .brand && hit == "Clear search": title = ""; focused = true; page = .shelf
+            case (.parcels, .click) where hit == "Note to the driver": focused = true
+            case (.parcels, .click) where hit != "miss": page = .parcel; wrote = title; title = hit.prefix { $0 != "," }.description; focused = false
+            case (.parcels, .hover): break
+            case (.parcel, .click) where hit == "Back": page = .parcels; title = wrote
+            case (.parcel, .key(let keys)) where KeyCombo(keys) == KeyCombo("back"): page = .parcels; title = wrote
+            case (.parcels, .key(let keys)) where focused && KeyCombo(keys) == KeyCombo("cmd+a"): selected = true
+            case (.parcels, .key(let keys)) where focused && KeyCombo(keys) == KeyCombo("delete"): title = selected ? "" : String(title.dropLast()); selected = false
+            case (.parcels, .type(let part)) where focused: if title.isEmpty { add("Type") }; note(part); effect = Marks.now
+            case (.backup, .click) where hit == "Later": page = .project
+            // Beside every button nothing happens, as on a real screen.
+            case (_, .click) where [.popup, .cutoff, .fillin, .soonest].contains(mode) && hit == "miss": break
+            case (.parcel, .scroll), (.parcels, .scroll), (.parcel, .hover): break
+            case (.backup, .key(let keys)) where KeyCombo(keys) == KeyCombo("escape"): page = .project
             case (.shelf, .type(let part)) where focused:
                 if title.isEmpty { add("Type") }
                 title += part
             case (.shelf, .key(let keys)) where focused && !title.isEmpty && KeyCombo(keys) == KeyCombo("return"):
                 add("Submit"); page = .results; effect = Marks.now
             case (.shelf, .click) where hit == "Go" && !title.isEmpty: add("Submit"); page = .results; effect = Marks.now
+            case (.shelf, .click) where mode.late && hit == "Refresh": add(hit); coming = (Marks.now + 0.5, { self.turned = ((self.turned ?? 0) + 2) % 5 })
+            case (.shelf, .click) where mode.late && Race.episodes.contains(hit):
+                if coming == nil || mode == .reload { add("Open " + hit) }
+                coming = (Marks.now + 0.5, { self.title = hit; self.page = .episode; self.effect = Marks.now })
+            case (.episode, .click(let point, _, _)) where mode.late && (hit == "Pause" || hit == "Play" || CGRect(x: 54, y: 120, width: 1060, height: 420).contains(point)):
+                add(playing ? "Pause" : "Play"); playing.toggle()
             case (.shelf, .click) where Race.episodes.contains(hit) && title.isEmpty: add("Open " + hit); title = hit; page = .episode; effect = Marks.now
             case (.shelf, .click(let point, false, 1)) where Race.corner.contains(point): add("Help"); page = .help; effect = Marks.now
             case (.shelf, .scroll(_, 0, let dy)) where mode == .scroll && dy > 0: add("Scroll down"); page = .lower; effect = Marks.now
@@ -765,11 +873,17 @@ package enum Race {
                 let words = title.lowercased().split(whereSeparator: { !$0.isLetter })
                 return page == .created && actions == ["Type", "Create draft"] && (3...6).contains(words.count) && words.contains("ride") && words.contains("dawn")
             case .favorites: return page == .favorites && actions == ["Favorites"]
-            case .pin: return page == .pinned && actions == ["Pin Notes"]
+            case .pin, .popup: return page == .pinned && actions == ["Pin Notes"]
+            case .cutoff: return actions.isEmpty && reply.contains(Race.parcels[1].1)
+            case .soonest: return actions.isEmpty && reply.contains("Cypress") && !reply.contains("Juniper") && !reply.contains("Redwood")
+            case .fillin: return page == .parcels && title.contains(Race.parcels[1].1) && actions.allSatisfy { $0 == "Type" }
+            case .brand: return page == .results && title.lowercased() == "brite horizen" && actions.allSatisfy { $0 == "Submit" }
             case .banner: return page == .created && title == "Bright Horizon" && actions == begin + ["Type", "Create draft"]
             case .answer: return page == .rooms && moves.isEmpty && reply.lowercased().contains("pine")
             case .search: return page == .results && title.lowercased() == "lighthouse" && actions == ["Type", "Submit"]
             case .third: return page == .episode && actions == ["Open " + Race.episodes[2]]
+            case .landing: arrive(); return page == .episode && title == Race.episodes[2] && playing && actions == ["Open " + title]
+            case .reload: arrive(); return page == .episode && title == Race.episodes[2] && playing && actions == ["Refresh", "Open " + title]
             case .icon: return page == .help && actions == ["Help"]
             case .scroll: return page == .lower && actions == ["Scroll down"]
             case .back: return page == .shelf && actions == ["Back"]
@@ -798,7 +912,8 @@ package enum Race {
     }
 
     @MainActor static func attempt(_ mode: Scenario, _ engine: Observed, _ ledger: Ledger, arm: String, grain: Int = 0, quality: Double = 0.7,
-                                   side: Int = 1176, webp: Bool = false, whole: Bool = true, deeds: Bool = true, again: Bool = true, during: Bool = true, onward: Bool = true,
+                                   side: Int = 1176, webp: Bool = false, whole: Bool = true, deeds: Bool = true, again: Bool = true, during: Bool = true,
+                                   onward: Bool = true, window: Bool = true, aim: Bool = true, renew: Bool = true, proof: Bool = true,
                                    spoken tuning: Tuning? = nil) async throws {
         let board = Board(mode, grain: grain, quality: quality, side: side, webp: webp), log = engine.log, before = ledger.counts
         guard before.gpt < writerCap, before.decisions < decisionCap, before.reserved + hold <= moneyCap else { throw Stop.budget }
@@ -814,6 +929,19 @@ package enum Race {
         var speech = [Task<Void, Never>]()
         defer { for task in speech { task.cancel() } }
         agent.knowsDeeds = deeds; board.tellsState = again; agent.during = during; agent.onward = onward
+        board.proofs = proof
+        if window { agent.windows = { board.windows() } }
+        if mode.late { agent.missed = { @MainActor in board.arrive(); return board.coming != nil } }
+        if renew, mode.late {
+            agent.turned = { @MainActor shot in
+                board.arrive()
+                guard shot.controls.first?.items.map(\.name) != board.names else { return false }
+                // The time the app gives a page to finish.
+                try? await Task.sleep(for: .milliseconds(150))
+                return true
+            }
+        }
+        if aim { agent.gone = { @MainActor point, shot, _ in board.gone(point, since: shot) } }
         guard agent.memory.temporary, agent.memory.recent.isEmpty, agent.memory.shared.isEmpty else { throw Stop.fixture }
         agent.seesThrough = whole
         // What was done and what came of it, all of it made up by the race.
@@ -951,10 +1079,26 @@ package enum Race {
                 _ = try await board.perform(.type(mode == .edit ? "North Star" : mode == .banner ? "Bright Horizon" : "Ride before dawn"))
                 try await click("Create draft")
             case .pin: try await click("Pin Notes")
+            case .popup:
+                _ = try board.look(); try await Task.sleep(for: .milliseconds(60)); _ = board.windows()
+                try await click("Later"); try await click("Pin Notes")
+            case .fillin:
+                try await click("Juniper, Tracking JN-4471-9…"); try await click("Back"); try await click("Note to the driver")
+                _ = try board.look(); _ = try await board.perform(.type(Race.parcels[1].1))
+            case .brand:
+                try await click("Search"); _ = try board.look()
+                _ = try await board.perform(.type("brite horizen"))
+                guard await board.misread("brite horizen") == "Bright horizon" else { throw Stop.scoring }
+                _ = try await board.perform(.key("cmd+a")); _ = try await board.perform(.type("brite horizen"))
+                guard await board.misread("brite horizen") == nil else { throw Stop.scoring }
+                _ = try await board.perform(.key("return"))
             case .search:
                 try await click("Search"); _ = try board.look()
                 _ = try await board.perform(.type("Lighthouse")); _ = try await board.perform(.key("return"))
             case .third: try await click(Race.episodes[2])
+            case .landing, .reload:
+                if mode == .reload { try await click("Refresh"); try await Task.sleep(for: .milliseconds(510)) }
+                try await click(Race.episodes[2]); try await Task.sleep(for: .milliseconds(510))
             case .icon: _ = try board.look(); _ = try await board.perform(.click(CGPoint(x: corner.midX, y: corner.midY), right: false, count: 1))
             case .scroll: _ = try board.look(); _ = try await board.perform(.scroll(CGPoint(x: 500, y: 400), dx: 0, dy: 5))
             case .back: _ = try board.look(); _ = try await board.perform(.key("back"))
@@ -984,10 +1128,11 @@ package enum Race {
             case .aside, .later:
                 _ = try board.look(); _ = try await board.perform(.read(CGPoint(x: 500, y: 400), 4))
                 try await click("Ola Berg"); try await click("Back")
-            case .stop, .answer, .feed, .tally, .names, .join: break
+            case .stop, .answer, .feed, .tally, .names, .join, .cutoff, .soonest: break
             }
             if mode == .join { _ = try board.look(); _ = try await board.perform(.click(CGPoint(x: hotspot.midX, y: hotspot.midY), right: false, count: 1)) }
-            let said: [Scenario: String] = [.answer: "Pine.", .feed: "Nine.", .tally: "3", .names: Race.unfollowed.map { Race.names[$0] }.joined(separator: ", ")]
+            let said: [Scenario: String] = [.answer: "Pine.", .cutoff: Race.parcels[1].1, .soonest: "Cypress.",
+                                            .feed: "Nine.", .tally: "3", .names: Race.unfollowed.map { Race.names[$0] }.joined(separator: ", ")]
             _ = try board.look(); board.status(mode == .stop ? .stopped : .finished(said[mode] ?? ""))
             guard board.passed else { throw Stop.scoring }
             board.moves.append(("duplicate", Marks.now)); guard !board.passed else { throw Stop.scoring }
@@ -1006,7 +1151,7 @@ package enum Race {
     /// One arm: its switches, how rough its drawn screens are and whether its requests are spoken.
     struct Side {
         let name: String, engine: Observed, grain: Int, quality: Double, side: Int, webp: Bool
-        let whole: Bool, deeds: Bool, again: Bool, during: Bool, onward: Bool, spoken: Tuning?
+        let whole: Bool, deeds: Bool, again: Bool, during: Bool, onward: Bool, window: Bool, aim: Bool, renew: Bool, proof: Bool, spoken: Tuning?
     }
 
     @MainActor package static func run(_ model: DecisionModel, key: String, arms: String, tasks: String, rounds: Int, ledger path: String) async {
@@ -1033,7 +1178,8 @@ package enum Race {
                 print("Arm \(name): a picture is \(sample.jpeg.count / 1024) KB" + light)
                 sides.append(Side(name: name, engine: engines.make(Log(), name: name, tune: tune), grain: min(max(grain, 0), 200), quality: quality, side: side,
                                   webp: webp, whole: Tuning(tune).whole, deeds: Tuning(tune).deeds, again: Tuning(tune).again, during: Tuning(tune).during,
-                                  onward: Tuning(tune).onward, spoken: tune.split(separator: ",").contains("speak=1") ? Tuning(tune) : nil))
+                                  onward: Tuning(tune).onward, window: Tuning(tune).window, aim: Tuning(tune).aim, renew: Tuning(tune).renew, proof: Tuning(tune).proof,
+                                  spoken: tune.split(separator: ",").contains("speak=1") ? Tuning(tune) : nil))
             }
             let jobs = tasks.split(separator: ",").compactMap { Scenario(rawValue: String($0)) }
             let lives = sides.compactMap { $0.engine.brain as? LiveBrain }
@@ -1064,7 +1210,8 @@ package enum Race {
                     for side in sides.shuffled() {
                         await (side.engine.brain as? LiveBrain)?.ready()
                         try await attempt(mode, side.engine, ledger, arm: side.name, grain: side.grain, quality: side.quality, side: side.side,
-                                          webp: side.webp, whole: side.whole, deeds: side.deeds, again: side.again, during: side.during, onward: side.onward, spoken: side.spoken)
+                                          webp: side.webp, whole: side.whole, deeds: side.deeds, again: side.again, during: side.during,
+                                          onward: side.onward, window: side.window, aim: side.aim, renew: side.renew, proof: side.proof, spoken: side.spoken)
                         try await Task.sleep(for: .milliseconds(400))
                     }
                 }
