@@ -37,9 +37,10 @@ import AppKit
     }
 
     // Complete open emphasis only for the in-flight line. The final answer always uses the original bytes.
-    private static func preview(_ source: String) -> String {
+    private static func preview(_ written: String) -> String {
+        guard let source = certain(written) else { return written }
         let line = source.suffix(from: source.lastIndex(of: "\n") ?? source.startIndex)
-        guard !line.contains("\\"), !source.contains("```"), !source.contains("~~~") else { return source }
+        guard !line.contains("\\") else { return source }
         for token in ["`", "**", "__", "~~"] where line.contains(token) {
             let parts = line.components(separatedBy: token)
             guard parts.count.isMultiple(of: 2), let tail = parts.last else { continue }
@@ -49,7 +50,22 @@ import AppKit
                 return source.trimmingCharacters(in: .whitespaces) + suffix
             }
         }
-        return source
+        return line.contains(/(?:^|[\s(“"])\*[^\s*][^*]*$/) ? source.trimmingCharacters(in: .whitespaces) + "*" : source
+    }
+
+    /// Without the end that only the words still to come can explain, so that nothing shown changes its look or place later. A dash alone under
+    /// a line makes that line a heading until its item has a word; a link and a table are plain text until they are complete. Nil inside code.
+    private static func certain(_ source: String) -> String? {
+        var lines = source.split(separator: "\n", omittingEmptySubsequences: false)
+        let fences = lines.count { line in ["```", "~~~"].contains { line.drop(while: \.isWhitespace).hasPrefix($0) } }
+        guard fences.isMultiple(of: 2) else { return nil }
+        if let last = lines.last, let open = last.lastIndex(of: "["), !last[open...].contains("]") {
+            lines[lines.count - 1] = last[..<open].hasSuffix("!") ? last[..<open].dropLast() : last[..<open]
+        }
+        if let last = lines.last, last.wholeMatch(of: /[\s>]*(?:[-*+=#_~`|:\s]*|\d{1,9}[.)]\s*)/) != nil { lines.removeLast() }
+        let table = lines.reversed().prefix { $0.drop(while: \.isWhitespace).hasPrefix("|") }.count
+        if (1...2).contains(table) { lines.removeLast(table) }
+        return lines.joined(separator: "\n")
     }
 
     private struct Block {

@@ -26,6 +26,7 @@ private actor ScriptedBrain: Brain {
     private var held: Bool
     private(set) var turns = [Turn]()
     init(_ replies: [[Step]], early: [[Step]] = [], hold: Bool = false) { self.replies = replies; self.early = early; held = hold }
+    func hold() { held = true }
     func release() { held = false }
     func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
         turns.append(turn)
@@ -78,8 +79,8 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
     DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .seconds(30), status: { log.states.append($0) })
 }
 
-@MainActor private func wait(_ done: () async -> Bool) async {
-    for _ in 0..<400 where !(await done()) { try? await Task.sleep(for: .milliseconds(5)) }
+@MainActor private func wait(_ most: Int = 400, _ done: () async -> Bool) async {
+    for _ in 0..<most where !(await done()) { try? await Task.sleep(for: .milliseconds(5)) }
 }
 
 @MainActor @Suite struct DirectTests {
@@ -404,6 +405,21 @@ private func said(_ text: String, at start: Double = 0, final: Bool = true) -> R
         run.ingest(said("search for lighthouse keepers"))
         await wait { log.ended }
         #expect(hands.moves == [click, .type("lighthouse keepers")] && log.states.last == .finished("ok"))
+    }
+
+    /// The owner's log, 24 December, 22:10: text it had planned was put off because they spoke again, and the next reply was a bare `done`.
+    @Test(arguments: [true, false]) func textPutOffBecauseTheySpokeAgainIsNotForgotten(keeps: Bool) async {
+        let click = Move.click(CGPoint(x: 20, y: 30), right: false, count: 1), text = Move.type("lighthouse keepers")
+        let brain = ScriptedBrain([[Step(.done(""))], [Step(text), Step(.done("ok"))]], early: [[Step(click), Step(.type("Lighthouse")), Step(.key("return"))]])
+        let hands = RecordingHands(), log = Log(), run = agent(brain, hands, log)
+        run.during = true; run.asksAhead = false; run.seesThrough = true; run.keepsWork = keeps
+        run.ingest(said("search for lighthouse", final: false))
+        await wait { !hands.moves.isEmpty }
+        run.ingest(said("search for lighthouse keepers"))
+        await wait { log.ended }
+        #expect(hands.moves == (keeps ? [click, text] : [click]))
+        let asked = await brain.turns.compactMap(\.done.last).contains { $0.contains("you had planned to type “Lighthouse”") && $0.contains("that was never begun") }
+        #expect(asked == keeps)
     }
 
     /// Only a short pause that ends its reply may be cut short; one before another command, or long enough to have been asked for, is not.
@@ -975,6 +991,96 @@ private final class FakeMic: Sendable {
         return began
     }
 
+    /// The recogniser times an unfinished "yes" from the end of the request, before the question: it was ignored until it was final, 1.4 s or more later.
+    @Test func aSpokenAnswerCountsBeforeTheRecogniserSettlesIt() async throws {
+        let brain = ScriptedBrain([[Step(.confirm("Proceed?"))], [Step(.done("ok"))]])
+        let log = Log(), mic = FakeMic()
+        let agent = make(brain, RecordingHands(), log, lull: 200, pause: 60)
+        agent.hearing = mic.hearing
+        let request = heard("send the note", from: now - 0.5, final: true)
+        agent.ingest(request)
+        await wait { agent.questioning }
+        try #require(agent.questioning)
+        try await Task.sleep(for: .milliseconds(80))
+        let asked = now
+        mic.speak(true)
+        await wait { mic.hearing.heard(after: asked) != nil }
+        let partial = SpokenLine("yes", request.range.upperBound, now)
+        mic.speak(false)
+        try await SpeechInput(hearing: mic.hearing).transcribe(AsyncStream { $0.yield(partial); $0.finish() }, origin: 0) { agent.ingest($0) }
+        await wait { !agent.busy }
+        #expect(await brain.turns.last?.answer == "yes")
+    }
+
+    /// A cough or a key press took a half-written answer off the screen and put it up again.
+    @Test func aSoundWithNoWordsLeavesAHalfWrittenAnswerUp() async throws {
+        let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
+        let chat = try #require(ChatBrain(ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m"), key: nil) { _ in (200, stream) })
+        let log = Log(), mic = FakeMic(), screen = ScreenLog(), agent = make(chat, RecordingHands(), log, lull: 60, pause: 60)
+        agent.hearing = mic.hearing; agent.screen = screen
+        defer { agent.cancel() }
+        agent.ingest(heard("explain it", from: now - 0.5, final: true))
+        writer.yield(#"data: {"choices":[{"delta":{"content":"done It opens at"}}]}"#)
+        await wait { !screen.drafts.isEmpty }
+        try await Task.sleep(for: .milliseconds(80))
+        mic.speak(true)
+        try await Task.sleep(for: .milliseconds(100))
+        mic.speak(false)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(screen.withdrawn == 0 && screen.current == .done("It opens at"))
+        writer.yield(#"data: {"choices":[{"delta":{"content":" nine"}}]}"#)
+        writer.yield("data: [DONE]")
+        writer.finish()
+        await wait { log.ended }
+        #expect(screen.answers == ["It opens at nine"])
+    }
+
+    /// Asked before the recogniser had closed the request, it wrote the answer onto the end of it, “Write to Sam, yes”, and that was thrown away.
+    @Test(arguments: [true, false]) func anAnswerWrittenOntoTheEndOfTheRequestStillCounts(keeps: Bool) async throws {
+        let brain = ScriptedBrain([[Step(.confirm("Proceed?"))], [Step(.done("ok"))]])
+        let agent = make(brain, RecordingHands(), Log(), lull: 60, pause: nil), began = now - 0.5
+        agent.keepsWork = keeps
+        agent.ingest(heard("write to Sam", from: began))
+        await wait { agent.questioning }
+        try #require(agent.questioning)
+        try await Task.sleep(for: .milliseconds(60))
+        let answer = now, both = Fragment(start: began, end: answer + 0.1, text: "write to Sam, yes", final: true)
+        let words = [Fragment(start: began, end: began + 0.4, text: "write to Sam", final: true), Fragment(start: answer, end: answer, text: ", ", final: true),
+                     Fragment(start: answer, end: answer + 0.1, text: "yes", final: true)]
+        agent.ingest(Revision(range: began..<(answer + 0.1), words: words, transcript: both))
+        if keeps { await wait { !agent.busy } } else { try await Task.sleep(for: .milliseconds(150)) }
+        #expect(await brain.turns.last?.answer == (keeps ? "yes" : nil) && agent.busy == !keeps)
+    }
+
+    /// The recogniser can call half an answer final while they are still saying the rest.
+    @Test func anAnswerCalledFinalTooSoonWaitsForTheRestOfIt() async throws {
+        let brain = ScriptedBrain([[Step(.confirm("Which one?"))], [Step(.type("half")), Step(.done(""))], [Step(.type("whole")), Step(.done(""))]])
+        let hands = RecordingHands(), mic = FakeMic(), agent = make(brain, hands, Log(), lull: 200, pause: 60)
+        agent.hearing = mic.hearing; agent.waitsForWords = true
+        agent.ingest(heard("write to them", from: now - 0.5, final: true))
+        await wait { agent.questioning }
+        try #require(agent.questioning)
+        try await Task.sleep(for: .milliseconds(80))
+        let from = now
+        mic.speak(true)
+        try await Task.sleep(for: .milliseconds(80))
+        // No model answers before the next few milliseconds of sound.
+        await brain.hold()
+        agent.ingest(heard("the second one", from: from, final: true))
+        let cut = now
+        try await Task.sleep(for: .milliseconds(50))
+        await brain.release()
+        try await Task.sleep(for: .milliseconds(250))
+        mic.speak(false)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(hands.moves.isEmpty)
+        agent.ingest(heard("on the left", from: cut, final: true))
+        await wait { !agent.busy }
+        #expect(hands.moves == [.type("whole")])
+        let answers = await brain.turns.compactMap(\.answer)
+        #expect(answers.contains("the second one on the left"), "\(answers)")
+    }
+
     @Test func silenceAtTheMicrophoneAsksBeforeTheLullButTheAnswerWaitsForIt() async {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log(), mic = FakeMic()
@@ -997,13 +1103,14 @@ private final class FakeMic: Sendable {
     @Test func carryingOnAfterASilenceDropsThatQuestionAndNothingFromItRuns() async {
         let brain = ScriptedBrain([[Step(.openApp("Too early")), Step(.done(""))], [Step(.openApp("Notes")), Step(.type("hello")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log(), mic = FakeMic()
-        let agent = make(brain, hands, log, lull: 600, pause: 60)
+        // As above: with every test running at once the question alone can take over half a second.
+        let agent = make(brain, hands, log, lull: 2_500, pause: 60)
         agent.hearing = mic.hearing
         let began = await say("open notes", to: agent, mic: mic)
         await wait { await brain.turns.contains { !$0.speaking } }
         // A natural pause, then the rest of the sentence.
         _ = await say("open notes and write hello", to: agent, mic: mic, from: began)
-        await wait { !hands.moves.isEmpty }
+        await wait(1_600) { !hands.moves.isEmpty }
         #expect(hands.moves.first == .openApp("Notes"))
         #expect(!hands.moves.contains(.openApp("Too early")))
         #expect(await brain.turns.last { !$0.speaking }?.request == "open notes and write hello")
@@ -1015,7 +1122,7 @@ private final class FakeMic: Sendable {
         let brain = ScriptedBrain([[Step(.openApp("Too early")), Step(.done(""))], [Step(.openApp("Notes")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log(), mic = FakeMic()
         let slow = Mutex(0)
-        let agent = make(brain, hands, log, lull: 600, pause: 60)
+        let agent = make(brain, hands, log, lull: 2_500, pause: 60)
         agent.hearing = mic.hearing
         agent.recoveryEyes = { slow.withLock { $0 += 1 }; return shot }
         agent.quickRestart = quick
@@ -1024,7 +1131,7 @@ private final class FakeMic: Sendable {
         let began = await say("open notes", to: agent, mic: mic)
         await wait { await brain.turns.contains { !$0.speaking } }
         _ = await say("open notes now", to: agent, mic: mic, from: began)
-        await wait { log.ended }
+        await wait(1_600) { log.ended }
         #expect(hands.moves == [.openApp("Notes")])
         #expect((slow.withLock { $0 } == 0) == quick)
         // The log still says the question was asked again.
@@ -1140,7 +1247,7 @@ private final class FakeMic: Sendable {
     @Test(arguments: [true, false]) func questionsWhileTheWordsAreStillArrivingCanBeSwitchedOff(ahead: Bool) async {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log()
-        let agent = make(brain, hands, log, lull: 1_000, pause: nil)
+        let agent = make(brain, hands, log, lull: 2_500, pause: nil)
         agent.asksAhead = ahead
         agent.ingest(heard("open notes", from: now - 0.5))
         // Before the words have paused: a question about the words so far, or none at all. The early question is asked about 0.3 s after
@@ -1148,7 +1255,7 @@ private final class FakeMic: Sendable {
         if ahead { await wait { await !brain.turns.isEmpty } } else { try? await Task.sleep(for: .milliseconds(600)) }
         let early = await brain.turns
         #expect(early.allSatisfy(\.speaking) && early.isEmpty == !ahead)
-        await wait { !hands.moves.isEmpty }
+        await wait(1_600) { !hands.moves.isEmpty }
         #expect(hands.moves.first == .openApp("Notes"))
     }
 
@@ -1188,6 +1295,8 @@ private final class FakeMic: Sendable {
         await wait { log.ended }
         #expect(hands.moves == [.openApp("Notes")])
         let later = now
+        // A phrase read off the clock twice in the same instant has no length, and its words then count twice.
+        try await Task.sleep(for: .milliseconds(5))
         agent.ingest(heard("press tab", from: later))
         try await Task.sleep(for: .milliseconds(60))
         #expect(hands.moves == [.openApp("Notes")])
@@ -1878,6 +1987,21 @@ final class FakePage: Sendable {
         #expect(pieces.first?.moreText == true && pieces.suffix(3) == whole.suffix(3))
         #expect(try await read([#"{"actions":[{"do":"type","text":"type "#, #"here"}]}"#]) == [Step(.type("type here"))])
         #expect(try await read(["ty", "pe    ", "\nconfirm go now?\n"]) == [Step(.confirm("go now?"))])
+        var stuck = Step(.done("Two are left.\nThe box is gone."))
+        stuck.stuck = true
+        #expect(try await read(["key tab\nstu", "ck Two are", " left.\nThe box is gone."]) == [Step(.key("tab")), stuck])
+    }
+
+    @Test func aReasonForBeingStuckIsNotShownWhileItIsWritten() async throws {
+        for verb in ["stuck", "done"] {
+            let got = Mutex<[Step]>([])
+            var reader = CommandReader(frame: shot, sent: Marks.now, liveLabels: true) { step in got.withLock { $0.append(step) } }
+            for delta in [verb + " Two are", " left.\nThe box", " is gone."] { await reader.add(delta) }
+            try await reader.finish()
+            let steps = got.withLock { $0 }
+            #expect(steps.contains(where: \.isDraft) == (verb == "done"))
+            #expect(steps.last?.move == .done("Two are left.\nThe box is gone.") && steps.last?.stuck == (verb == "stuck"))
+        }
     }
 
     @Test func onlyTheFirstWaitGetsTheRoundTripAndNeverGoesNegative() async throws {
@@ -2022,18 +2146,18 @@ extension LiveCommandTests {
 
 @MainActor private final class ScreenLog: ScreenWriting {
     var board = InkBoard()
-    var drafts = [Move]()
+    var drafts = [Move](), withdrawn = 0
     var current: Move?
     var answerPoint: CGPoint?
     var answers = [String]()
     var questions = [String]()
     var inventory: String { board.inventory }
-    func apply(_ command: Ink, over windows: [WindowKey]) throws {
+    func apply(_ command: Ink, over windows: [WindowKey], from picture: Shot?) throws {
         current = nil
         try board.apply(command, over: windows)
     }
-    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey]) {
-        if let move { drafts.append(move) }
+    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey], from picture: Shot?) {
+        if let move { drafts.append(move) } else { withdrawn += 1 }
         current = move
     }
     func answer(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool) {

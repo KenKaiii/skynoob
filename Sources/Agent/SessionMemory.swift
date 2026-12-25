@@ -18,6 +18,8 @@ struct MemoryTask: Codable, Sendable {
     var places = [String]()
     var notes = [Int]()
     var pending: String?
+    /// Steps it had planned and not begun when it was stopped, without the words they would have typed.
+    var left: String?
     var idleCount: Int?
     var outcome = "paused after interruption"
     var reply = ""
@@ -38,7 +40,8 @@ struct MemoryTask: Codable, Sendable {
     var deeds: [String] {
         steps.indices.compactMap { index in
             let line = steps[index].prefix { !$0.isNewline }, words = line.drop { $0 != " " }.dropFirst()
-            let idle = ["read ", "scroll", "wait ", "hover", "looked up ", "You wrote done", "You went back and forth", "That is the third click"]
+            let idle = ["read ", "scroll", "wait ", "hover", "looked up ", "stuck → ", "You wrote done", "You wrote stuck", "You went back and forth",
+                        "That is the third click"]
             guard notes.contains(index) || !idle.contains(where: words.hasPrefix) else { return nil }
             return line.replacingOccurrences(of: " → ATTEMPTED: ", with: " → ").clipped(notes.contains(index) ? 300 : 160)
         }

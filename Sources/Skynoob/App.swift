@@ -113,6 +113,7 @@ import ServiceManagement
             mic = MicPanel(owner: self)
             // A measuring run has nothing to show, and its orb would lie over the one in use.
             if CommandLine.value("--probe") == nil { mic?.orderFrontRegardless() }
+            Task.detached(priority: .utility) { await Eyes.wakeReader() }
             if diagnostics {
                 if let replay = CommandLine.value("--do") {
                     let run = DirectAgent(brain: ReplayBrain(replay), hands: NoHands(), eyes: { Shot(jpeg: Data(), width: 1, height: 1, bounds: .zero) },
@@ -442,7 +443,7 @@ import ServiceManagement
         }
         // A run made with switches off is recorded apart from normal runs.
         let recorded = label + (CommandLine.value("--tune").map { " [\($0)]" } ?? "")
-        let hands = Hands(snap: tuning.snap, cursor: tuning.cursor, brisk: tuning.brisk, keys: tuning.keys, proofs: tuning.proof)
+        let hands = Hands(snap: tuning.snap, cursor: tuning.cursor, brisk: tuning.brisk, keys: tuning.keys, proofs: tuning.proof, bunch: tuning.bunch)
         let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality, webp: tuning.webp && chosen == nil && GGLogin.signedIn,
                         ready: tuning.ready, wide: tuning.wide, brisk: tuning.brisk)
         hands.acted = { eyes.forget(next: $0) }
@@ -469,7 +470,11 @@ import ServiceManagement
         agent.quickHistory = tuning.history
         agent.seesThrough = tuning.whole
         agent.answersStand = tuning.stands
+        agent.saysWhy = tuning.stuck
+        agent.keepsWork = tuning.keeps
         agent.knowsDeeds = tuning.deeds
+        agent.recallsPages = tuning.glances
+        agent.readPages(with: eyes)
         agent.standing = isolated ? "" : defaults.string(forKey: "instructions") ?? ""
         holdSound(for: agent)
         agent.beat = Pause(exact: tuning.brisk)
@@ -511,7 +516,7 @@ import ServiceManagement
         self.agent = agent
         self.hands = hands
         self.eyes = eyes
-        ink.behind = { [weak eyes] in eyes?.patch($0) }
+        ink.watch(with: eyes)
         // The screen stream and the connection to the model stay open while the app is on, like a call, so a request never pays to set them up.
         preparing = Task { [tuning] in
             async let screen: Void = eyes.open()
@@ -663,7 +668,8 @@ import ServiceManagement
         case .working(let note): message = note; mode = typed ? .typedWork : .working
         case .asking(let question):
             message = question; if speech == nil { mode = .reply }
-            offerYes()
+            if tuning.keeps, let speech { Task { await speech.settle() } }
+            offerYes(to: question)
         case .yielded: message = "You took over · queue paused"; ended = scripted
         case .finished(let say):
             message = say.isEmpty ? "Done" : say; ended = agent?.busy != true
@@ -763,10 +769,10 @@ import ServiceManagement
         agent?.resume(id, group: group)
     }
     var questioning: Bool { agent?.questioning == true }
-    /// Tab says yes while a question shows. Pressed within 2 s of other typing, or in one of Skynoob's own fields, it stays an ordinary Tab.
-    private func offerYes() {
+    /// Tab says yes while a question that yes can answer shows. Pressed within 2 s of other typing, or in one of Skynoob's own fields, it stays an ordinary Tab.
+    private func offerYes(to question: String) {
         offering?.cancel(); yesKey.release()
-        guard setup == nil, !scripted else { return }
+        guard setup == nil, !scripted, question.takesYes else { return }
         offering = Task { [weak self] in
             // Long enough that a Tab already on its way is not taken for an answer to a question nobody has read.
             try? await Task.sleep(for: .seconds(1))

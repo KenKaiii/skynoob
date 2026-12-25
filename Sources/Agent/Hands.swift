@@ -228,9 +228,22 @@ struct Aim: Equatable {
         guard [kAXCheckBoxRole, kAXRadioButtonRole, "AXSwitch"].contains(text(element, kAXRoleAttribute)) else { return nil }
         return element.attr(kAXValueAttribute)
     }
+    /// What a click can choose at a point: a switch, a tab or a row of a list, and whether it is chosen now. Nil for anything else.
+    static func choice(_ element: AXUIElement?) -> (part: AXUIElement, on: Bool, row: Bool)? {
+        var part = element
+        for _ in 0..<5 {
+            guard let current = part else { return nil }
+            AXUIElementSetMessagingTimeout(current, 0.1)
+            if let on = isOn(current) { return (current, on, false) }
+            if text(current, kAXRoleAttribute) == kAXRowRole { return (current.attr(kAXSelectedAttribute) as Bool?).map { (current, $0, true) } }
+            part = current.attr(kAXParentAttribute)
+        }
+        return nil
+    }
     /// What pressing a switch did to it. One that joins or starts something can read off for a while, and a second press would call that off.
-    nonisolated static func change(from before: Bool?, to after: Bool?) -> String {
+    nonisolated static func change(from before: Bool?, to after: Bool?, row: Bool = false) -> String {
         guard let before, let after else { return "" }
+        if row { return after ? before ? "; it was selected already" : "; it is now selected" : before ? "; it is no longer selected" : "; it does not read as selected" }
         let was = before ? "on" : "off", now = after ? "on" : "off"
         return before != after ? "; it was \(was) and now reads \(now)"
             : "; it was \(was) and still reads \(now): it may need a few seconds, and pressing it again may undo this press"
@@ -307,15 +320,20 @@ package enum OwnerInput: Equatable {
     /// Whether typing is read back, and where the last of it began.
     private let proofs: Bool
     private var proof: Proof?
-    var prove: @MainActor (pid_t) -> Proof? = { Proof(in: $0) }
+    var prove: @MainActor (pid_t, CGPoint?) -> Proof? = { Proof(in: $0, clicked: $1) }
+    /// Where the last click went, and in which app: the field typed into, when the app does not say which one that is.
+    private var clicked: (pid: pid_t, point: CGPoint)?
     /// The wait after each typed character, in seconds.
     private let stroke: Double
+    /// Whether long text goes in a few letters at a time, and the apps where that came out wrong.
+    private let bunch: Bool
+    private var single = Set<pid_t>(), bunched: pid_t?
     /// When the last shortcut or scroll will have been taken in, and more input may follow it.
     private var clear = 0.0
     /// Input is going out: what was read off the screen before it no longer counts.
     package var acted: ((_ next: Bool) -> Void)?
-    package init(snap: Bool = false, cursor: Bool = true, brisk: Bool = true, keys: Double = 0.5, proofs: Bool = false) {
-        self.snap = snap; self.cursor = cursor; self.proofs = proofs; pause = Pause(exact: brisk); stroke = keys / 1000
+    package init(snap: Bool = false, cursor: Bool = true, brisk: Bool = true, keys: Double = 0.5, proofs: Bool = false, bunch: Bool = false) {
+        self.bunch = bunch; self.snap = snap; self.cursor = cursor; self.proofs = proofs; pause = Pause(exact: brisk); stroke = keys / 1000
     }
     private func gap(_ seconds: Double) async throws {
         if pause.exact { clear = Marks.now + seconds } else { try await pause(seconds) }
@@ -389,6 +407,19 @@ package enum OwnerInput: Equatable {
         return pieces
     }
 
+    /// From the 41st letter on, a few at a time: a web page works on every keystroke, so a long message took seconds to land.
+    nonisolated static func bunches(_ pieces: [String], typed: Int) -> [String] {
+        var bunches = [String](), count = typed
+        for piece in pieces {
+            let lone = piece == "\n" || piece == "\t"
+            if !lone, count >= 40, let last = bunches.last, last != "\n", last != "\t", last.utf16.count + piece.utf16.count <= 16 {
+                bunches[bunches.count - 1] += piece
+            } else { bunches.append(piece) }
+            count += piece.count
+        }
+        return bunches
+    }
+
     package func typist() throws -> TypeText {
         guard let pid = keyboard, let app = NSRunningApplication(processIdentifier: pid) else { throw Issue("no app to type into") }
         resting?.cancel(); resting = nil
@@ -396,13 +427,13 @@ package enum OwnerInput: Equatable {
         let receipt = "typed into \(name(pid))"
         let editor = input.aim == nil ? HostedControl.editor(in: pid) : nil
         let input = self.input, token = input.epoch, pause = self.pause, stroke = self.stroke
-        var begun = false
-        proof = nil
+        var begun = false, count = 0
+        proof = nil; bunched = nil
         return { [weak self] text in
             try input.check(token)
             try await self?.cleared()
             // Only now has a shortcut before it, such as select all, moved the caret.
-            if !begun, let self, proofs { proof = prove(pid) }
+            if !begun, let self, proofs { proof = prove(pid, clicked?.pid == pid ? clicked?.point : nil) }
             begun = true
             self?.acted?(true)
             defer { self?.acted?(false) }
@@ -414,7 +445,15 @@ package enum OwnerInput: Equatable {
                 }
                 return receipt
             }
-            for piece in Self.pieces(text) {
+            var pieces = Self.pieces(text)
+            // Only where it can be read back, so that an app which takes one letter of each few is found out.
+            if let self, bunch, proof != nil, !single.contains(pid) {
+                let whole = pieces.count
+                pieces = Self.bunches(pieces, typed: count)
+                if pieces.count < whole { bunched = pid }
+            }
+            count += text.count
+            for piece in pieces {
                 try input.check(token)
                 if piece == "\n" { try Reach.key(36, input.flags, to: pid, window: input.aim?.window) }
                 else if piece == "\t" { try Reach.key(48, input.flags, to: pid, window: input.aim?.window) }
@@ -426,8 +465,10 @@ package enum OwnerInput: Equatable {
     }
 
     package func misread(_ text: String) async -> String? {
-        defer { proof = nil }
-        return await proof?.differs(from: text)
+        defer { proof = nil; bunched = nil }
+        guard let reads = await proof?.differs(from: text) else { return nil }
+        if let bunched { single.insert(bunched) }
+        return reads
     }
 
     package func perform(_ move: Move) async throws -> String {
@@ -518,8 +559,17 @@ package enum OwnerInput: Equatable {
                 }
             }
             guard let aim else { throw Issue("its own cursor cannot reach that, so nothing was clicked") }
+            let place = what(element), before = proofs && !right && count == 1 ? Reach.choice(element) : nil
             _ = try await gesture([point], right: right, count: count, target: aim)
-            return "clicked\(what(element)) in \(name(aim.pid))" + shifted
+            clicked = (aim.pid, point)
+            guard let before else { return "clicked\(place) in \(name(aim.pid))" + shifted }
+            // The app takes the click in its own time. A page that is replaced by it has nothing left to read.
+            var after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
+            for _ in 0..<5 where after == before.on && !(before.row && before.on) {
+                try await pause(0.03)
+                after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
+            }
+            return "clicked\(place) in \(name(aim.pid))" + shifted + Reach.change(from: before.on, to: after, row: before.row)
         case .drag(let start, let finish): return try await gesture([start.whole, finish.whole])
         case .type(let text): return try await typist()(text)
         case .key(let keys):
@@ -573,7 +623,7 @@ package enum OwnerInput: Equatable {
             target = nil
             if let app = NSWorkspace.shared.urlForApplication(toOpen: url) { opening = { $0.bundleURL == app } }
             defer { if token == input.epoch { opening = nil } }
-            guard let taker = try? await Self.open(address: url) else { throw Issue("could not open \(url.absoluteString.prefix(80))") }
+            guard let taker = try? await Self.open(address: url) else { throw Issue("could not open “\(url.absoluteString.prefix(80))”") }
             try input.check(token)
             target = taker
             return "opened"
@@ -595,7 +645,7 @@ package enum OwnerInput: Equatable {
             if launched { destinationPID = target; return "opened" }
             // A short spoken name such as “Chrome” for “Google Chrome”.
             guard let close = apps.filter({ $0.name.localizedCaseInsensitiveContains(name) }).min(by: { $0.name.count < $1.name.count }) else {
-                throw Issue("no app named “\(name)”. Installed: " + apps.map(\.name).prefix(150).joined(separator: ", "))
+                throw Issue("no app named “\(name)”. Installed: “" + apps.map(\.name).prefix(150).joined(separator: ", ") + "”")
             }
             return try await launch(close)
         case .wait(let seconds):

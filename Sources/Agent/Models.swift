@@ -21,7 +21,7 @@ package enum Briefing {
     static let visibility = "When asked to find, show or scroll to something on screen, report success only if the actual target is visible in the current screenshot. The search query or a match count alone is not the target. When searching by scrolling, keep successive views overlapping so you don't skip the target. If you overshoot, reverse direction."
 
     static func instructions(_ coordinates: Coordinates, seek: Bool = false, read: Bool = true, nowait: Bool = true, credit: Bool = true, typing: Bool = true,
-                             once: Bool = true, whole: Bool = true, during: Bool = true, facts: Bool = true, ordered: Bool = true) -> String {
+                             once: Bool = true, whole: Bool = true, during: Bool = true, facts: Bool = true, ordered: Bool = true, stuck: Bool = true) -> String {
         let talking = during ? """
             Speech arrives while it is being spoken, and each thing is wanted as soon as it is said. When the first line says they are STILL TALKING:
             - Do now, in order, every step already said in full that can be undone: open, click, play or pause, scroll, type, search. Never repeat one in "Step results".
@@ -48,7 +48,11 @@ package enum Briefing {
         let asking = whole ? "Otherwise ask, with confirm, only for a detail you cannot go on without, in one or two sentences" : "Never ask about anything else"
         let consent = ordered ? "Ask only before what cannot be undone and reaches others, spends money or destroys data (sending, posting, paying, deleting for good), unless they clearly ordered it: that is their yes. Do the rest first, then ask once for all of it as a yes-or-no question: the single command confirm, nothing after it. A yes covers all it named."
             : "Ask first only before something that cannot be undone and that reaches other people, spends money or destroys data: sending or posting a message, paying or buying, deleting for good. Reply with the single command confirm and nothing after it; their answer comes back to you, and a yes means do it now without asking again."
-        let through = whole ? "\ndone ends the whole job. While any part is left, write the next command until every item is handled. After done write only their answer or what could not be done, never what you are doing." : ""
+        let through = whole && stuck ? "\ndone ends the whole job. While any part is left, write the next command until every item is handled. If you cannot or are confused, ask or write stuck. After done write only their answer, never what you are doing."
+            : whole ? "\ndone ends the whole job. While any part is left, write the next command until every item is handled. After done write only their answer or what could not be done, never what you are doing." : ""
+        let ends = whole && stuck ? "the words appear silently on screen beside that point. Bare if none.\nstuck @X,Y WHY      cannot go on: say what is left and why. Job stays open."
+            : "the words appear silently on screen beside that point. Use bare done when there is nothing to say."
+        let failing = whole && stuck ? "" : " If something cannot be done, end with done and say why in a few words."
         let positions = coordinates == .pixels
             ? "X and Y are screenshot pixels from the top-left corner, at the centre of the target."
             : "X and Y each run from 0 to 1000 across the screenshot, from its top-left corner: X across the full width, Y down the full height, whatever its size in pixels. Give the centre of the target."
@@ -92,7 +96,7 @@ package enum Briefing {
         select ID           outline that annotation, or select none
         erase ID            remove that annotation, or erase selected, erase window or erase all
         confirm @X,Y QUESTION   show a short question beside the item, see below
-        done @X,Y WORDS     finished; the words appear silently on screen beside that point. Use bare done when there is nothing to say.
+        done @X,Y WORDS     finished; \(ends)
         nothing             only while they are still talking and no step is certain yet
 
         \(positions)
@@ -109,7 +113,7 @@ package enum Briefing {
 
         \(consent) \(asking): opening, navigating, searching, typing, playing, settings and the like just get done.
         \(visibility) If a command is meant to reveal the target, end that reply after the command without done. Check the new picture before pointing it out or claiming success. If you cannot find it, say so.
-        End with done as soon as \(ending). If the request is a question, answer it after done. If something cannot be done, end with done and say why in a few words. If they end with stop, cancel or never mind, do nothing more and reply done.\(through)
+        End with done as soon as \(ending). If the request is a question, answer it after done.\(failing) If they end with stop, cancel or never mind, do nothing more and reply done.\(through)
         """
     }
     static func scrollScale(_ shot: Shot) -> String {
@@ -143,7 +147,7 @@ struct CommandReader {
     private var text = "", pending = "", count = 0, previewed = false
     /// The words of a `done` line, held until the reply ends so an answer that runs over several lines is kept whole.
     private var ending: String?
-    private var answerPoint: CGPoint?
+    private var answerPoint: CGPoint?, endsStuck = false
     private var blank = 0
     /// A model can drift into blank space and never end its reply; this much of it in a row and the reply is over.
     static let void = 600
@@ -191,7 +195,7 @@ struct CommandReader {
             return
         }
         // A command right after a bare done: the job was not over.
-        if ending?.isEmpty == true, let step = Reply.slip(line, shot: frame) { ending = nil; await emit(step); return }
+        if ending?.isEmpty == true, let step = Reply.slip(line, shot: frame) { ending = nil; endsStuck = false; await emit(step); return }
         if let said = ending {
             // A stray closing tag after the answer is a slip of the model's, not words for the user.
             let more = line.trimmingCharacters(in: .whitespaces)
@@ -200,7 +204,7 @@ struct CommandReader {
             return
         }
         guard let step = Reply.line(line, shot: frame) else { return }
-        if case .done(let words, let point) = step.move { ending = words; answerPoint = point; return }
+        if case .done(let words, let point) = step.move { ending = words; answerPoint = point; endsStuck = step.stuck; return }
         await emit(step)
     }
     mutating func add(_ delta: String) async {
@@ -224,7 +228,7 @@ struct CommandReader {
             let move: Move?
             if let ending {
                 let words = pending.isEmpty || pending.hasPrefix("</") ? ending : (ending.isEmpty ? pending : ending + "\n" + pending)
-                move = words.isEmpty || Reply.slip(words, shot: frame) != nil ? nil : .done(words, near: answerPoint)
+                move = endsStuck || words.isEmpty || Reply.slip(words, shot: frame) != nil ? nil : .done(words, near: answerPoint)
             } else { move = Reply.draft(pending, shot: frame) }
             if let move {
                 var step = Step(move)
@@ -254,7 +258,11 @@ struct CommandReader {
         let said = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // No command anywhere in it: the model answered in its own words, and that is the answer.
         if count == 0, ending == nil, !json, !said.isEmpty, !said.lowercased().hasPrefix("nothing") { ending = said }
-        if let ending { await emit(Step(.done(ending.trimmingCharacters(in: .newlines), near: answerPoint))) }
+        if let ending {
+            var last = Step(.done(ending.trimmingCharacters(in: .newlines), near: answerPoint))
+            last.stuck = endsStuck
+            await emit(last)
+        }
     }
 }
 
@@ -407,7 +415,7 @@ package struct ChatBrain: Brain {
     }
     private var instructions: String {
         Briefing.instructions(choice.coordinates, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
-                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered)
+                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck)
     }
     /// The request in the common chat format. `plain` leaves out everything a strict service might not know.
     func body(_ turn: Turn, shot: Shot, plain: Bool) -> [String: Any] {

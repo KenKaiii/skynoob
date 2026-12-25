@@ -17,6 +17,14 @@ package enum Ink: Sendable, Equatable {
                 return CGPoint(x: bounds.midX, y: bounds.midY)
             }
         }
+        /// The part of the screen it is about: what it goes round or over, or what lies at the tip of an arrow or beside a label.
+        var place: CGRect {
+            var box = CGRect(origin: anchor, size: .zero)
+            if case .path(let shape, _, let width, let points) = self, shape != .arrow {
+                box = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }.insetBy(dx: -width / 2, dy: -width / 2)
+            }
+            return box.insetBy(dx: min(-8, (box.width - 88) / 2), dy: min(-8, (box.height - 48) / 2))
+        }
     }
     package struct Mark: Sendable, Equatable {
         let id: String
@@ -70,20 +78,33 @@ package enum Ink: Sendable, Equatable {
     }
 }
 
-struct Annotation: Equatable {
+/// The picture one drawing was made from and how its place has looked since.
+@MainActor final class InkGround {
+    let source: Task<Sketch, Never>
+    let display: CGRect
+    var footing: Footing?, hold = Hold()
+    init(_ source: Task<Sketch, Never>, display: CGRect) { self.source = source; self.display = display }
+}
+
+struct Annotation {
     let mark: Ink.Mark
     let window: WindowKey?
+    /// Nil without a picture to compare with: it then shows for as long as its window does.
+    let ground: InkGround?
 
-    init(_ mark: Ink.Mark, over windows: [WindowKey]) {
-        self.mark = mark
+    init(_ mark: Ink.Mark, over windows: [WindowKey], on ground: InkGround? = nil) {
+        self.mark = mark; self.ground = ground
         window = windows.first { $0.level == 0 && $0.bounds.contains(mark.content.anchor) }
     }
 
+    /// What has to look the same for it to still mean something, as far as its window goes.
+    var place: CGRect { window.map { mark.content.place.intersection($0.bounds) } ?? mark.content.place }
+
     // Attach to the window in the picture, not a different window that came forward while the model wrote.
-    func offset(in windows: [WindowKey]) -> CGPoint? {
-        guard let window else { return .zero }
+    func offset(in windows: [WindowKey], drift: CGFloat = 0) -> CGPoint? {
+        guard let window else { return CGPoint(x: 0, y: drift) }
         guard let current = windows.first(where: { $0.id == window.id && $0.pid == window.pid }) else { return nil }
-        let delta = CGPoint(x: current.bounds.minX - window.bounds.minX, y: current.bounds.minY - window.bounds.minY)
+        let delta = CGPoint(x: current.bounds.minX - window.bounds.minX, y: current.bounds.minY - window.bounds.minY + drift)
         let anchor = mark.content.anchor
         let target = CGPoint(x: anchor.x + delta.x, y: anchor.y + delta.y)
         guard windows.first(where: { $0.level == 0 && $0.bounds.contains(target) }) == current else { return nil }
@@ -106,14 +127,14 @@ struct InkBoard {
         items.map { $0.mark.name + ($0.mark.id == selection ? " selected" : "") }.joined(separator: ", ")
     }
 
-    mutating func apply(_ command: Ink, over windows: [WindowKey]) throws {
+    mutating func apply(_ command: Ink, over windows: [WindowKey], on ground: InkGround? = nil) throws {
         switch command {
         case .put(let mark):
             items.removeAll { $0.mark.id == mark.id }
-            items.append(Annotation(mark, over: windows))
+            items.append(Annotation(mark, over: windows, on: ground))
         case .select("none"): selection = nil
         case .select(let id):
-            guard items.contains(where: { $0.mark.id == id }) else { throw Issue("No drawing named \(id)") }
+            guard items.contains(where: { $0.mark.id == id }) else { throw Issue("No drawing named “\(id)”") }
             selection = id
         case .erase("all"): items.removeAll()
         case .erase("window"):
@@ -121,7 +142,7 @@ struct InkBoard {
             items.removeAll { $0.window?.id == front.id && $0.window?.pid == front.pid }
         case .erase(let name):
             let id = name == "selected" ? selection : name
-            guard let i = items.firstIndex(where: { $0.mark.id == id }) else { throw Issue("No drawing named \(name)") }
+            guard let i = items.firstIndex(where: { $0.mark.id == id }) else { throw Issue("No drawing named “\(name)”") }
             items.remove(at: i)
         case .invalid: throw Issue("Use draw ID pen1 SHAPE X,Y X2,Y2, label ID X,Y WORDS, select ID or erase ID")
         }
@@ -131,8 +152,9 @@ struct InkBoard {
 
 @MainActor protocol ScreenWriting: AnyObject {
     var inventory: String { get }
-    func apply(_ command: Ink, over windows: [WindowKey]) throws
-    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey])
+    /// `picture` is the one the model drew on.
+    func apply(_ command: Ink, over windows: [WindowKey], from picture: Shot?) throws
+    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey], from picture: Shot?)
     func answer(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool)
     func resetReply()
     func clear()

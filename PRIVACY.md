@@ -1,6 +1,6 @@
 # Privacy
 
-Last updated: 23 December 2026. This page describes Skynoob 1.0.0 and later, and is written from what the code does.
+Last updated: 25 December 2026. This page describes Skynoob 1.0.0 and later, and is written from what the code does.
 
 Skynoob runs on your Mac. Its publisher (KenKaiii on GitHub) runs no server for it. There is no account, no analytics, no advertising and no crash reporting, and nothing you do in Skynoob is sent to the publisher.
 
@@ -16,6 +16,7 @@ Skynoob does send things to services **you** choose, because that is how it work
 - if you turn on **Settings → Hear what this Mac plays** (it is off to begin with), the words spoken in whatever the Mac is playing, such as a video or the other people in a call: up to about 6,000 characters from the last ten minutes, with every request. The sound itself is never sent;
 - your custom instructions, if you wrote any under **Settings → Custom instructions…**, with every request;
 - text Skynoob reads from the screen when you ask it to go through a page, feed or thread;
+- in a request that takes more than one step, some of the text from screens it has already left, so it does not have to go back to them: up to about 600 characters from each of the last twelve. Your Mac reads it from a sharper picture of the window being worked in, and that picture is not sent. The text goes to the main model only, is kept in memory for that one request and is never saved;
 - what a field reads where Skynoob has just typed, when that differs from what it typed, such as after autocorrect. Password fields are never read back;
 - earlier parts of the same session that the request needs, including a line for each thing the last few longer jobs did (what was clicked, not what was typed or read), notes the model kept, and preferences you asked it to remember.
 
@@ -45,7 +46,7 @@ Nothing else is sent anywhere.
 - **Custom instructions** are kept in the app’s preferences until you clear them.
 - **Task recordings**, off unless you turn on **Settings → Save task recordings**. While a request is carried out, the display you are using is filmed, without sound, into `Movies/Skynoob`. Whatever is on that display is in the film. The files are not encrypted, are never sent anywhere and stay until you delete them.
 - **Logins and keys.** A ChatGPT login and any API keys are kept in your login Keychain.
-- **Settings and lists**: your added models and servers, skills, and a log of timings (`runs.jsonl`: for each request the time it began, which build ran it, and for every look, model answer and action its timing, how many bytes each request to a model was, a fixed label for why it happened (when a decision model hands a step over, also which kind of answer it was not sure of, such as "distance", and a yes when a step it took from the list of controls was left to the picture because the app named something else at that control's place) and the kind of command; no request text, nothing typed and no pictures) and a tally of how often your two models agreed (`trust.json`: for each decision model, a list of yes and no for whether the main model's first command was the step the decision model had named, grouped by how sure the decision model said it was; nothing else), in the app's preferences and under `~/Library/Application Support/Skynoob/`.
+- **Settings and lists**: your added models and servers, skills, and a log of timings (`runs.jsonl`: for each request the time it began, which build ran it, and for every look, model answer and action its timing, how many bytes each request to a model was, a fixed label for why it happened (when a decision model hands a step over, also which kind of answer it was not sure of, such as "distance", and a yes when a step it took from the list of controls was left to the picture because the app named something else at that control's place) and the kind of command; after a click, whether anything on the screen had changed by the next look; when an action failed, a short reason in Skynoob's own words, with names, addresses and other quoted text left out; no request text, nothing typed and no pictures) and a tally of how often your two models agreed (`trust.json`: for each decision model, a list of yes and no for whether the main model's first command was the step the decision model had named, grouped by how sure the decision model said it was; nothing else), in the app's preferences and under `~/Library/Application Support/Skynoob/`.
 
 While you are still talking, paired models use fixed head starts by default. With experimental dynamic timing enabled, Skynoob also keeps each model’s recent response speeds and whether it handed off or lost a race in memory only. These samples contain no requests or pictures, stop influencing timing after ten minutes and disappear when the app quits. Learning does not send test requests.
 

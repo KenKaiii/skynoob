@@ -9,13 +9,18 @@ private final class DisplayFilter: @unchecked Sendable {
     let id: CGDirectDisplayID
     let bounds: CGRect
     let filter: SCContentFilter
-    init(id: CGDirectDisplayID, bounds: CGRect, filter: SCContentFilter) { self.id = id; self.bounds = bounds; self.filter = filter }
+    /// This app's own windows are left out. They cannot be while it has none on screen.
+    let alone: Bool
+    init(id: CGDirectDisplayID, bounds: CGRect, filter: SCContentFilter, alone: Bool) {
+        self.id = id; self.bounds = bounds; self.filter = filter; self.alone = alone
+    }
 }
 
 /// The screen as a running stream: holds the newest frame and remembers when the picture last changed.
 private final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     let id: CGDirectDisplayID
     let bounds: CGRect
+    let alone: Bool
     private let lock = NSLock()
     private var stream: SCStream?
     private var frame: CVPixelBuffer?
@@ -27,7 +32,7 @@ private final class Feed: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked
     private let queue = DispatchQueue(label: "skynoob.eyes", qos: .userInteractive)
 
     init(_ display: DisplayFilter, width: Int, height: Int) async throws {
-        id = display.id; bounds = display.bounds
+        id = display.id; bounds = display.bounds; alone = display.alone
         super.init()
         let config = SCStreamConfiguration()
         config.width = width; config.height = height
@@ -281,7 +286,7 @@ package final class Eyes: Sendable {
         let own = content.applications.filter { $0.processID == getpid() }
         let filter = SCContentFilter(display: screen, excludingApplications: own, exceptingWindows: [])
         filter.includeMenuBar = true
-        let fresh = DisplayFilter(id: id, bounds: bounds, filter: filter)
+        let fresh = DisplayFilter(id: id, bounds: bounds, filter: filter, alone: !own.isEmpty)
         cache.withLock { $0 = fresh }
         Marks.note("find display", since: began)
         return fresh
@@ -498,6 +503,12 @@ package final class Eyes: Sendable {
         return cells
     }
     private static let grid = 40
+    /// Whether what a drawing was made on is still in its place. Nil without a running stream of that display, or with one that shows the
+    /// drawing itself.
+    func glance(at footing: Footing, of spot: Footing.Spot) -> Footing.Glance? {
+        guard live, let feed = feed.withLock({ $0 }), feed.alone, feed.bounds == footing.display, let frame = feed.newest else { return nil }
+        return footing.glance(at: frame.buffer, taken: frame.at, of: spot)
+    }
     /// Whether that part of the screen now looks different from `before`, waiting a moment for the change to show. Judged on that part alone,
     /// so a video or a window appearing elsewhere does not count. With nothing to compare against it cannot tell, and says yes.
     package func changed(from before: [UInt8]?, in rect: CGRect, within: Double = 0.5) async -> Bool {
@@ -553,6 +564,10 @@ package final class Eyes: Sendable {
     /// which is settled on the first look at that pane and kept while it is read through.
     package func words(in rect: CGRect) async -> [SeenLine]? {
         guard let (picture, area) = await picture(of: rect) else { return nil }
+        return await words(on: picture, in: area, of: rect)
+    }
+    func words(on picture: CGImage, in area: CGRect, of part: CGRect? = nil) async -> [SeenLine]? {
+        let rect = part ?? area
         if let known = suited.withLock({ $0 }), known.rect == rect, Marks.now - known.at < 60 { return await Self.recognise(picture, in: area, careful: known.careful) }
         async let quick = Self.recognise(picture, in: area, careful: false)
         async let slow = Self.recognise(picture, in: area, careful: true)
@@ -579,6 +594,18 @@ package final class Eyes: Sendable {
             return nil
         }
         return (picture, area)
+    }
+
+    /// The first careful reading by a newly installed app has macOS prepare the recogniser for it: 27 s, in which no other reading gets
+    /// through either. Done once at launch it is over before anything needs reading; later launches take a tenth of a second.
+    package static func wakeReader() async {
+        guard let canvas = CGContext(data: nil, width: 480, height: 80, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+        canvas.setFillColor(.white); canvas.fill(CGRect(x: 0, y: 0, width: 480, height: 80))
+        canvas.textPosition = CGPoint(x: 20, y: 28)
+        CTLineDraw(CTLineCreateWithAttributedString(NSAttributedString(string: "Ready 123", attributes: [.font: NSFont.systemFont(ofSize: 32)])), canvas)
+        guard let picture = canvas.makeImage() else { return }
+        for careful in [false, true] { _ = await recognise(picture, in: CGRect(x: 0, y: 0, width: 480, height: 80), careful: careful) }
     }
 
     package static func recognise(_ picture: CGImage, in area: CGRect, careful: Bool = false) async -> [SeenLine]? {

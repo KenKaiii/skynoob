@@ -156,7 +156,7 @@ package struct GPTBrain: Brain {
     private var beforeSend: (@Sendable (GGLogin.Token, Data) throws -> Void)?
     private var instructions: String {
         Briefing.instructions(.pixels, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
-                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered)
+                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck)
     }
     package var contextPlan: ContextPlan? { ContextPlan(profile, instructions: instructions.utf8.count) }
     package init(_ tuning: Tuning = Tuning()) {
@@ -426,6 +426,8 @@ package struct DecisionBrain: Brain {
         var sure: Double?
         /// The step it named without being sure enough to be taken at its word.
         var doubt: Doubt?
+        /// It says the next step could not be put right afterwards, whoever plans it.
+        var lasting = false
         /// The same question asked with the picture, still on its way when this answer came from the list of controls alone.
         var sight: Task<Selection, any Error>?
     }
@@ -724,6 +726,8 @@ package struct DecisionBrain: Brain {
             try Task.checkCancellation()
             // A writer check belongs to the whole reply, not just its first typing fragment.
             if !step.isDraft, !measured || result.nextLook == .writer { step.nextLook = result.nextLook }
+            // The writer was asked in a pause and cannot know that more is coming: a Send it planned there is not pressed over “oh no, wait”.
+            if tuning.keeps, result.lasting { step.lasting = true }
             if !judged, !step.isDraft, let doubt = result.doubt {
                 judged = true
                 var done = false
@@ -989,6 +993,7 @@ package struct DecisionBrain: Brain {
         let next = reply.answers["next"]
         let nextLook = forecasting && !turn.speaking && (next?.confidence ?? 0) >= 0.7
             ? next?.choice.flatMap(Step.NextLook.init(rawValue:)) : nil
+        let lasting = (reply.answers["undo"]?.noul ?? 1) < 0.8
         /// The step its answers add up to when each is at least as sure as asked, or why there is none, with the weakest answer it rests on.
         func resolve(_ floors: Floors) -> Resolved {
             var weakest = 1.0, blame = "action"
@@ -1070,7 +1075,7 @@ package struct DecisionBrain: Brain {
             // The same click twice running either does the first one again or undoes it. The writer sees both the picture and what the first one did.
             if tuning.again, case .click(let at, _, _) = step.move, let last = turn.lastClick, hypot(at.x - last.point.x, at.y - last.point.y) < 8,
                shot.controls.first(where: { $0.window?.owns(at, in: shot.windows) == true })?.label(at: at) == last.label { return hand(.again) }
-            step.lasting = (reply.answers["undo"]?.noul ?? 1) < 0.8
+            step.lasting = lasting
             // What cannot be taken back waits until they have finished, and is then the writer's: it asks first when it reaches someone or costs something.
             if step.lasting { return turn.speaking ? Resolved(steps: [], why: nil, weakest: weakest, weak: nil) : hand(.think) }
             step.decisionFollowup = step.historyNavigation || step.holdsInput
@@ -1081,7 +1086,7 @@ package struct DecisionBrain: Brain {
         }
         func round(_ value: Double) -> Double { (value * 100).rounded() / 100 }
         let floors = floors, pick = resolve(floors)
-        var selection = Selection(steps: pick.steps, nextLook: pick.why == .think ? nextLook : nil)
+        var selection = Selection(steps: pick.steps, nextLook: pick.why == .think ? nextLook : nil, lasting: lasting)
         guard let why = pick.why else {
             selection.sure = pick.weakest
             Marks.attempt?.update { $0.low = round(pick.weakest) }

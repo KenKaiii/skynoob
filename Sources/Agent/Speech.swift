@@ -44,7 +44,7 @@ package final class Hearing: Sendable {
     }
     private struct State {
         var levels = [(at: Double, level: Float)]()
-        var loud = [(at: Double, length: Double)]()
+        var loud = [(at: Double, end: Double, length: Double)]()
         var sound: Sound?
         var heard = 0.0, origin = 0.0
     }
@@ -64,7 +64,7 @@ package final class Hearing: Sendable {
             let end = state.origin + audioEnd, start = end - length
             if var sound = state.sound, start - sound.end <= 0.15 { sound.end = end; sound.at = now; state.sound = sound }
             else { state.sound = Sound(start: start, end: end, at: now) }
-            state.loud.append((now, length))
+            state.loud.append((now, end, length))
             state.loud.removeAll { now - $0.at > 6 }
         }
     }
@@ -80,6 +80,15 @@ package final class Hearing: Sendable {
             guard let first = later.first, let last = later.last else { return nil }
             return (later.reduce(0) { $0 + $1.length }, first.at - first.length, last.at)
         }
+    }
+    /// They are speaking again: a new stretch of sound that began after `end` on the recogniser's clock and is still going on.
+    func resumed(after end: Double, now: Double) -> Bool {
+        sound(now: now).map { $0.start > end && now - $0.at < 0.3 } ?? false
+    }
+    /// When sound first began within a stretch of audio, on the recogniser's clock; only the last few seconds are known.
+    func onset(in range: Range<Double>) -> Double? {
+        state.withLock { state in state.loud.first { $0.end > range.lowerBound }.map { max(range.lowerBound, $0.end - $0.length) } }
+            .flatMap { $0 < range.upperBound ? $0 : nil }
     }
 }
 
@@ -171,7 +180,12 @@ package actor SpeechInput {
         wantsEchoCancel = echoCancel; self.fast = fast; self.processing = processing; self.hearing = hearing
     }
 
+    /// Sound to listen to in place of the microphone, for `Tests/VoiceTrial.swift`.
+    private var recording: (@Sendable (AVAudioFormat, Hearing?) throws -> AsyncStream<AnalyzerInput>)?
+    func listen(to recording: @escaping @Sendable (AVAudioFormat, Hearing?) throws -> AsyncStream<AnalyzerInput>) { self.recording = recording }
+
     func microphoneStream(target: AVAudioFormat?) throws -> AsyncStream<AnalyzerInput>? {
+        if let recording, let target { return try recording(target, hearing) }
         // Only an explicit --raw-mic may select the unprocessed capture provider.
         guard wantsEchoCancel else { return nil }
         do {
@@ -276,6 +290,12 @@ package actor SpeechInput {
         } catch { return true }
         return true
     }
+    /// A question is on show: the phrase before it ends here, so that the answer is one of its own and not the end of the request.
+    package func settle() async {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let analyzer, !stopped, hearing?.sound(now: now).map({ now - $0.at > 0.3 }) ?? true else { return }
+        try? await analyzer.finalize(through: nil)
+    }
     private var quiet: Bool {
         let now = ProcessInfo.processInfo.systemUptime
         guard let sound = hearing?.sound(now: now) else { return true }
@@ -301,7 +321,7 @@ package actor SpeechInput {
         // The dictation engine supplies the words; the transcriber listens alongside for a lone "stop", which the dictation engine can drop.
         let modules: [any LocaleDependentSpeechModule] = dictation.map { [$0, transcriber] } ?? [transcriber]
         try Task.checkCancellation()
-        let allowed = await Permissions.microphone(AVCaptureDevice.authorizationStatus(for: .audio)) {
+        let allowed = recording != nil ? true : await Permissions.microphone(AVCaptureDevice.authorizationStatus(for: .audio)) {
             await AVCaptureDevice.requestAccess(for: .audio)
         }
         guard allowed else { throw Issue("Microphone is off", advice: "Turn on Skynoob in System Settings.", fix: .open("Open Settings", Doors.microphone)) }
@@ -369,6 +389,7 @@ package actor SpeechInput {
     func transcribe<Results: AsyncSequence>(_ results: Results, origin: Double, signalsFor dictation: SpeechAnalyzer? = nil,
                                             receive: @MainActor @Sendable (Revision) -> Void) async throws where Results.Element: SpokenResult {
         var timeline = SpeechTimeline(origin: origin)
+        var stretch: (from: Double, voice: Double)?
         for try await result in results {
             recognitionResults += 1
             try Task.checkCancellation()
@@ -376,15 +397,22 @@ package actor SpeechInput {
             let value = result.text
             let range = result.range
             if dictation == nil || Interruption(String(value.characters)) != nil {
-                guard range.isValid, let bounds = timeline.bounds(start: range.start.seconds, end: range.end.seconds,
+                guard range.isValid, var bounds = timeline.bounds(start: range.start.seconds, end: range.end.seconds,
                                                                   firstBuffer: firstBuffer.withLock({ $0 })) else {
                     rejectedRanges += 1
                     continue
                 }
                 let base = bounds.lowerBound - range.start.seconds
+                // Until it is final, a phrase is timed from where the last one was settled, silence included: an answer would seem older than its question.
+                if result.isFinal { stretch = nil } else {
+                    if stretch?.from != bounds.lowerBound { stretch = (bounds.lowerBound, hearing?.onset(in: bounds) ?? bounds.lowerBound) }
+                    if let voice = stretch?.voice, voice < bounds.upperBound { bounds = voice..<bounds.upperBound }
+                }
+                let began = bounds.lowerBound
                 let words = value.runs.compactMap { run -> Fragment? in
                     guard let time = run.audioTimeRange, time.isValid, time.start.seconds.isFinite, time.end.seconds.isFinite else { return nil }
-                    return Fragment(start: base + time.start.seconds, end: base + time.end.seconds,
+                    let start = result.isFinal ? base + time.start.seconds : max(began, base + time.start.seconds)
+                    return Fragment(start: start, end: max(start, base + time.end.seconds),
                                     text: String(value[run.range].characters), final: result.isFinal)
                 }
                 // During playback only a standalone interruption may reach the command loop.
@@ -395,7 +423,9 @@ package actor SpeechInput {
                 await receive(Revision(range: bounds, words: Self.completeWords(words, transcript: fallback), transcript: fallback))
             }
             // Use the parallel listener's end time, never its other words, to keep separate requests from merging.
-            if let dictation, settings != nil, result.isFinal, range.isValid, range.end.isNumeric {
+            // Not once they have gone on speaking: that ended the phrase in the middle of a word, and the rest of the sentence never came.
+            if let dictation, settings != nil, result.isFinal, range.isValid, range.end.isNumeric,
+               hearing?.resumed(after: origin + range.end.seconds, now: ProcessInfo.processInfo.systemUptime) != true {
                 try await dictation.finalize(through: range.end)
             }
         }

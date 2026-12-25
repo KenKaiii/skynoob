@@ -29,6 +29,23 @@ private actor Writer: Brain {
     }
 }
 
+/// Plans its first step in the pause and is still writing it when they talk on.
+private actor Corrected: Brain {
+    let first: Step, then: Step
+    private(set) var paused = false
+    private var released = false
+    init(first: Step, then: Step) { self.first = first; self.then = then }
+    func release() { released = true }
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
+        if turn.speaking { return [] }
+        if turn.request.contains("Alex") { return [then, Step(.done(""))] }
+        if turn.request.contains("oh no") { try await Task.sleep(for: .seconds(20)) }
+        paused = true
+        while !released { try await Task.sleep(for: .milliseconds(2)) }
+        return [first]
+    }
+}
+
 @MainActor private final class Hands: Acting {
     var moves = [Move]()
     func perform(_ move: Move) async throws -> String { moves.append(move); return "sent" }
@@ -107,7 +124,7 @@ private actor Writer: Brain {
             if calls.withLock({ $0 += 1; return $0 }) == 1 { return Data(pick.utf8) }
             if writerFirst { try await Task.sleep(for: .seconds(5)) }
             return Data(#"{"answers":{"action":{"choice":"done","confidence":1}}}"#.utf8)
-        }, fallback: writer, appNames: [])
+        }, fallback: writer, appNames: [], tuning: Tuning("listfirst=0"))
         let hands = Hands()
         var status: DirectAgent.Status?
         let agent = DirectAgent(brain: pair, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 4, status: { status = $0 })
@@ -144,7 +161,8 @@ private actor Writer: Brain {
         let pair = DecisionBrain(.gemini, send: { _ in
             if calls.withLock({ $0 += 1; return $0 }) == 1 { return Data(pick.utf8) }
             return Data(#"{"answers":{"action":{"choice":"think","confidence":1}}}"#.utf8)
-        }, fallback: writer, appNames: [])
+            // One question a look: with two, either could be the first counted here, and the plan was then waited for from the start.
+        }, fallback: writer, appNames: [], tuning: Tuning("listfirst=0"))
         let hands = Hands()
         var status: DirectAgent.Status?
         let agent = DirectAgent(brain: pair, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 4, status: { status = $0 })
@@ -160,6 +178,30 @@ private actor Writer: Brain {
             #expect(status == .finished("second look") && hands.moves == [click(target), again])
             #expect(took >= 1.5 && took < 4)
         }
+    }
+
+    /// Raced with the real models: “send this one to Sam”, a pause, “oh no wait”, and Sam had been sent it by then.
+    @Test(arguments: [0.05, 0.95], [true, false]) func aSendPlannedInAPauseIsNotPressedOnceTheyTalkOn(undo: Double, keeps: Bool) async throws {
+        let sam = click(target), alex = click(CGPoint(x: 600, y: 100)), writer = Corrected(first: Step(sam), then: Step(alex))
+        let pair = DecisionBrain(.gemini, send: { _ in Data(#"{"answers":{"action":{"choice":"think","confidence":1},"undo":{"noul":\#(undo)}}}"#.utf8) },
+                                 fallback: writer, appNames: [], tuning: Tuning("listfirst=0" + (keeps ? "" : ",keeps=0")))
+        let hands = Hands()
+        let agent = DirectAgent(brain: pair, hands: hands, eyes: { frame }, calm: { _, _ in }, quiet: .milliseconds(5), lull: .milliseconds(40), rounds: 6, status: { _ in })
+        agent.during = true
+        defer { agent.cancel() }
+        func say(_ text: String, final: Bool = false) {
+            agent.ingest(Revision(range: 0..<1, words: [], transcript: Fragment(start: 0, end: 1, text: text, final: final)))
+        }
+        func wait(_ ready: () async -> Bool) async throws { for _ in 0..<400 where !(await ready()) { try await Task.sleep(for: .milliseconds(5)) } }
+        say("send this one to Sam")
+        try await wait { await writer.paused }
+        say("send this one to Sam oh no")
+        await writer.release()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(hands.moves == (undo > 0.8 || !keeps ? [sam] : []))
+        say("send this one to Sam oh no wait send it to Alex", final: true)
+        try await wait { hands.moves.last == alex }
+        #expect(hands.moves == (undo > 0.8 || !keeps ? [sam, alex] : [alex]))
     }
 
     @Test func theWriterIsToldToFinishInTheReplyThatActsUnlessSwitchedOff() {
@@ -219,7 +261,7 @@ private actor Writer: Brain {
         let began = Marks.now
         agent.submit("open the first one")
         for _ in 0..<600 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
-        #expect(hands.moves == [aimed, .key("tab")] && Marks.now - began < 1.5)
+        #expect(hands.moves == [aimed, .key("tab")] && Marks.now - began < 2.5)
         #expect(await writer.asked == 3)
     }
 

@@ -230,7 +230,8 @@ final class KeyLayout: NSLayoutManager {
         guard pages.indices.contains(page) else { return }
         let slice = pages[page]
         let size = CGSize(width: label.frame.width + padding.width * 2, height: slice.height + padding.height * 2)
-        frame = CGRect(origin: .zero, size: size)
+        // Only the size: where it lies is the window's to say, and a change of place in between would be seen.
+        setFrameSize(size)
         tint.frame = bounds
         cornerRadius = min(size.height / 2, 23)
         tint.layer?.cornerRadius = cornerRadius
@@ -326,6 +327,7 @@ final class KeyLayout: NSLayoutManager {
                 shade.shadowColor = NSColor.black.cgColor; shade.shadowOpacity = 0.45; shade.shadowRadius = 16; shade.shadowOffset = CGSize(width: 0, height: -6)
                 glow.shadowColor = InkStyle.focus.cgColor; glow.shadowOpacity = 0; glow.shadowRadius = 14; glow.shadowOffset = .zero
                 root.layer?.addSublayer(shade); root.layer?.addSublayer(glow)
+                view.setFrameOrigin(CGPoint(x: Self.margin, y: Self.margin))
                 root.addSubview(view)
                 glass = view
             }
@@ -367,7 +369,6 @@ final class KeyLayout: NSLayoutManager {
         let room = glass == nil ? 0 : -Self.margin
         let frame = InkLayout.flip(rect).insetBy(dx: room, dy: room)
         if let glass {
-            glass.setFrameOrigin(CGPoint(x: Self.margin, y: Self.margin))
             let path = CGPath(roundedRect: glass.frame, cornerWidth: glass.cornerRadius, cornerHeight: glass.cornerRadius, transform: nil)
             CATransaction.begin(); CATransaction.setDisableActions(true)
             shade.shadowPath = path; glow.shadowPath = path
@@ -426,32 +427,54 @@ final class KeyLayout: NSLayoutManager {
     private var temporary: Annotation?
     private var reply: InkPanel?
     private var streaming = false, question = false, closedReply = false, closedAnswer = false
+    /// The reply on screen is whole. One being written after it is another card, and takes its place once it has something to show.
+    private var whole = false
+    private var drafted = ""
     private var closedLabel: String?
     private var replyAnchor: CGPoint?
     /// The top left corner of the reply since it was first put up.
     private var home: CGPoint?
     /// How bright a part of the screen is, a value a cell, without this app's own windows.
     package var behind: ((CGRect) -> [UInt8]?)?
+    /// How the place a drawing was made on looks now. Nil when that cannot be told.
+    var glance: ((Footing, Footing.Spot) -> Footing.Glance?)?
     private(set) var closeControl: InkClose?
     /// The first-run setup shows what happened itself, so an answer there is not also written on screen. A question still is.
     package var quiet = false
-    /// The key that says yes to a question, named under it. Nil when no key does.
+    /// The key that says yes, named under a question that yes can answer. Nil when no key does.
     package var yesKey: String?
     var onCloseQuestion: (() -> Void)?
     var inventory: String {
-        [board.inventory, closedAnswer ? "the user closed your last answer" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
+        let gone = board.items.filter { $0.ground?.hold.gone == true }.map(\.mark.id)
+        return [board.inventory, gone.isEmpty ? "" : "hidden since what they were drawn on is not in that place now: " + gone.joined(separator: " "),
+                closedAnswer ? "the user closed your last answer" : ""].filter { !$0.isEmpty }.joined(separator: ", ")
     }
     package var drawings: [(id: String, name: String)] { board.items.map { ($0.mark.id, $0.mark.name) } }
+    func ground(_ id: String) -> InkGround? { board.items.first { $0.mark.id == id }?.ground }
     package var hasReply: Bool { reply != nil }
     package var previous: Bool { reply?.glass?.hasPrevious == true }
     package var next: Bool { reply?.glass?.hasNext == true }
     package func page(_ direction: Int) {
         guard let reply, let glass = reply.glass, let anchor = replyAnchor else { return }
-        glass.turn(direction)
         home = nil
-        place(reply, size: glass.frame.size, near: anchor, in: area(at: anchor))
+        together {
+            glass.turn(direction)
+            place(reply, size: glass.frame.size, near: anchor, in: area(at: anchor))
+        }
     }
     package init(avoiding mic: NSWindow? = nil) { self.mic = mic }
+    /// Cards take their look from what is behind them, and drawings are hidden while what they were made on is out of sight.
+    package func watch(with eyes: Eyes) {
+        behind = { [weak eyes] in eyes?.patch($0) }
+        glance = { [weak eyes] in eyes?.glance(at: $0, of: $1) }
+    }
+
+    /// The words, the card and its window change in the same frame: one before the other shows as a jump.
+    private func together(_ change: () -> Void) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        change()
+        CATransaction.commit()
+    }
 
     private func area(at point: CGPoint) -> CGRect {
         let screen = NSScreen.screens.first { InkLayout.flip($0.frame).contains(point) } ?? NSScreen.main
@@ -459,14 +482,39 @@ final class KeyLayout: NSLayoutManager {
     }
     private var obstacles: [CGRect] { mic.map { [InkLayout.flip($0.frame)] } ?? [] }
 
-    func apply(_ command: Ink, over windows: [WindowKey]) throws {
+    func apply(_ command: Ink, over windows: [WindowKey], from picture: Shot? = nil) throws {
+        var ground: InkGround?
+        if case .put(let mark) = command { ground = self.ground(of: mark, in: picture) }
         temporary = nil
         defer { refresh() }
         if case .put(let mark) = command, mark.id == closedLabel {
             closedLabel = nil
             return
         }
-        try board.apply(command, over: windows)
+        try board.apply(command, over: windows, on: ground)
+    }
+    /// A drawing and the draft of it, made from one picture, are followed as one.
+    private func ground(of mark: Ink.Mark, in picture: Shot?) -> InkGround? {
+        guard let picture, let source = picture.sketch else { return nil }
+        if let temporary, temporary.mark.id == mark.id, temporary.mark.content.place == mark.content.place,
+           let known = temporary.ground, known.source == source { return known }
+        let ground = InkGround(source, display: picture.bounds)
+        Task { [weak self] in
+            ground.footing = Footing(sketch: await source.value, display: ground.display)
+            self?.refresh()
+        }
+        return ground
+    }
+    private func stands(_ item: Annotation, moved delta: CGPoint, in windows: [WindowKey]) -> Bool {
+        guard let ground = item.ground, let glance else { return true }
+        guard let footing = ground.footing else { return false }
+        let pointer = InkLayout.flip(CGRect(origin: NSEvent.mouseLocation, size: .zero)).origin
+        let window = item.window.flatMap { owner in windows.first { $0.id == owner.id }?.bounds } ?? ground.display
+        let drift = ground.hold.drift, moved = CGPoint(x: delta.x, y: delta.y - drift)
+        let spot = Footing.Spot(place: item.place, home: item.window?.bounds ?? ground.display, moved: moved, drift: drift, window: window)
+        ground.hold.judge(glance(footing, spot),
+                          scrolling: window.contains(pointer) && CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: .scrollWheel) < 0.3)
+        return ground.hold.shows
     }
     package func erase(_ id: String) {
         if let temporary, id == temporary.mark.id || id == "all" { closedLabel = temporary.mark.id }
@@ -487,30 +535,33 @@ final class KeyLayout: NSLayoutManager {
     private func hideReply() {
         if closeControl?.item == .reply { closeControl?.hide() }
         reply?.leave(); reply = nil; replyAnchor = nil; home = nil
-        streaming = false; question = false
+        streaming = false; question = false; whole = false; drafted = ""
         track()
     }
     package func dismissReply() {
         let cancel = question
-        closedReply = streaming
+        closedReply = streaming && !whole
         closedAnswer = !cancel
         hideReply()
         if cancel { onCloseQuestion?() }
     }
-    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey]) {
+    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey], from picture: Shot? = nil) {
         switch move {
         case .done(let text, let point):
             guard !closedReply else { return }
             streaming = true
             // A word shows once it is whole.
             guard let end = text.lastIndex(where: \.isWhitespace) else { return }
-            write(String(text[..<end]), on: display, near: point, asking: false)
+            let words = String(text[..<end])
+            guard words != drafted else { return }
+            drafted = words
+            write(words, on: display, near: point, asking: false)
         case .ink(.put(let mark)):
             guard mark.id != closedLabel else { return }
-            temporary = Annotation(mark, over: windows)
+            temporary = Annotation(mark, over: windows, on: ground(of: mark, in: picture))
             refresh()
         default:
-            if streaming { hideReply() }
+            if whole { streaming = false; drafted = "" } else if streaming { hideReply() }
             if temporary != nil { temporary = nil; refresh() }
         }
     }
@@ -518,9 +569,10 @@ final class KeyLayout: NSLayoutManager {
         if temporary != nil { temporary = nil; refresh() }
         if closedReply && !asking { closedReply = false; return }
         guard !text.isEmpty else { hideReply(); return }
-        if !streaming { hideReply() }
+        if whole || !streaming { hideReply() }
         streaming = false; question = asking
         write(text, on: display, near: point, asking: asking)
+        whole = reply != nil
         if let reply {
             NSAccessibility.post(element: reply, notification: .announcementRequested,
                                  userInfo: [.announcement: replyText ?? text, .priority: NSAccessibilityPriorityLevel.medium.rawValue])
@@ -530,18 +582,21 @@ final class KeyLayout: NSLayoutManager {
         guard asking || !quiet else { return }
         let bounds = display.isEmpty ? CGDisplayBounds(CGMainDisplayID()) : display
         let pointer = InkLayout.flip(CGRect(origin: NSEvent.mouseLocation, size: .zero)).origin
-        let prior = replyAnchor.flatMap { bounds.contains($0) ? $0 : nil }
+        let prior = whole ? nil : replyAnchor.flatMap { bounds.contains($0) ? $0 : nil }
         let anchor = InkLayout.anchor(near: prior ?? point, pointer: pointer, in: bounds)
-        replyAnchor = anchor
+        if !whole { replyAnchor = anchor }
         let area = area(at: anchor)
         // One line is written in a moment and would only be seen growing sideways: it shows once it is whole.
-        if streaming, reply == nil, !GlassText.wraps(text, in: area) { return }
+        if streaming, whole || reply == nil, !GlassText.wraps(text, in: area) { return }
+        if whole { hideReply(); streaming = true; drafted = text; replyAnchor = anchor }
         closedAnswer = false
         let panel = reply ?? InkPanel()
-        let box = panel.prepare(.label(anchor, text), in: area, reply: true, asking: asking, streaming: streaming, full: streaming || reply != nil,
-                                key: asking && !quiet ? yesKey : nil)
-        reply = panel
-        place(panel, size: box.size, near: anchor, in: area)
+        together {
+            let box = panel.prepare(.label(anchor, text), in: area, reply: true, asking: asking, streaming: streaming, full: streaming || reply != nil,
+                                    key: asking && !quiet && text.takesYes ? yesKey : nil)
+            reply = panel
+            place(panel, size: box.size, near: anchor, in: area)
+        }
         track()
     }
     private func place(_ panel: InkPanel, size: CGSize, near anchor: CGPoint, in area: CGRect) {
@@ -569,19 +624,19 @@ final class KeyLayout: NSLayoutManager {
             let mark = item.mark
             let panel = panels[mark.id] ?? InkPanel()
             panels[mark.id] = panel
-            guard let delta = item.offset(in: windows) else {
+            guard let delta = item.offset(in: windows, drift: item.ground?.hold.drift ?? 0) else {
+                if item.ground?.hold.drift != 0 { item.ground?.hold.lose() }
                 if panel.isVisible { panel.orderOut(nil) }
                 // Ordered-out and minimized windows still exist; closed ones must not keep the tracker alive.
-                if let owner = item.window, let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, owner.id) as? [[String: Any]],
-                   !info.contains(where: { $0[kCGWindowOwnerPID as String] as? pid_t == owner.pid }) {
-                    try? board.apply(.erase(mark.id), over: [])
-                }
+                if let owner = item.window, !owner.exists { try? board.apply(.erase(mark.id), over: []) }
                 continue
             }
             let anchor = mark.content.anchor
             let point = CGPoint(x: anchor.x + delta.x, y: anchor.y + delta.y)
             guard NSScreen.screens.contains(where: { InkLayout.flip($0.frame).contains(point) }) else { panel.orderOut(nil); continue }
             let area = area(at: point)
+            CATransaction.begin(); CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
             let box = panel.prepare(mark.content, in: area, streaming: temporary?.mark.id == mark.id)
             let rect: CGRect
             switch mark.content {
@@ -589,6 +644,10 @@ final class KeyLayout: NSLayoutManager {
             case .label: rect = InkLayout.place(box.size, near: point, in: area, avoiding: occupied)
             }
             guard item.exposed(rect, in: windows) else {
+                if panel.isVisible { panel.orderOut(nil) }
+                continue
+            }
+            guard stands(item, moved: delta, in: windows) else {
                 if panel.isVisible { panel.orderOut(nil) }
                 continue
             }
@@ -700,5 +759,15 @@ final class KeyLayout: NSLayoutManager {
         guard let item else { return }
         hide()
         remove(item)
+    }
+}
+
+package extension String {
+    /// Whether a bare yes answers this question. In doubt it does not: a yes to “which one?” or “this or that?” says nothing.
+    var takesYes: Bool {
+        // Words in quotes are what would be sent or pressed, not part of the question.
+        let asked = replacing(/“[^”]*”|"[^"]*"/, with: " ")
+        let open: Set = ["what", "which", "who", "whom", "whose", "where", "when", "why", "how", "or"]
+        return asked.contains { $0 == "?" || $0 == "？" } && open.isDisjoint(with: asked.tokens)
     }
 }

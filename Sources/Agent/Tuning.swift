@@ -156,6 +156,12 @@ package struct Tuning: Sendable, Equatable {
     package var ordered = true
     /// An answer on screen stays as first written: only one that may be about a longer job is checked, and it shows once they have stopped talking.
     package var stands = true
+    /// It does not end a job in silence when it is stuck or did nothing: it says what is left or asks. Answers to its questions are kept for the whole job.
+    package var stuck = true
+    /// Steps it had planned when they spoke again or stopped it are not forgotten, and a question stays open while they use the app themselves.
+    package var keeps = true
+    /// The writer is told what the pages it has left in this request showed, read on this Mac (`Glances`).
+    package var glances = true
     /// A click a decision model would repeat on the same thing is left to the writer, which can wait for the first one to take effect.
     package var again = true
 
@@ -184,6 +190,8 @@ package struct Tuning: Sendable, Equatable {
     package var renew = true
     /// Typed text is read back from the field, and the model is told when it reads something else (`Proof`).
     package var proof = true
+    /// Long text is typed a few letters at a time where it can be read back.
+    package var bunch = true
     /// The writer is told to note the exact value a later step needs before it leaves the page that shows it.
     package var facts = true
     /// The decision model's "done" means that nothing is left to tell either, so a question is not closed before the writer has answered it.
@@ -200,8 +208,9 @@ package struct Tuning: Sendable, Equatable {
         tuning.ahead = true; tuning.caught = false; tuning.listFirst = false; tuning.quality = 0.7; tuning.beside = false; tuning.webp = false
         tuning.history = false; tuning.ready = false; tuning.wide = false; tuning.handed = false; tuning.brisk = false; tuning.whole = false
         tuning.deeds = false; tuning.again = false; tuning.ripe = false; tuning.during = false; tuning.joined = false; tuning.onward = false; tuning.keys = 2; tuning.hints = false
-        tuning.named = false; tuning.instant = false; tuning.missed = false; tuning.ordered = false; tuning.stands = false
+        tuning.named = false; tuning.instant = false; tuning.missed = false; tuning.ordered = false; tuning.stands = false; tuning.stuck = false
         tuning.window = false; tuning.aim = false; tuning.renew = false; tuning.proof = false; tuning.facts = false; tuning.told = false
+        tuning.bunch = false; tuning.keeps = false; tuning.glances = false
         tuning.cursor = false; tuning.adaptive = false; tuning.forecast = false; tuning.screenLead = false; tuning.dynamic = false
         tuning.prewarm = false; tuning.typing = false; tuning.credit = false; tuning.deadline = false; tuning.wake = false
         tuning.effort = "low"; tuning.early = "low"; tuning.side = 1568
@@ -263,6 +272,7 @@ package struct Tuning: Sendable, Equatable {
             case "deeds": deeds = on
             case "ordered": ordered = on
             case "stands": stands = on
+            case "stuck": stuck = on
             case "again": again = on
             case "ripe": ripe = on
             case "during": during = on
@@ -272,6 +282,9 @@ package struct Tuning: Sendable, Equatable {
             case "aim": aim = on
             case "renew": renew = on
             case "proof": proof = on
+            case "bunch": bunch = on
+            case "keeps": keeps = on
+            case "glances": glances = on
             case "facts": facts = on
             case "told": told = on
             case "hints": hints = on

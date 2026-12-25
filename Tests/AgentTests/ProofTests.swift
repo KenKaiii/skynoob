@@ -69,6 +69,57 @@ private actor Writer: Brain {
         #expect(await fine.turns.count == 1 && hands.moves.count == 2)
     }
 
+    /// The owner's message to a chat app was sent with 43 letters of hundreds in: the page was still taking them in when Send was clicked.
+    @Test func textStillComingInIsWaitedFor() async {
+        let text = "keep the filters people have already chosen", began = Marks.now
+        func after(_ seconds: Double, _ rate: Double = 80, most: Int = 99) -> String? {
+            let count = min(Int((Marks.now - began - seconds) * rate), most)
+            return count > 0 ? String(text.prefix(count)) : nil
+        }
+        #expect(await Proof.settle(text) { after(0) } == nil)
+        #expect(after(0) == text && Marks.now - began >= 0.5)
+        // An app too busy to answer for a moment has not lost anything.
+        var asked = 0
+        #expect(await Proof.settle("two words") { asked += 1; return asked < 3 ? "two" : asked < 12 ? nil : "two words" } == nil)
+        #expect(asked == 12)
+        // Several lines come in the same way; what a return did with them is not judged.
+        asked = 0
+        #expect(await Proof.settle("two\nlines") { asked += 1; return asked < 9 ? "two" : "two\nlines" } == nil)
+        #expect(asked == 9)
+        #expect(await Proof.settle("two\nlines") { "something else" } == nil)
+    }
+
+    @Test func textThatStopsShortOrChangesIsGivenBackAndASilentFieldCostsLittle() async {
+        #expect(await Proof.settle("two words", rest: 0.1) { "two w" } == "two w")
+        // Brave named the first two of 502 letters for over a second while it was busy with the rest: that is not text gone missing.
+        let long = String(repeating: "word ", count: 60), start = Marks.now
+        #expect(await Proof.settle(long) { Marks.now - start < 1.4 ? "wo" : long } == nil)
+        #expect(await Proof.settle("teh cat") { "the cat" } == "the cat")
+        let began = Marks.now
+        #expect(await Proof.settle("two words") { nil } == nil)
+        #expect(Marks.now - began < 0.6)
+    }
+
+    @Test func textWithItsEndMissingIsNotSent() async throws {
+        let text = Step(.type("two words")), more = Step(.type("ords")), send = click
+        var short = true
+        hands.field = { _ in defer { short = false }; return short ? "two w" : nil }
+        let brain = Writer([[text, send, end], [more, send, end]])
+        try await run(brain)
+        #expect(hands.moves == [text.move, more.move, send.move])
+        #expect(await brain.turns.last?.done.last?.contains("only its beginning is in the field, up to “two w”") == true)
+    }
+
+    /// Short text goes letter by letter, for boxes that take one each and lists that search as one types.
+    @Test func longTextGoesAFewLettersAtATime() {
+        let text = String(repeating: "Trains to York ", count: 12) + "\n" + "🙂 end", pieces = Hands.pieces(text)
+        let bunches = Hands.bunches(pieces, typed: 0)
+        #expect(bunches.joined() == text && bunches.count < 60 && bunches.prefix(30) == pieces.prefix(30))
+        #expect(bunches.allSatisfy { $0.utf16.count <= 16 && ($0 == "\n" || !$0.contains("\n")) && $0.contains { $0 != " " } })
+        #expect(Hands.bunches(Hands.pieces("Trains to York"), typed: 0).count == 12 && Hands.bunches(Hands.pieces("Trains to York"), typed: 200).count == 1)
+        #expect(Tuning().bunch && !Tuning.before.bunch && !Tuning("bunch=0").bunch)
+    }
+
     @Test func theSameWindowInTheSamePlaceIsTheOneInThePicture() {
         let at = CGPoint(x: 10, y: 5)
         func same(_ then: [WindowKey], _ now: [WindowKey]) -> Bool { WindowKey.same(at: at, in: then, as: now) }

@@ -41,6 +41,12 @@ struct WindowKey: Sendable, Equatable {
             return WindowKey(pid: pid, id: id, bounds: bounds, level: row[kCGWindowLayer as String] as? CGWindowLevel ?? 0)
         }
     }
+    /// Whether the window is still there, on screen or not: hidden, minimised and in another space all count.
+    var exists: Bool {
+        var ids = [UnsafeRawPointer(bitPattern: UInt(id))]
+        guard let list = CGWindowListCreateDescriptionFromArray(CFArrayCreate(nil, &ids, 1, nil)) as? [[String: Any]] else { return true }
+        return list.contains { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
+    }
     @MainActor static func hit(at point: CGPoint) -> CGWindowID? {
         let cocoa = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
         return CGWindowID(exactly: NSWindow.windowNumber(at: cocoa, belowWindowWithWindowNumber: 0))

@@ -182,7 +182,7 @@ private struct Writer: Brain {
         let app = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
         let hands = Hands(proofs: true)
         var read = [Double]()
-        hands.prove = { _ in read.append(Marks.now); return nil }
+        hands.prove = { _, _ in read.append(Marks.now); return nil }
         hands.changeTask(to: app.processIdentifier)
         try await Reach.$deliver.withValue({ _, _ in true }, operation: {
             _ = try await hands.perform(.key("cmd+a"))

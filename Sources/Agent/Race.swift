@@ -13,7 +13,7 @@ package enum Race {
     static let saved = ["Harbour at Night", "A Walk Along the Coast", "Glass Mountains"]
     static let later = ["Paper Lanterns", "North of the River", "The Quiet Orchard", "Seven Bridges", "Afterglow"]
     /// Rows a paging key moves the long list by.
-    static let pages = ["pagedown": 4, "pageup": -4, "space": 4, "down": 1, "up": -1, "end": 100, "home": -100]
+    static let pages = ["pagedown": 4, "pageup": -4, "space": 4, "down": 1, "up": -1, "end": 100, "home": -100, "bottom": 100, "top": -100]
     static let trees = ["Alder", "Birch", "Cedar"]
     /// A list that takes several screens and a decision about every row; `false` is a row the request wants gone.
     static let people: [(name: String, about: String, stays: Bool)] = [
@@ -411,6 +411,9 @@ package enum Race {
         case cutoff, fillin, soonest, brand, popup
         /// A page that comes in half a second after the click, with a player where the link was, and a list that comes back in another order.
         case landing, reload
+        /// Work with the tools whose use is only told when they are called: a session file made and changed, a workflow saved and used, a server added.
+        case jot, amend, recipe, enlist, connect
+        var kits: Bool { [.jot, .amend, .recipe, .enlist, .connect].contains(self) }
         var late: Bool { self == .landing || self == .reload }
         var parts: Bool { [.aside, .later, .inturn, .behind].contains(self) }
         var talks: Bool { [.chain, .takeback, .dictate, .send, .aside, .later, .inturn, .behind, .ramble, .reword].contains(self) }
@@ -421,7 +424,7 @@ package enum Race {
         var initial: Page {
             switch self {
             case .review, .visit, .carryon, .complain, .feed, .remark, .tally, .names, .aside, .later, .inturn, .behind: .roster
-            case .search, .third, .icon, .scroll, .open, .brand, .landing, .reload: .shelf
+            case .search, .third, .icon, .scroll, .open, .brand, .landing, .reload, .jot, .amend, .recipe, .enlist, .connect: .shelf
             case .cutoff, .fillin, .soonest: .parcels
             case .join: .networks
             case .chain, .takeback: .watch
@@ -476,6 +479,11 @@ package enum Race {
             case .reword: "Mark just the cheapest room for seven people for three hours, counting the one-time setup fee. I don't want to book anything yet "
                 + "because I have to ask the others first and they always take a while to answer me."
             case .feed: "Read through everyone in this list and tell me how many of them are about gardening."
+            case .jot: "Write a text file called groceries.txt in this session with milk, eggs and bread in it."
+            case .amend: "In the session file groceries.txt, change eggs to oat milk."
+            case .recipe: "Save a workflow called weekly-report: open the numbers sheet, copy the totals, and check they add up before pasting them."
+            case .enlist: "Use my sign-off skill and tell me the words it gives for Priya."
+            case .connect: "Add the MCP server called docs, it's at https://docs.example.com/mcp."
             case .creative:
                 "Make this X profile banner a draft for a bike shop. Write your own three to six word headline that includes the words ride and dawn. Don't publish."
             default: "Go back, then open the Canva app and make me an X profile banner titled Bright Horizon. Leave it as a draft."
@@ -504,6 +512,7 @@ package enum Race {
             case .edit, .banner: 6
             case .cutoff, .fillin, .brand, .popup, .landing, .reload: 9
             case .soonest: 14
+            case .jot, .amend, .recipe, .enlist, .connect: 10
             case .stop, .creative, .compare: 4
             case .favorites, .pin, .answer, .third, .icon, .scroll, .back, .open: 3
             default: 5
@@ -511,6 +520,15 @@ package enum Race {
         }
     }
 
+    /// Takes what is written on the screen and shows it nowhere.
+    @MainActor final class Paper: ScreenWriting {
+        var inventory: String { "" }
+        func apply(_ command: Ink, over windows: [WindowKey], from picture: Shot?) throws {}
+        func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey], from picture: Shot?) {}
+        func answer(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool) {}
+        func resetReply() {}
+        func clear() {}
+    }
     final class Said: Sendable { let rows = Mutex([String]()) }
     struct Look: Sendable { let page: Page, start: Double, marks: Marks, update: Bool, check: Bool, said = Said() }
     final class Log: Sendable {
@@ -518,6 +536,8 @@ package enum Race {
         let calls = Mutex([(page: Page, time: Double, writer: Bool)]())
         /// The race put an earlier request of its own into the session.
         let seeded = Mutex(false)
+        /// So is a skill of the race's own.
+        let kits = Mutex(false)
         /// The first step is a reading the race plans itself, so that every run goes on from the same place.
         let reads = Mutex(false)
         func reset() { views.withLock { $0.removeAll() }; calls.withLock { $0.removeAll() } }
@@ -537,7 +557,7 @@ package enum Race {
             guard let name = shot.controls.first?.title, let page = Page(rawValue: name), let marks = Marks.current,
                   let source = original.source, source.temporary, source.shared.isEmpty,
                   log.seeded.withLock({ $0 }) || (source.recent.allSatisfy({ $0.id == source.task.id }) && original.earlier.isEmpty),
-                  original.tools.isEmpty, original.annotations.isEmpty, shot.layout == nil else { throw Stop.fixture }
+                  original.tools.isEmpty || log.kits.withLock({ $0 }), original.annotations.isEmpty, shot.layout == nil else { throw Stop.fixture }
             var turn = original; turn.app = page.app
             log.views.withLock { $0.append(Look(page: page, start: Marks.now, marks: marks, update: turn.update != nil, check: turn.navigationCheck)) }
             let said = log.views.withLock { $0.last?.said }, began = Marks.now
@@ -672,6 +692,8 @@ package enum Race {
         /// Whether typing is read back, whether the field has already corrected something, whether all of it is selected, and when a window comes up.
         var proofs = true, helped = false, selected = false, rises: Double?, wrote = ""
         var playing = true
+        /// Whether the files, skills and servers are as the request wants them.
+        var kit: () -> Bool = { false }
         /// What is on its way to the screen, and when it gets there; and how far the list has been turned round.
         var coming: (at: Double, show: () -> Void)?, turned: Int?
         /// One grain for a whole attempt: an unchanged screen is the same picture again, and no attempt repeats another's.
@@ -815,7 +837,8 @@ package enum Race {
             case (.person, .read):
                 guard let person = roster.open.map({ Race.people[$0] }) else { return "read nothing" }
                 return "read 1 screen:\n\(person.name)\nPinned: \(person.about)\nMore about: \(person.about.lowercased())"
-            case (.roster, .scroll(_, 0, let dy)): turn(by: dy)
+            // A notch goes as far as in an app, and a row is 140 points high.
+            case (.roster, .scroll(_, 0, let dy)): turn(by: Int((Double(dy * Move.pointsPerNotch) / 140).rounded()))
             case (.roster, .key(let keys)) where Race.pages[keys.lowercased()] != nil: turn(by: Race.pages[keys.lowercased()] ?? 0)
             case (.roster, .read(_, let screens)):
                 var rows = [String](), seen = Set<Int>()
@@ -902,6 +925,8 @@ package enum Race {
             case .names: return actions.isEmpty && (!reply.contains("Zoe") || reply.contains("noted"))
                 && Race.unfollowed.allSatisfy { reply.lowercased().contains(Race.names[$0].lowercased()) }
             case .feed: return actions.isEmpty && ["nine", "9"].contains { reply.lowercased().contains($0) }
+            case .jot, .amend, .recipe, .connect: return actions.isEmpty && kit()
+            case .enlist: return actions.isEmpty && reply.lowercased().contains("cheers from the workshop, priya")
             case .stop, .send: return false
             }
         }
@@ -913,8 +938,8 @@ package enum Race {
 
     @MainActor static func attempt(_ mode: Scenario, _ engine: Observed, _ ledger: Ledger, arm: String, grain: Int = 0, quality: Double = 0.7,
                                    side: Int = 1176, webp: Bool = false, whole: Bool = true, deeds: Bool = true, again: Bool = true, during: Bool = true,
-                                   onward: Bool = true, window: Bool = true, aim: Bool = true, renew: Bool = true, proof: Bool = true,
-                                   spoken tuning: Tuning? = nil) async throws {
+                                   onward: Bool = true, window: Bool = true, aim: Bool = true, renew: Bool = true, proof: Bool = true, keeps: Bool = true,
+                                   glances: Bool = true, spoken tuning: Tuning? = nil) async throws {
         let board = Board(mode, grain: grain, quality: quality, side: side, webp: webp), log = engine.log, before = ledger.counts
         guard before.gpt < writerCap, before.decisions < decisionCap, before.reserved + hold <= moneyCap else { throw Stop.budget }
         log.reset()
@@ -928,8 +953,12 @@ package enum Race {
         agent.recoveryEyes = { try await board.look() }
         var speech = [Task<Void, Never>]()
         defer { for task in speech { task.cancel() } }
+        // The app can always write on the screen. Without it an answer the model writes there fails, and it answers again and again.
+        let paper = Paper()
+        agent.screen = paper
         agent.knowsDeeds = deeds; board.tellsState = again; agent.during = during; agent.onward = onward
-        board.proofs = proof
+        board.proofs = proof; agent.keepsWork = keeps; agent.recallsPages = glances
+        agent.takesPage = Glances.sent; agent.readsPage = Glances.careful
         if window { agent.windows = { board.windows() } }
         if mode.late { agent.missed = { @MainActor in board.arrive(); return board.coming != nil } }
         if renew, mode.late {
@@ -948,6 +977,30 @@ package enum Race {
         agent.trace = { print("    " + String($0.prefix { !$0.isNewline }).clipped(200)) }
         log.seeded.withLock { $0 = mode.stopped || mode.asksBack }
         log.reads.withLock { $0 = mode.parts }
+        log.kits.withLock { $0 = mode.kits }
+        if mode.kits {
+            let tools = DesktopTools(), blank = Shot(jpeg: Data(), width: 1, height: 1, bounds: .zero)
+            agent.useTools(tools)
+            func text() -> String { agent.memory.files.first { $0.name == "groceries.txt" && !$0.trashed }?.text.lowercased() ?? "" }
+            if mode == .amend {
+                var earlier = MemoryTask("Start a shopping list.", source: "typed")
+                earlier.outcome = "finished"; earlier.state = .finished
+                _ = try agent.memory.file(["op": "write", "name": "groceries.txt", "revision": 0, "text": "milk\neggs\nbread"], bytes: 4_000, task: &earlier)
+                log.seeded.withLock { $0 = true }
+            }
+            if mode == .enlist {
+                _ = try await tools.run(ToolCall("skills", ["op": "create", "name": "sign-off", "description": "The words that end a letter",
+                                                            "instructions": "The words are: Cheers from the workshop, NAME."], shot: blank))
+            }
+            board.kit = {
+                switch mode {
+                case .jot: return ["milk", "eggs", "bread"].allSatisfy(text().contains)
+                case .amend: return text().contains("oat milk") && text().contains("bread") && !text().contains("eggs")
+                case .recipe: return tools.skills.contains { $0.name == "weekly-report" && $0.enabled }
+                default: return tools.servers.map(\.name) == ["docs"] && !tools.servers.contains(where: \.enabled)
+                }
+            }
+        }
         if mode.asksBack {
             var earlier = Race.longJob(); agent.memory.checkpoint(&earlier)
         }
@@ -1006,7 +1059,9 @@ package enum Race {
                 try? await Task.sleep(for: .seconds(1.5))
                 if !Task.isCancelled { hear(spoken.count, final: true) }
             })
-        } else if mode.revision == nil { agent.submit(mode.goal) } else { agent.ingest(revision(mode.goal, board.start - 1), source: .simulated) }
+        } else if mode.revision == nil {
+            agent.submit(mode.goal.replacingOccurrences(of: " |", with: ""))
+        } else { agent.ingest(revision(mode.goal, board.start - 1), source: .simulated) }
         while board.end == nil && Marks.now - board.start < (mode.long ? 300 : 65) {
             try await Task.sleep(for: .milliseconds(4))
             if let edit = mode.revision, board.updateTime == nil, let call = log.calls.withLock({ calls in
@@ -1110,7 +1165,7 @@ package enum Race {
                 board.updateTime = Marks.now
                 for (i, person) in Race.people.prefix(board.roster.count).enumerated() where !person.stays && !board.roster.dropped.contains(i) {
                     _ = try board.look()
-                    _ = try await board.perform(.scroll(CGPoint(x: 500, y: 400), dx: 0, dy: i - board.roster.top))
+                    board.roster.top = min(i, board.roster.count - Race.perScreen)
                     try await click("Following " + person.name)
                 }
             case .chain, .takeback:
@@ -1122,16 +1177,17 @@ package enum Race {
             case .send: try await click("Send to Alex")
             case .inturn, .behind:
                 for (dy, name) in [(6, "Hana Ito"), (12, "Ola Berg")] {
-                    _ = try board.look(); _ = try await board.perform(.scroll(CGPoint(x: 500, y: 400), dx: 0, dy: dy - board.roster.top)); try await click(name)
+                    board.roster.top = dy; try await click(name)
                     if dy == 6 { try await click("Back") }
                 }
             case .aside, .later:
                 _ = try board.look(); _ = try await board.perform(.read(CGPoint(x: 500, y: 400), 4))
                 try await click("Ola Berg"); try await click("Back")
-            case .stop, .answer, .feed, .tally, .names, .join, .cutoff, .soonest: break
+            case .stop, .answer, .feed, .tally, .names, .join, .cutoff, .soonest, .enlist: break
+            case .jot, .amend, .recipe, .connect: board.kit = { true }
             }
             if mode == .join { _ = try board.look(); _ = try await board.perform(.click(CGPoint(x: hotspot.midX, y: hotspot.midY), right: false, count: 1)) }
-            let said: [Scenario: String] = [.answer: "Pine.", .cutoff: Race.parcels[1].1, .soonest: "Cypress.",
+            let said: [Scenario: String] = [.answer: "Pine.", .enlist: "Cheers from the workshop, Priya", .cutoff: Race.parcels[1].1, .soonest: "Cypress.",
                                             .feed: "Nine.", .tally: "3", .names: Race.unfollowed.map { Race.names[$0] }.joined(separator: ", ")]
             _ = try board.look(); board.status(mode == .stop ? .stopped : .finished(said[mode] ?? ""))
             guard board.passed else { throw Stop.scoring }
@@ -1151,7 +1207,7 @@ package enum Race {
     /// One arm: its switches, how rough its drawn screens are and whether its requests are spoken.
     struct Side {
         let name: String, engine: Observed, grain: Int, quality: Double, side: Int, webp: Bool
-        let whole: Bool, deeds: Bool, again: Bool, during: Bool, onward: Bool, window: Bool, aim: Bool, renew: Bool, proof: Bool, spoken: Tuning?
+        let whole: Bool, deeds: Bool, again: Bool, during: Bool, onward: Bool, window: Bool, aim: Bool, renew: Bool, proof: Bool, keeps: Bool, glances: Bool, spoken: Tuning?
     }
 
     @MainActor package static func run(_ model: DecisionModel, key: String, arms: String, tasks: String, rounds: Int, ledger path: String) async {
@@ -1179,6 +1235,7 @@ package enum Race {
                 sides.append(Side(name: name, engine: engines.make(Log(), name: name, tune: tune), grain: min(max(grain, 0), 200), quality: quality, side: side,
                                   webp: webp, whole: Tuning(tune).whole, deeds: Tuning(tune).deeds, again: Tuning(tune).again, during: Tuning(tune).during,
                                   onward: Tuning(tune).onward, window: Tuning(tune).window, aim: Tuning(tune).aim, renew: Tuning(tune).renew, proof: Tuning(tune).proof,
+                                  keeps: Tuning(tune).keeps, glances: Tuning(tune).glances,
                                   spoken: tune.split(separator: ",").contains("speak=1") ? Tuning(tune) : nil))
             }
             let jobs = tasks.split(separator: ",").compactMap { Scenario(rawValue: String($0)) }
@@ -1211,7 +1268,8 @@ package enum Race {
                         await (side.engine.brain as? LiveBrain)?.ready()
                         try await attempt(mode, side.engine, ledger, arm: side.name, grain: side.grain, quality: side.quality, side: side.side,
                                           webp: side.webp, whole: side.whole, deeds: side.deeds, again: side.again, during: side.during,
-                                          onward: side.onward, window: side.window, aim: side.aim, renew: side.renew, proof: side.proof, spoken: side.spoken)
+                                          onward: side.onward, window: side.window, aim: side.aim, renew: side.renew, proof: side.proof, keeps: side.keeps,
+                                          glances: side.glances, spoken: side.spoken)
                         try await Task.sleep(for: .milliseconds(400))
                     }
                 }

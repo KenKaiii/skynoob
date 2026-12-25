@@ -13,20 +13,37 @@ private actor Writer: Brain {
     }
 }
 
+/// Writes its answers out as a model does: most of the words first, and the whole of them a moment later.
+private struct Drafter: Brain {
+    let writer: Writer
+    func next(_ turn: Turn, shot: Shot) async throws -> [Step] { try await writer.next(turn, shot: shot) }
+    func stream(_ turn: Turn, shot: Shot, each: @escaping @Sendable (Step) async -> Void) async throws {
+        for step in try await next(turn, shot: shot) {
+            if case .done(let words, _) = step.move, !words.isEmpty {
+                var draft = Step(.done(String(words.dropLast(2)))); draft.isDraft = true
+                await each(draft)
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            await each(step)
+        }
+    }
+}
+
 @MainActor private final class Hand: Acting {
-    var moves = [Move](), refuse = false
+    var moves = [Move](), refuse = false, target: pid_t?, stall: Move?
     func perform(_ move: Move) async throws -> String {
         moves.append(move)
-        if refuse { throw Issue("Nothing there") }
+        if refuse { throw Issue("Nothing there: “their words”") }
+        if move == stall { try await Task.sleep(for: .seconds(30)) }
         return "sent"
     }
 }
 
 @MainActor private final class InkRecorder: ScreenWriting {
-    var answers = [String]()
+    var answers = [String](), drafts = [String]()
     var inventory: String { "" }
-    func apply(_ command: Ink, over windows: [WindowKey]) throws {}
-    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey]) {}
+    func apply(_ command: Ink, over windows: [WindowKey], from picture: Shot?) throws {}
+    func draft(_ move: Move?, on display: CGRect, over windows: [WindowKey], from picture: Shot?) { if case .done(let words, _) = move { drafts.append(words) } }
     func answer(_ text: String, on display: CGRect, near point: CGPoint?, asking: Bool) { if !text.isEmpty { answers.append(text) } }
     func resetReply() {}
     func clear() {}
@@ -69,6 +86,165 @@ private actor Writer: Brain {
         hands.moves = []; answers = []
         try await run(agent(Writer([[Step(.key("tab"))], [update], [Step(.key("return"))]]), whole: false), "review them all")
         #expect(hands.moves == [.key("tab")] && answers == ["I stopped. The review isn’t finished."])
+    }
+
+    /// The owner: “if you stop, it should tell us its confused, like what to do, not just stop”.
+    @Test func endingWithNothingDoneOrSaidIsAskedAboutOnce() async throws {
+        let lost = "Which page do you mean?"
+        for (second, on, answer, looks) in [(lost, true, lost, 2), ("", true, "", 2), (lost, false, "", 1)] {
+            let brain = Writer([[Step(.done(""))], [Step(.done(second))]]), agent = agent(brain)
+            agent.saysWhy = on; agent.memory = SessionMemory(); answers = []
+            try await run(agent, "fix that one")
+            let turns = await brain.turns
+            #expect(turns.count == looks && answers == [answer])
+            #expect(turns.last?.done.last?.contains("you just stopped") == (on ? true : nil))
+        }
+    }
+
+    private func stuck(_ words: String) -> Step { var step = Step(.done(words)); step.stuck = true; return step }
+
+    /// A job is closed as finished, or it stays open with what is left and why.
+    @Test func aStuckJobSaysWhyStaysOpenAndIsTakenUpAgain() async throws {
+        let why = "2 replies are left: the reply box would not open."
+        let brain = Writer([[Step(.key("tab"))], [stuck(why)], [Step(.done(""))], [Step(.resume(""))], [Step(.key("return")), Step(.done(""))], [Step(.done(""))]])
+        let agent = agent(brain)
+        var ends = [String]()
+        agent.record = { ends.append($0.outcome) }
+        try await run(agent, "reply to all of them")
+        // It is asked for another way once, and a bare done after that does not swallow the reason.
+        #expect(await brain.turns.last?.done.last?.contains("if there is another way") == true)
+        let job = try #require(memory.recent.first)
+        #expect(answers == [why] && ends == ["stuck"] && job.outcome == "stuck" && job.reply == why && memory.workItems.map(\.state) == [.paused])
+        try await run(agent, "go on then")
+        #expect(hands.moves == [.key("tab"), .key("return")] && memory.recent.first?.id == job.id && memory.workItems.isEmpty && ends.last == "finished")
+    }
+
+    @Test func stuckFindsAnotherWayOrGivesAReason() async throws {
+        let other = Writer([[Step(.key("tab"))], [stuck("The menu is gone.")], [Step(.key("return"))], [Step(.done("Sent"))], [Step(.done(""))]])
+        try await run(agent(other), "send it")
+        #expect(hands.moves == [.key("tab"), .key("return")] && answers == ["Sent"] && memory.workItems.isEmpty)
+        // Without a reason it is asked for one, once; they are told something either way.
+        for (second, told) in [("I can’t tell which file you mean.", "I can’t tell which file you mean."), ("", "I got stuck and couldn’t finish this.")] {
+            answers = []
+            let bare = Writer([[stuck("")], [stuck(second)], [stuck(second)]]), agent = agent(bare)
+            agent.memory = SessionMemory()
+            try await run(agent, "open that file")
+            #expect(answers == [told] && agent.memory.recent.first?.outcome == "stuck")
+            #expect(await bare.turns[1].done.last?.contains("what is left and why") == true)
+        }
+    }
+
+    @Test func stuckIsReadLikeDoneWithItsReason() async throws {
+        let shot = Shot(jpeg: Data(), width: 100, height: 100, bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
+        let line = try #require(Reply.line("stuck @20,30 The page is gone", shot: shot))
+        #expect(line.stuck && line.move == .done("The page is gone", near: shot.point(20, 30)) && line.kind == "stuck")
+        #expect(try Reply.steps(#"{"actions":[{"do":"stuck","say":"No access"}]}"#, shot: shot).map(\.stuck) == [true])
+        #expect(Reply.line("done All sent", shot: shot)?.stuck == false && Reply.draft("stuck It is go", shot: shot) == nil)
+    }
+
+    @Test func endingInSilenceAfterAFailedStepIsAskedAboutOnce() async throws {
+        hands.refuse = true
+        let brain = Writer([[Step(.key("tab"))], [Step(.done(""))], [Step(.done("The menu would not open."))]])
+        try await run(agent(brain), "open the menu")
+        #expect(answers == ["The menu would not open."])
+        #expect(await brain.turns.last?.done.last?.contains("say what is left and why") == true)
+    }
+
+    /// The owner's log: asked what makes an account worth following, answered, and asked the same again two steps later.
+    @Test func anAnswerStaysBesideItsQuestionForTheRestOfTheJob() async throws {
+        for on in [true, false] {
+            let brain = Writer([[Step(.confirm("Whom should I unfollow?"))], [Step(.key("tab"))], [Step(.confirm("Unfollow Bo?"))], [Step(.key("down"))], [Step(.done("ok"))]])
+            let agent = agent(brain)
+            agent.saysWhy = on; agent.memory = SessionMemory()
+            agent.submit("go through them")
+            for reply in ["the inactive ones", "yes"] {
+                for _ in 0..<400 where !agent.questioning { try await Task.sleep(for: .milliseconds(5)) }
+                agent.submit(reply)
+            }
+            for _ in 0..<400 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+            let turns = await brain.turns
+            #expect(turns[1].answer == "the inactive ones" && turns[2].answer == nil && turns[3].answer == "yes")
+            #expect(turns[2].done.first?.contains("Whom should I unfollow?” → they answered “the inactive ones”") == on)
+            #expect(turns.last?.done.contains { $0.contains("Unfollow Bo?” → they answered “yes”") } == on)
+            #expect(agent.memory.recent.first?.steps.first?.contains("the inactive ones") == on)
+        }
+    }
+
+    /// Four of the owner's requests ended because they used the app while a question about it was on show.
+    @Test func aQuestionStaysOpenWhileTheyUseTheAppThemselves() async throws {
+        for keeps in [true, false] {
+            hands.moves = []; hands.target = 51
+            let brain = Writer([[Step(.key("tab"))], [Step(.confirm("Which Sam?"))], [Step(.key("down"))], [Step(.done("ok"))]]), agent = agent(brain)
+            agent.keepsWork = keeps; agent.memory = SessionMemory()
+            agent.submit("write to Sam")
+            for _ in 0..<400 where !agent.questioning { try await Task.sleep(for: .milliseconds(5)) }
+            agent.takeOver(in: 51)
+            #expect(agent.questioning == keeps && agent.busy == keeps)
+            guard keeps else { continue }
+            agent.submit("Sam Lee")
+            for _ in 0..<400 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+            #expect(await brain.turns[2].answer == "Sam Lee" && hands.moves == [.key("tab"), .key("down")])
+            // With its hands in the app it still lets go at once.
+            let busy = self.agent(Writer([[Step(.key("tab")), Step(.wait(60))]]))
+            busy.submit("press tab")
+            for _ in 0..<400 where !busy.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+            busy.takeOver(in: 51)
+            #expect(!busy.busy)
+        }
+    }
+
+    /// Stopped in the middle of a plan: taken up again, it knows what it had not begun and what they had told it.
+    @Test func aJobTakenUpAgainKnowsWhatWasStillToDoAndWhatTheyAnswered() async throws {
+        let brain = Writer([[Step(.confirm("Whom?"))], [Step(.key("tab")), Step(.type("hello there")), Step(.key("return")), Step(.done(""))],
+                            [Step(.resume(""))], [Step(.key("down"))], [Step(.done("ok"))]])
+        let agent = agent(brain)
+        agent.submit("write to them")
+        for _ in 0..<400 where !agent.questioning { try await Task.sleep(for: .milliseconds(5)) }
+        agent.submit("Bo Lindt")
+        hands.stall = .key("tab")
+        for _ in 0..<400 where hands.moves.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        agent.pauseQueue()
+        #expect(memory.recent.contains { $0.left == "type text, then key return" })
+        try await run(agent, "go on")
+        let turn = try #require(await brain.turns.dropFirst(3).first)
+        #expect(turn.done.contains { $0.contains("key tab") })
+        #expect(turn.done.contains { $0.contains("Whom?” → they answered “Bo Lindt”") })
+        let last = turn.done.last ?? ""
+        #expect(last.contains("What they answered above still stands") && last.contains("Planned and never begun: type text, then key return."))
+        #expect(hands.moves == [.key("tab"), .key("down")] && !memory.recent.contains { $0.left != nil })
+    }
+
+    /// The owner's log, 25 December, 01:05: Send was clicked, nothing had changed yet in the next picture, and it planned to click Send again.
+    @Test func theSameClickAgainLooksFirstWhenTheFirstDidSomethingAfterAll() async throws {
+        let send = Step(.click(CGPoint(x: 10, y: 5), right: false, count: 1))
+        for late in [true, false] {
+            hands.moves = []
+            var looks = 0, record: RunRecord?
+            let brain = Writer([[send], [send], [Step(.done("Sent"))], [Step(.done(""))]]), agent = agent(brain)
+            agent.record = { record = $0 }
+            // Nothing by the next look; by the time the second click is due it has been sent, or it really has done nothing.
+            agent.missed = { @MainActor in looks += 1; return !late || looks == 1 }
+            try await run(agent, "send it")
+            #expect(hands.moves == (late ? [send.move] : [send.move, send.move]))
+            #expect(record?.steps?.first?.changed == false)
+        }
+    }
+
+    @Test func aFailedStepIsLoggedWithItsReasonAndNothingFromTheScreen() async throws {
+        var record: RunRecord?
+        let agent = agent(Writer([[Step(.key("tab"))], [Step(.done("No"))], [Step(.done(""))]]))
+        agent.record = { record = $0 }
+        hands.refuse = true
+        try await run(agent, "press tab")
+        #expect(record?.steps?.first?.failed == true && record?.steps?.first?.why == "Nothing there: …")
+        let steps = [Step(.type("a")), Step(.key("tab"))]
+        #expect(DirectAgent.outline(steps) == "type “a”, then key tab" && DirectAgent.outline(steps, archived: true) == "type text, then key tab")
+        #expect(Tuning().keeps && !Tuning.before.keeps && !Tuning("keeps=0").keeps)
+    }
+
+    @Test func aRowSaysWhetherItIsChosen() {
+        #expect(Reach.change(from: false, to: true, row: true) == "; it is now selected" && Reach.change(from: true, to: true, row: true) == "; it was selected already")
+        #expect(Reach.change(from: false, to: false, row: true) == "; it does not read as selected" && Reach.change(from: false, to: nil, row: true).isEmpty)
     }
 
     @Test func shortRequestsAndPlainAnswersStillEndInOneReply() async throws {
@@ -236,6 +412,39 @@ private actor Writer: Brain {
         }
     }
 
+    @Test func theSameAnswerAfterASecondLookIsNotWrittenOutAgain() async throws {
+        for (second, drafts) in [("Tuesday", ["Tuesd"]), ("It is Tuesday", ["Tuesd", "It is Tuesd"])] {
+            let brain = Writer([[Step(.key("tab")), Step(.done(""))], [Step(.done("Tuesday"))], [Step(.done(second))]])
+            let screen = InkRecorder(), agent = agent(Drafter(writer: brain))
+            agent.memory = SessionMemory(); agent.screen = screen; agent.answersStand = false
+            for request in ["do it", "what day is it?"] { try await run(agent, request) }
+            #expect(await brain.turns.count == 3)
+            #expect(screen.drafts == drafts && screen.answers.last == second)
+        }
+    }
+
+    /// What was read out waited about two seconds for a check that has never found anything missing.
+    @Test func whatWasReadIsShownAtOnceAndStillChecked() async throws {
+        let read = [Step(.read(CGPoint(x: 20, y: 70), 2))], answer = [Step(.done("Three are new"))]
+        for (stands, rest, shown) in [(true, [[Step(.done("There are three new ones"))]], ["Three are new"]),
+                                      (true, [[Step(.key("tab"))], [Step(.done("Opened it too"))], [Step(.done(""))]], ["Three are new", "Opened it too"]),
+                                      (false, [[Step(.done("There are three new ones"))]], ["There are three new ones"])] {
+            let brain = Writer([read, answer] + rest), screen = InkRecorder(), agent = agent(brain)
+            agent.memory = SessionMemory(); agent.screen = screen; agent.seeker = Reads(); agent.answersStand = stands
+            try await run(agent, "what is new?")
+            #expect(await brain.turns.count == 2 + rest.count)
+            #expect(screen.answers == shown)
+        }
+        // Words written before the reading could be seen, and being stuck, still wait.
+        for (replies, shown) in [([read + answer, [Step(.done("None are new"))]], ["None are new"]),
+                                 ([read, try await reply("stuck It wants a password"), [Step(.done("None are new"))]], ["None are new"])] {
+            let screen = InkRecorder(), agent = agent(Writer(replies))
+            agent.memory = SessionMemory(); agent.screen = screen; agent.seeker = Reads()
+            try await run(agent, "what is new?")
+            #expect(screen.answers == shown)
+        }
+    }
+
     private func reply(_ text: String) async throws -> [Step] {
         let got = Mutex([Step]()), shot = Shot(jpeg: Data(), width: 100, height: 100, bounds: CGRect(x: 0, y: 0, width: 100, height: 100))
         var reader = CommandReader(frame: shot, sent: 0) { step in got.withLock { $0.append(step) } }
@@ -305,6 +514,23 @@ private actor Writer: Brain {
         }
     }
 
+    /// Raced with the real models: asked something halfway, it wrote its answer as “stuck” and ended the job with nobody unfollowed.
+    @Test(arguments: [true, false]) func aQuestionHalfwayIsAnsweredOnceAndTheJobGoesOn(keeps: Bool) async throws {
+        var why = Step(.done("It looked off topic")); why.stuck = true
+        let brain = Writer([[Step(.key("tab")), Step(.wait(60))], [Step(.resume("#nothere"))], [why], [Step(.key("return"))], [Step(.done(""))], [Step(.done(""))]])
+        let agent = agent(brain), screen = InkRecorder()
+        agent.screen = screen; agent.keepsWork = keeps
+        agent.submit("review them all")
+        for _ in 0..<400 where !agent.sleeping { try await Task.sleep(for: .milliseconds(5)) }
+        try await run(agent, "why that one?")
+        let turns = await brain.turns
+        #expect(hands.moves == [.key("tab"), .key("return")])
+        #expect(turns.first { $0.update != nil }?.update?.answered == nil)
+        #expect(turns.last?.update?.answered == (keeps ? "It looked off topic" : nil))
+        #expect(turns.last?.text.contains("Never answer them again") == keeps && turns.last?.text.contains("review them all") == true)
+        #expect(screen.answers.contains("It looked off topic") == keeps)
+    }
+
     @Test func aJobTheUserStoppedCanBeTakenUpByItsNumber() async throws {
         var stopped = MemoryTask("sort the list", source: "voice"), other = MemoryTask("open the notes", source: "voice")
         stopped.steps = ["1. key tab → ATTEMPTED: sent"]; stopped.pending = "key return"; stopped.outcome = "the user took over"; stopped.state = .paused
@@ -330,6 +556,14 @@ private actor Writer: Brain {
         let lines = ["resume #ID", "done ends the whole job", "never what you are doing", "only for a detail you cannot go on without"]
         for line in lines { #expect(on.contains(line) && !off.contains(line)) }
         #expect(Tuning().whole && !Tuning("whole=0").whole && !Tuning.before.whole)
+    }
+
+    @Test func beingStuckIsSaidAndNotLeftSilent() {
+        let on = Briefing.instructions(.pixels), off = Briefing.instructions(.pixels, stuck: false)
+        #expect(on.contains("or are confused, ask or write stuck") && on.contains("stuck @X,Y WHY"))
+        #expect(!off.contains("stuck @X,Y") && off.contains("If something cannot be done, end with done"))
+        #expect(on.utf8.count <= off.utf8.count)
+        #expect(Tuning().stuck && !Tuning("stuck=0").stuck && !Tuning.before.stuck)
     }
 
     @Test func aPlainOrderIsItsOwnYesAndTheRestIsAskedOnce() {
@@ -365,6 +599,13 @@ private actor Writer: Brain {
         let job = Race.longJob(), seen = asked([short, short, job]).earlier
         #expect(seen.count == 3 && handles.allSatisfy(seen[0].contains))
         #expect(seen[2] == asked([short], deeds: false).earlier[0])
+    }
+
+    @Test func beingStuckIsNoDeed() {
+        var job = MemoryTask("Send it.", source: "voice")
+        job.steps = ["1. click “Send” → ATTEMPTED: clicked", "2. stuck → FAILED: stuck needs a few words: what is left and why",
+                     "3. You wrote stuck with “The page is gone”, which the user has not been shown."]
+        #expect(job.deeds == ["1. click “Send” → clicked"])
     }
 
     @Test func whenItDoesNotFitItSaysHowMuchIsMissing() throws {

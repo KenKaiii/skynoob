@@ -270,3 +270,65 @@ extension SpeechTests {
     listening.cancel()
     await engine.cancelAndFinishNow()
 }
+
+/// One report as the Mac's recogniser hands it over, in seconds of audio.
+struct SpokenLine: SpokenResult {
+    let text: AttributedString, range: CMTimeRange, isFinal: Bool
+    init(_ words: String, _ start: Double, _ end: Double, final: Bool = false) {
+        func time(_ seconds: Double) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 1000) }
+        range = CMTimeRange(start: time(start), end: time(end)); isFinal = final
+        var words = AttributedString(words)
+        words.audioTimeRange = range
+        text = words
+    }
+}
+
+@MainActor private final class Received { var all = [Revision]() }
+
+extension SpeechTests {
+    /// The phrase was closed after a pause while they were already speaking again, and “… at the office” ended at “at” for good.
+    @Test func aPhraseIsNotClosedOnceTheyHaveGoneOnSpeaking() {
+        let hearing = Hearing()
+        hearing.begin(at: 100)
+        func feed(_ span: ClosedRange<Double>, _ loud: Bool) {
+            for step in stride(from: span.lowerBound + 0.05, through: span.upperBound, by: 0.05) {
+                hearing.feed(level: loud ? 0.1 : 0.0005, audioEnd: step, length: 0.05, now: 100 + step)
+            }
+        }
+        feed(0...1, false); feed(1...2, true); feed(2...2.7, false)
+        #expect(!hearing.resumed(after: 102, now: 102.7))
+        feed(2.7...3, true)
+        #expect(hearing.resumed(after: 102.05, now: 103))
+        // Sound that was there all along is the room or music, and one that has stopped again is no reason to wait.
+        #expect(!hearing.resumed(after: 102.9, now: 103))
+        feed(3...3.4, false)
+        #expect(!hearing.resumed(after: 102.05, now: 103.4))
+    }
+
+    /// Measured on the Mac's dictation engine: "yes" said at 7.9 s is reported as 4.0 to 8.6 s until it is final.
+    @MainActor @Test func anUnfinishedPhraseBeginsWithTheVoiceNotWithTheSilenceBeforeIt() async throws {
+        func starts(sound: Bool) async throws -> [Double] {
+            let hearing = Hearing(), received = Received()
+            hearing.begin(at: 100)
+            for step in 1...100 {
+                let end = Double(step) / 10, voice = sound && end > 7.95 && end < 9.45
+                hearing.feed(level: voice ? 0.1 : 0.0005, audioEnd: end, length: 0.1, now: 100 + end)
+            }
+            let results = AsyncStream<SpokenLine> { feed in
+                feed.yield(SpokenLine("yes", 4, 8.6)); feed.yield(SpokenLine("yes go ahead", 4, 9.5))
+                feed.yield(SpokenLine("yes go ahead", 7.87, 10.8, final: true))
+                feed.finish()
+            }
+            try await SpeechInput(hearing: hearing).transcribe(results, origin: 100) { received.all.append($0) }
+            for revision in received.all {
+                #expect([revision.transcript?.start, revision.words.first?.start] == [revision.range.lowerBound, revision.range.lowerBound])
+            }
+            return received.all.map(\.range.lowerBound)
+        }
+        let heard = try await starts(sound: true)
+        #expect(heard.count == 3 && abs(heard[0] - 107.9) < 0.01 && heard[1] == heard[0] && abs(heard[2] - 107.87) < 0.01)
+        // With nothing heard at the microphone the recogniser's own times stand.
+        let silent = try await starts(sound: false)
+        #expect(silent.count == 3 && abs(silent[0] - 104) < 0.01 && silent[1] == silent[0])
+    }
+}

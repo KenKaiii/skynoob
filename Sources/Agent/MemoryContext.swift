@@ -168,6 +168,9 @@ package struct ContextPlan: Sendable {
         var original = whole
         // A small model keeps the newest of what was played.
         if profile.window < 32_000, original.playing.count > 1_500 { original.playing = "…" + original.playing.suffix(1_500) }
+        // The newest pages count most; a small model gets less of them.
+        var room = profile.window < 32_000 ? 1_200 : 4_800
+        original.glances = original.glances.reversed().prefix { room -= $0.utf8.count; return room >= 0 }.reversed()
         let budget = profile.budget(original, shot: shot, instructions: instructions, output: output)
         var turn = original
         turn.tools = original.tools.clipped(budget.tools)
