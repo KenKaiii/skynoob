@@ -3,7 +3,22 @@ import Foundation
 
 package enum Ink: Sendable, Equatable {
     enum Shape: String, Sendable, CaseIterable { case stroke, line, arrow, circle, box, shape, highlight }
-    enum Pen: String, Sendable, CaseIterable { case pen1, pen2, pen3, pen4, pen5, pen6, pen7 }
+    enum Pen: String, Sendable, CaseIterable {
+        case pen1, pen2, pen3, pen4, pen5, pen6, pen7
+        /// What the model is told it looks like. `InkStyle.color` draws it.
+        var colour: String {
+            switch self {
+            case .pen1: "gold"
+            case .pen2: "red"
+            case .pen3: "green"
+            case .pen4: "sky blue"
+            case .pen5: "purple"
+            case .pen6: "orange"
+            case .pen7: "white"
+            }
+        }
+        static let legend = allCases.map { $0.rawValue + " " + $0.colour }.joined(separator: ", ")
+    }
     enum Content: Sendable, Equatable {
         case label(CGPoint, String)
         case path(Shape, Pen, CGFloat, [CGPoint])

@@ -18,6 +18,9 @@ package enum ChatGPTLogin {
     static let port: UInt16 = 1455
     static let notAllowed = "ChatGPT plan use is off for Skynoob · allow “Use your ChatGPT plan” and log in again"
     static let expired = "ChatGPT login expired · log in again"
+    static let ended = Issue(expired, fix: .models)
+    /// The name requests go out under.
+    static let agent = "Skynoob"
 
     /// What the Keychain holds.
     struct Saved: Codable, Sendable, Equatable {
@@ -30,6 +33,13 @@ package enum ChatGPTLogin {
     struct Registration: Codable, Sendable, Equatable {
         var host: String
         var client, subject: String?
+    }
+    /// What a request needs to go out on the login.
+    struct Token: Sendable {
+        let access: String
+        let base: URL
+        let expires: Double
+        let planScope: Bool
     }
     struct Granted: Sendable {
         let access, refresh: String
@@ -69,9 +79,28 @@ package enum ChatGPTLogin {
         guard let data = try? JSONEncoder().encode(saved) else { return false }
         return Keychain.save(String(decoding: data, as: UTF8.self), account: account)
     }
-    static func token(_ saved: Saved?) -> GGLogin.Token? {
+    static func token(_ saved: Saved?) -> Token? {
         guard let saved, let base = URL(string: resource) else { return nil }
-        return GGLogin.Token(access: saved.access, base: base, expires: saved.expires, planScope: saved.scopes.contains(planScope), own: true)
+        return Token(access: saved.access, base: base, expires: saved.expires, planScope: saved.scopes.contains(planScope))
+    }
+    static var current: Token? { token(saved()) }
+    static func token(refreshing: Bool = false) async throws -> Token {
+        guard let token = token(try await fresh(force: refreshing)) else { throw ended }
+        return token
+    }
+    private static let triedAhead = Mutex(0.0)
+    /// Renews a login that is about to run out between requests, so a request does not find it stale and wait a second or two.
+    /// Tried once in ten minutes when it cannot be renewed, and never when there is no login.
+    static func renewAhead() async {
+        guard let current else { return }
+        let now = Date().timeIntervalSince1970
+        guard current.expires - now <= 90 else { return }
+        let due = triedAhead.withLock { last -> Bool in
+            guard now - last >= 600 else { return false }
+            last = now
+            return true
+        }
+        if due { _ = try? await token() }
     }
     private static func registration() -> Registration {
         if let data = try? Data(contentsOf: file), let known = try? JSONDecoder().decode(Registration.self, from: data) { return known }
@@ -89,7 +118,7 @@ package enum ChatGPTLogin {
 
     /// Opens ChatGPT's login in the browser and keeps what comes back. `show` is handed the address to open.
     package static func logIn(show: @escaping @Sendable (URL) -> Void) async throws {
-        // As GG Coder's own login does: one more try in the browser when a fresh code is turned down.
+        // One more try in the browser when a fresh code is turned down.
         for last in [false, true] {
             do { return try await attempt(show, post: network) }
             catch let refusal as Refusal {
@@ -219,6 +248,15 @@ package enum ChatGPTLogin {
     private static func revoke(_ refresh: String, client: String, post: Post) async {
         _ = try? await post(revoking, ["token": refresh, "token_type_hint": "refresh_token", "client_id": client])
     }
+    private static let web: URLSession = {
+        let plain = URLSessionConfiguration.ephemeral
+        plain.urlCache = nil
+        return URLSession(configuration: plain)
+    }()
+    /// A refusal that is only the service being busy or down says nothing about the login itself.
+    static func trouble(_ refusal: Refusal) -> Issue {
+        Link.temporary(refusal.status) || refusal.status == 429 ? Issue("ChatGPT is down right now", transient: true, advice: "Try again in a moment.") : ended
+    }
     private static let network: Post = { address, fields in
         guard let url = URL(string: address) else { throw Issue("The ChatGPT login address is not usable") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
@@ -226,7 +264,7 @@ package enum ChatGPTLogin {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(form(fields.sorted { $0.key < $1.key }.map { ($0.key, $0.value) }).utf8)
         do {
-            let (data, response) = try await URLSession.shared.data(for: request)
+            let (data, response) = try await web.data(for: request)
             return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
         }
         catch is CancellationError { throw CancellationError() }
@@ -238,7 +276,7 @@ package enum ChatGPTLogin {
         private var running: Task<Saved, any Error>?
         func fresh(force: Bool) async throws -> Saved {
             if let running { return try await running.value }
-            guard let saved = ChatGPTLogin.saved() else { throw Issue(expired) }
+            guard let saved = ChatGPTLogin.saved() else { throw ended }
             if !force, saved.expires - Date().timeIntervalSince1970 > 90 { return saved }
             let task = Task {
                 do {
@@ -248,7 +286,7 @@ package enum ChatGPTLogin {
                 } catch let refusal as Refusal {
                     // Turned down for good: the login is forgotten, so the app offers a new one.
                     if [400, 401].contains(refusal.status) { keep(nil) }
-                    throw Issue(expired)
+                    throw trouble(refusal)
                 }
             }
             running = task

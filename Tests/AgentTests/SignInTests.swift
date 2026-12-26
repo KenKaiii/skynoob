@@ -107,6 +107,12 @@ import Testing
             try await ChatGPTLogin.renewed(saved, post: { _, _ in (401, Data(#"{"error":"invalid_grant"}"#.utf8)) })
         }
     }
+    /// The way back is a button on the notice, and a service that is only down does not count as an expired login.
+    @Test func anExpiredLoginOffersANewOneAndAnOutageDoesNot() {
+        for status in [400, 401, 403] { #expect(ChatGPTLogin.trouble(.init(reason: "invalid_grant", status: status)) == ChatGPTLogin.ended) }
+        #expect(ChatGPTLogin.ended.title == "ChatGPT login expired" && ChatGPTLogin.ended.detail == "Log in again." && ChatGPTLogin.ended.fix == .models)
+        for status in [429, 500, 503] { #expect(ChatGPTLogin.trouble(.init(reason: "server_error", status: status)).transient) }
+    }
     @Test func aLoginMeantForSomethingElseIsTurnedAway() throws {
         let good: [String: Any] = ["iss": "https://auth.openai.com", "aud": ["app_1"], "nonce": "n", "exp": 2_000, "sub": "user-1"]
         #expect(try ChatGPTLogin.subject(of: identity(good), client: "app_1", nonce: "n", now: 1_000) == "user-1")
@@ -118,30 +124,10 @@ import Testing
     }
     @Test func skynoobsOwnLoginIsSentAsSkynoobAndAKeyAloneHasAWriter() {
         let token = ChatGPTLogin.token(saved)
-        #expect(token?.own == true && token?.agent == "Skynoob" && token?.access == "a1" && token?.planScope == true)
+        #expect(ChatGPTLogin.agent == "Skynoob" && token?.access == "a1" && token?.planScope == true)
         #expect(token?.base.absoluteString == "https://api.openai.com/v1" && ChatGPTLogin.token(nil) == nil)
-        let stored = Data(#"{"openai-chatgpt":{"accessToken":"abc","expiresAt":1800000000000}}"#.utf8)
-        #expect(GGLogin.parse(stored)?.own == false && GGLogin.parse(stored)?.agent.hasPrefix("ggcoder") == true)
         // The same model the login gives, at the one address the OpenRouter key is kept for.
         #expect(DecisionModel.writer.model == "openai/gpt-6.1-terra" && DecisionModel.writer.coordinates == .pixels)
         #expect(ModelStore.account(for: DecisionModel.writer) == "openrouter")
-    }
-
-    @Test func severalWhoFindTheSignInStaleWaitForOneRenewal() async {
-        let renewal = OneAtATime(), runs = Mutex(0)
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<5 {
-                group.addTask {
-                    await renewal.run {
-                        runs.withLock { $0 += 1 }
-                        try? await Task.sleep(for: .milliseconds(80))
-                    }
-                }
-            }
-        }
-        #expect(runs.withLock { $0 } == 1)
-        // The next one to ask afterwards gets a run of its own.
-        await renewal.run { runs.withLock { $0 += 1 } }
-        #expect(runs.withLock { $0 } == 2)
     }
 }

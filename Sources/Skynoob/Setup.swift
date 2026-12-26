@@ -26,7 +26,9 @@ import QuartzCore
     private enum Access: Int, CaseIterable {
         case screen, control, microphone
         var name: String { ["Screen Recording", "Device Control", "Microphone"][rawValue] }
-        var use: String { ["See what’s on your screen", "Click and type for you", "Hear your requests"][rawValue] }
+        var use: String { ["See what’s on your screen", "Click and type for you", "Optional. You can type your requests."][rawValue] }
+        /// Without these it can do nothing at all.
+        static let needed: Set = [screen, control]
         var symbol: String { ["rectangle.on.rectangle", "cursorarrow.rays", "mic"][rawValue] }
         var pane: String { [Doors.screen, Doors.control, Doors.microphone][rawValue] }
     }
@@ -100,13 +102,15 @@ import QuartzCore
 
     /// While the setup is open the app has a Dock icon and a menu, so the owner can find their way back from System Settings and can paste a key.
     static func menu() -> NSMenu {
-        let bar = NSMenu(), app = NSMenu(), edit = NSMenu(title: "Edit")
+        let bar = NSMenu(), app = NSMenu(), edit = NSMenu(title: "Edit"), help = NSMenu(title: "Help")
+        help.addItem(withTitle: "Report a Problem…", action: #selector(App.reportProblem), keyEquivalent: "")
+        help.addItem(withTitle: "Privacy", action: #selector(App.showPrivacy), keyEquivalent: "")
         app.addItem(withTitle: "Quit Skynoob", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         for (title, action, key) in [("Undo", Selector(("undo:")), "z"), ("Cut", #selector(NSText.cut(_:)), "x"), ("Copy", #selector(NSText.copy(_:)), "c"),
                                      ("Paste", #selector(NSText.paste(_:)), "v"), ("Select All", #selector(NSText.selectAll(_:)), "a")] {
             edit.addItem(withTitle: title, action: action, keyEquivalent: key)
         }
-        for menu in [app, edit] {
+        for menu in [app, edit, help] {
             let item = NSMenuItem()
             item.submenu = menu
             bar.addItem(item)
@@ -183,6 +187,8 @@ import QuartzCore
         }
         panel.add(block, CGRect(x: 260, y: 204, width: 440, height: 208))
         panel.add(primary("Continue", in: panel) { [weak self] in self?.go(.model) }, foot)
+        // Said where it is given the mouse and keyboard.
+        panel.add(SetupInk.label("Skynoob can make mistakes. Watch it when it buys, sends or deletes. Esc stops it.", SetupInk.small, SetupInk.soft), line(580, 18))
         return panel
     }
 
@@ -320,7 +326,8 @@ import QuartzCore
         case .model: open(.list)
         case .practice: beginPractice()
         case .ready:
-            resting.stringValue = SpeechAssets.shared.fetching ? "Speech is still downloading. You can type until it’s here." : "Skynoob rests at the top of your screen."
+            resting.stringValue = SpeechAssets.shared.fetching ? "Speech is still downloading. You can type until it’s here."
+                : "Skynoob rests at the top of your screen." + (has(.microphone) ? "" : " Click it to type.")
         default: break
         }
         sound.music?.scene(scene(next), calm: next == .access && had.count == Access.allCases.count)
@@ -394,7 +401,7 @@ import QuartzCore
     }
     /// The microphone is no use without the Mac's speech recognition, so its row also says when that is being fetched. It holds nothing up.
     private func paintSpeech(_ row: SetupRow) {
-        var use = Access.microphone.use, state = SetupRow.State.done
+        var use = "Hear your requests", state = SetupRow.State.done
         switch SpeechAssets.shared.state {
         case .unknown: fetchSpeech()
         case .fetching(let part):
@@ -416,6 +423,7 @@ import QuartzCore
                 if had.count == Access.allCases.count { sound.music?.settle() }
             } else if let asked = pressed[access] {
                 had.remove(access)
+                if access == .microphone { row.describe(access.use) }
                 let refused = access == .microphone && AVCaptureDevice.authorizationStatus(for: .audio) != .notDetermined
                 row.state = refused || Date().timeIntervalSince(asked) > 6 ? .action("Open Settings") : .waiting
             } else {
@@ -424,7 +432,7 @@ import QuartzCore
             }
         }
         guard let next = panels[.access]?.primary else { return }
-        let ready = had.count == Access.allCases.count
+        let ready = had.isSuperset(of: Access.needed)
         if ready, !next.isEnabled, step == .access {
             next.isEnabled = true
             window.makeFirstResponder(next)
@@ -433,7 +441,7 @@ import QuartzCore
 
     // MARK: Model
 
-    private var signedIn: Bool { GGLogin.signedIn }
+    private var signedIn: Bool { ChatGPTLogin.loggedIn }
     /// Either way in is enough, and there is nothing to choose between: the app sets the models that go with each.
     private var connected: Bool { signedIn || OpenRouterKey.load() != nil }
     private func paintModel() {
@@ -573,6 +581,7 @@ import QuartzCore
     private func pressPractice() {
         if succeeded { go(.ready); return }
         if trouble?.fix == .models { mending = true; go(.model); return }
+        if case .open(_, let page)? = trouble?.fix { owner?.openPage(page); offer(); return }
         guard practising, !running, let button = panels[.practice]?.primary else { return }
         running = true; tries = 0
         hint.stringValue = ""
@@ -601,7 +610,7 @@ import QuartzCore
             button.isEnabled = true
             window.makeFirstResponder(button)
             // `--setup practice --try` presses it, so the step can be checked with nobody at the Mac.
-            guard CommandLine.arguments.contains("--try") else { return }
+            guard CommandLine.words.contains("--try") else { return }
             Task { [weak self] in
                 try? await Task.sleep(for: .milliseconds(1500))
                 self?.pressPractice()
@@ -630,13 +639,27 @@ import QuartzCore
         guard practising, !succeeded else { return }
         practice.send("reset"); practice.send("float")
         offer()
+        skip.isHidden = false
+    }
+    /// With no connection the request goes on being tried, so the step says so and can be left.
+    func waiting(on trouble: String?) {
+        guard practising, running, !succeeded else { return }
+        let words = trouble.map { $0 + ". Trying again…" } ?? ""
+        guard hint.stringValue != words else { return }
+        hint.stringValue = words
+        skip.isHidden = trouble == nil
+        if trouble != nil { say(words) }
     }
     private func failed() {
         practice.send("reset"); practice.send("float")
         let why = trouble, words = why?.errorDescription ?? "That didn’t land. Try it once more."
         offer(words)
         trouble = why
-        if why?.fix == .models { panels[.practice]?.primary?.title = "Change account" }
+        switch why?.fix {
+        case .models: panels[.practice]?.primary?.title = "Change account"
+        case .open(let title, _): panels[.practice]?.primary?.title = title
+        default: break
+        }
         skip.isHidden = false
         sound.music?.cue(.error)
         say(words)

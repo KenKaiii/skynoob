@@ -8,6 +8,7 @@ import QuartzCore
     private let status = NimbusStatus()
     private let menuPanel = MicMenu()
     private var alerts = [HaloNotice]()
+    private var held: HaloNotice?
     private weak var owner: App?
     private var dragged: CGPoint?
     private var activity = MicMode.idle
@@ -300,16 +301,24 @@ import QuartzCore
         let display = (screen ?? NSScreen.main)?.frame ?? .zero
         return "notices \(alerts.count): \(places) · overlap \(clash) · on screen \(alerts.allSatisfy { area.contains($0.frame) }) · display \(Int(display.width))x\(Int(display.height))"
     }
-    private func show(_ text: String, detail: String, warning: Bool, pending: Bool = false, action: NoticeAction?) {
+    /// Something that is still wrong: it stays up until `text` is nil. Closed by hand, it does not come back for the same trouble.
+    func hold(_ text: String?, detail: String = "") {
+        guard text != held?.says else { return }
+        if let held, alerts.contains(where: { $0 === held }) { dismiss(held) }
+        held = text.map { show($0, detail: detail, warning: true, stays: true, action: nil) }
+    }
+    @discardableResult
+    private func show(_ text: String, detail: String, warning: Bool, pending: Bool = false, stays: Bool = false, action: NoticeAction?) -> HaloNotice {
         // The same notice again takes the place of the one showing instead of stacking under it.
         for old in alerts where old.says == text || old.pending { old.hide() }
         alerts.removeAll { $0.says == text || $0.pending }
         if alerts.count == 2 { alerts.removeFirst().hide() }
-        let pill = HaloNotice(text, detail: detail, warning: warning, pending: pending, action: action, panel: self)
+        let pill = HaloNotice(text, detail: detail, warning: warning, pending: pending, stays: stays, action: action, panel: self)
         alerts.append(pill)
         refresh()
         pill.appear()
         if menuPanel.isVisible { showMenu(menuPanel.page) }
+        return pill
     }
 
     func dismiss(_ pill: HaloNotice) {

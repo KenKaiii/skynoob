@@ -2,19 +2,6 @@
 import Speech
 import Synchronization
 
-final class SpeechGate: Sendable {
-    private let interval = Mutex<ClosedRange<Double>?>(nil)
-    func mute(_ muted: Bool, now: Double) {
-        interval.withLock { range in
-            if muted { range = (now - 0.05)...Double.infinity }
-            else if let start = range?.lowerBound, start <= now { range = start...(now + 0.5) }
-        }
-    }
-    func accepts(_ range: Range<Double>) -> Bool {
-        interval.withLock { $0?.overlaps(range) != true }
-    }
-}
-
 struct SpeechTimeline {
     let origin: Double
     private var offset: Double?
@@ -155,16 +142,9 @@ package actor SpeechInput {
     private var analyzer: SpeechAnalyzer?
     private var stopped = false
     private let firstBuffer = Mutex<Double?>(nil)
-    private(set) var recognitionResults = 0
-    private(set) var rejectedRanges = 0
-    private(set) var mutedResults = 0
     var power: Float? {
         provider?.captureAudioDataOutput.connections.flatMap(\.audioChannels).filter(\.isEnabled)
             .map(\.averagePowerLevel).filter(\.isFinite).max()
-    }
-    private nonisolated let gate = SpeechGate()
-    package nonisolated func mute(_ muted: Bool) {
-        gate.mute(muted, now: ProcessInfo.processInfo.systemUptime)
     }
     private let fast: Bool
     private let settings: DictationSettings?
@@ -391,7 +371,6 @@ package actor SpeechInput {
         var timeline = SpeechTimeline(origin: origin)
         var stretch: (from: Double, voice: Double)?
         for try await result in results {
-            recognitionResults += 1
             try Task.checkCancellation()
             guard !stopped else { return }
             let value = result.text
@@ -399,7 +378,6 @@ package actor SpeechInput {
             if dictation == nil || Interruption(String(value.characters)) != nil {
                 guard range.isValid, var bounds = timeline.bounds(start: range.start.seconds, end: range.end.seconds,
                                                                   firstBuffer: firstBuffer.withLock({ $0 })) else {
-                    rejectedRanges += 1
                     continue
                 }
                 let base = bounds.lowerBound - range.start.seconds
@@ -414,10 +392,6 @@ package actor SpeechInput {
                     let start = result.isFinal ? base + time.start.seconds : max(began, base + time.start.seconds)
                     return Fragment(start: start, end: max(start, base + time.end.seconds),
                                     text: String(value[run.range].characters), final: result.isFinal)
-                }
-                // During playback only a standalone interruption may reach the command loop.
-                if !gate.accepts(bounds) {
-                    guard Interruption(String(value.characters)) != nil else { mutedResults += 1; continue }
                 }
                 let fallback = Fragment(start: bounds.lowerBound, end: bounds.upperBound, text: String(value.characters), final: result.isFinal)
                 await receive(Revision(range: bounds, words: Self.completeWords(words, transcript: fallback), transcript: fallback))

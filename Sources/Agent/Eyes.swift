@@ -328,7 +328,7 @@ package final class Eyes: Sendable {
     /// must show nothing else of the owner's. The window is photographed alone, so what lies over or beside it is never in the picture.
     /// `inside` keeps one part of the window (screen points) and leaves out the rest, picture and controls alike.
     package func alone(_ pid: pid_t, inside: CGRect? = nil) async throws -> Shot {
-        guard CGPreflightScreenCaptureAccess() else { throw Issue("Screen Recording is off · right-click to enable") }
+        guard CGPreflightScreenCaptureAccess() else { throw Issue.screenOff }
         let display = CGDisplayBounds(CGMainDisplayID()), app = AXUIElementCreateApplication(pid)
         // Every window is looked through, on this desktop or another: the check must not depend on what the owner has in front.
         let everywhere = WindowKey.visible(CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? [])
@@ -395,7 +395,7 @@ package final class Eyes: Sendable {
     }
 
     package func capture(target: pid_t? = nil, uncached: Bool = false) async throws -> Shot {
-        guard CGPreflightScreenCaptureAccess() else { throw Issue("Screen Recording is off · right-click to enable") }
+        guard CGPreflightScreenCaptureAccess() else { throw Issue.screenOff }
         let began = Marks.now
         let all = WindowKey.desktop()
         let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier

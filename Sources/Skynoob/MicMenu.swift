@@ -6,7 +6,7 @@ enum MicPage: String {
     case addServer = "Add MCP server", token = "Server token", importSkills = "Import skills"
     case tools = "Tools", files = "Session files", skills = "Skills", servers = "MCP servers"
     case main = "Skynoob", models = "Model", voice = "Voice", sessions = "Sessions", settings = "Settings", drawings = "Erase drawings", timings = "Last request"
-    case shortcut = "Start shortcut"
+    case shortcut = "Start shortcut", help = "Help & feedback"
     case tasks = "Unfinished tasks", allSessions = "All sessions"
 }
 
@@ -281,7 +281,7 @@ enum MicPage: String {
         if !same { list.scroll(.zero) }
         if moved || !same { invalidateShadow() }
         if !isVisible {
-            if CommandLine.arguments.contains("--diagnostics") { orderFrontRegardless() }
+            if CommandLine.words.contains("--diagnostics") { orderFrontRegardless() }
             else { makeKeyAndOrderFront(nil) }
             let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
             if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
@@ -394,9 +394,6 @@ enum MicPage: String {
         case .open(let words, let address)?:
             guard let url = URL(string: address) else { return nil }
             self.init(words, leaves: true) { _ in NSWorkspace.shared.open(url) }
-        case .app(let words, let bundle)?:
-            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else { return nil }
-            self.init(words, leaves: true) { _ in NSWorkspace.shared.openApplication(at: url, configuration: .init()) }
         case nil: return nil
         }
     }
@@ -437,14 +434,16 @@ enum MicPage: String {
     private let action = NoticeButton()
     let warning: Bool
     let pending: Bool
+    /// Up until it is taken down or closed, with no countdown.
+    private let stays: Bool
     private var expiry: Task<Void, Never>?
     override var canBecomeKey: Bool { false }
     /// Its first line, which is what makes two notices the same one.
     var says: String { text.stringValue }
     private var card: Bool { !more.stringValue.isEmpty }
 
-    init(_ title: String, detail: String = "", warning: Bool, pending: Bool = false, action offer: NoticeAction?, panel: MicPanel) {
-        self.panel = panel; self.warning = warning; self.pending = pending; self.offer = offer
+    init(_ title: String, detail: String = "", warning: Bool, pending: Bool = false, stays: Bool = false, action offer: NoticeAction?, panel: MicPanel) {
+        self.panel = panel; self.warning = warning; self.pending = pending; self.stays = stays; self.offer = offer
         text = NSTextField(wrappingLabelWithString: title)
         more = NSTextField(wrappingLabelWithString: detail)
         super.init(radius: 22)
@@ -528,6 +527,7 @@ enum MicPage: String {
     }
     private func countdown(_ seconds: Double) {
         expiry?.cancel()
+        guard !stays else { return }
         expiry = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
             self?.closePill()

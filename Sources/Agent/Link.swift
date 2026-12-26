@@ -2,39 +2,30 @@ import Foundation
 import Synchronization
 
 /// The connections to whatever model is in use, the same for every service. They are kept open between requests; when one has died
-/// underneath a request, that request is sent once more on a new one. What the system reports about each connection is kept for measuring.
-package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
+/// underneath a request, that request is sent once more on a new one.
+package final class Link: Sendable {
     package static let shared = Link()
-    package struct Tally: Sendable, Equatable {
-        /// Requests that went out on a connection that was already open, and on a new one.
-        package var reused = 0, fresh = 0
-        /// Time spent setting up those new connections, in ms.
-        package var setup = 0
-        /// Requests sent a second time because the connection had died.
-        package var redials = 0
-        package var transport = ""
-    }
-    private let tally = Mutex(Tally())
     private let session = Mutex<URLSession?>(nil)
-    package var count: Tally { tally.withLock { $0 } }
 
     private var pool: URLSession {
         session.withLock { current in
             if let current { return current }
-            let made = URLSession(configuration: .default, delegate: self, delegateQueue: nil)
+            let made = URLSession(configuration: Self.configuration)
             current = made
             return made
         }
     }
-    package func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        guard let last = metrics.transactionMetrics.last else { return }
-        tally.withLock { tally in
-            tally.transport = last.networkProtocolName ?? tally.transport
-            if last.isReusedConnection { tally.reused += 1 } else {
-                tally.fresh += 1
-                if let start = last.connectStartDate, let end = last.secureConnectionEndDate ?? last.connectEndDate { tally.setup += Int(end.timeIntervalSince(start) * 1000) }
-            }
-        }
+    /// Requests carry keys and logins, and the system's cache writes whole requests to disk as they are.
+    static var configuration: URLSessionConfiguration {
+        let plain = URLSessionConfiguration.default
+        plain.urlCache = nil
+        return plain
+    }
+    /// Builds before 26 December 2026 had that cache. Only its own files go; anything else in the folder stays.
+    package static func removeOldCache(in folder: URL? = nil) {
+        let name = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+        guard let folder = folder ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?.appendingPathComponent(name, isDirectory: true) else { return }
+        for file in ["Cache.db", "Cache.db-shm", "Cache.db-wal", "fsCachedData"] { try? FileManager.default.removeItem(at: folder.appendingPathComponent(file)) }
     }
 
     /// Errors that mean the connection itself went away, not that the service refused or the request was wrong.
@@ -54,6 +45,15 @@ package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
         if let issue = error as? Issue { return issue.transient }
         guard let code = (error as? URLError)?.code else { return false }
         return code == .timedOut || (dropped(error) && code != .secureConnectionFailed)
+    }
+    /// What is wrong while a request keeps being tried again, in words for the owner.
+    static func trouble(_ error: any Error) -> String {
+        if let issue = error as? Issue { return issue.title }
+        return switch (error as? URLError)?.code {
+        case .notConnectedToInternet: "No internet connection"
+        case .timedOut: "The model isn’t answering"
+        default: "Can’t reach the model"
+        }
     }
     static func backoff(_ failures: Int) -> Double { min(60, pow(2, Double(min(6, max(0, failures - 1))))) }
     /// Runs `send`; when the connection died before the service answered, and `redial` is on, runs it once more.
@@ -76,7 +76,6 @@ package final class Link: NSObject, URLSessionTaskDelegate, Sendable {
         let pool = pool
         var start = preparing
         return try await Self.attempt(redial: redial, note: {
-            self.tally.withLock { $0.redials += 1 }
             Marks.remark("connection had died, sent again")
         }, {
             try Task.checkCancellation()
@@ -175,8 +174,6 @@ final class ModelAttempt: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest) async -> URLRequest? { nil }
     func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        // Implementing the per-task callback intercepts the shared connection tally.
-        (session.delegate as? Link)?.urlSession(session, task: task, didFinishCollecting: metrics)
         guard let transaction = metrics.transactionMetrics.last else { return }
         func ms(_ from: Date?, _ to: Date?) -> Int? {
             guard let from, let to, to >= from else { return nil }

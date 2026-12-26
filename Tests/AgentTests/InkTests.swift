@@ -610,3 +610,22 @@ extension InkTests {
         #expect(item.place == CGRect(x: 90, y: 95, width: 210, height: 215))
     }
 }
+
+extension InkTests {
+    @MainActor @Test func everyPenIsDrawnInTheColourTheModelIsTold() throws {
+        for pen in Ink.Pen.allCases {
+            let ink = try #require(InkStyle.color(pen).usingColorSpace(.sRGB)), hue = ink.hueComponent * 360
+            let seen = switch hue {
+            case _ where ink.saturationComponent < 0.1: "white"
+            case ..<15, 345...: "red"
+            case ..<38: "orange"
+            case ..<60: "gold"
+            case ..<170: "green"
+            case ..<230: "sky blue"
+            default: "purple"
+            }
+            #expect(pen.colour == seen)
+            #expect(Briefing.instructions(.pixels).contains("\(pen.rawValue) \(seen)"))
+        }
+    }
+}

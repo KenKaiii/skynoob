@@ -95,7 +95,7 @@ import AppKit
         field.setAccessibilityLabel("New event title")
         field.delegate = self
 
-        let words = CommandLine.arguments, flag = words.firstIndex(of: "--practice") ?? words.count
+        let words = CommandLine.words, flag = words.firstIndex(of: "--practice") ?? words.count
         if words.indices.contains(flag + 2), let x = Double(words[flag + 1]), let y = Double(words[flag + 2]) {
             window.setFrameOrigin(CGPoint(x: x, y: y))
         } else { window.center() }

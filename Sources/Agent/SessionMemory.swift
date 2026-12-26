@@ -91,21 +91,35 @@ struct Preferences: Codable {
         return first ? (ranks.min() ?? 0) - 1 : (ranks.max() ?? 0) + 1
     }
     // A saved schedule is information, not permission to run after opening an archive.
-    private static func load(_ store: MemoryStore?, session: String) throws -> (recent: [MemoryTask], unfinished: [String: MemoryTask]) {
-        guard let store else { return ([], [:]) }
-        var recent = [MemoryTask](), unfinished = [String: MemoryTask](), cursor = Int64.max
+    private struct Loaded {
+        var recent = [MemoryTask](), unfinished = [String: MemoryTask](), files: Workspace? = Workspace(), unreadable = 0
+    }
+    private static func load(_ store: MemoryStore?, session: String) throws -> Loaded {
+        var loaded = Loaded()
+        guard let store else { return loaded }
+        var cursor = Int64.max
         while true {
             let page = try store.page(session, before: cursor)
-            for row in page {
+            for row in page.tasks {
                 var task = row.task
-                if task.resumable { task.state = .paused; unfinished[task.id] = task }
-                if cursor == .max { recent.append(task) }
+                if task.resumable { task.state = .paused; loaded.unfinished[task.id] = task }
+                if cursor == .max { loaded.recent.append(task) }
             }
-            guard page.count == 32, let last = page.last else { break }
-            cursor = last.sequence
+            loaded.unreadable += page.unreadable
+            guard let next = page.next else { break }
+            cursor = next
         }
-        return (recent, unfinished)
+        loaded.files = try? store.workspace(session)
+        if loaded.files == nil { loaded.unreadable += 1 }
+        return loaded
     }
+    private func take(_ loaded: Loaded) {
+        (recent, unfinished, unreadable) = (loaded.recent, loaded.unfinished, loaded.unreadable)
+        workspace = loaded.files ?? Workspace(); filesLost = loaded.files == nil
+    }
+    /// How much of this session was damaged and left out. It stays in the archive as it is.
+    package private(set) var unreadable = 0
+    private var filesLost = false
     private let store: MemoryStore?
     private var preferences = Preferences()
     private var workspace = Workspace()
@@ -114,7 +128,7 @@ struct Preferences: Codable {
         var next = workspace
         _ = try next.apply(args, bytes: 512)
         guard next.revision != workspace.revision else { return }
-        try store?.commit(next, session: selected, receipt: nil)
+        try commit(next, receipt: nil)
         workspace = next
         snapshot()
     }
@@ -125,7 +139,7 @@ struct Preferences: Codable {
         var saved = task
         saved.revision += 1; saved.updated = .now; saved.pending = nil
         saved.steps.append("\(saved.steps.count + 1). tool file \(result); do not replay")
-        try store?.commit(next, session: selected, receipt: saved)
+        try commit(next, receipt: saved)
         workspace = next
         task = saved
         unsaved.remove(saved.id)
@@ -133,6 +147,10 @@ struct Preferences: Codable {
         recent.removeAll { $0.id == saved.id }
         recent.insert(saved, at: 0)
         return result
+    }
+    private func commit(_ next: Workspace, receipt: MemoryTask?) throws {
+        guard !filesLost else { throw Issue("This session’s files can’t be read.", advice: "Start a new session to keep files.") }
+        try store?.commit(next, session: selected, receipt: receipt)
     }
     private(set) var recent = [MemoryTask]()
     private var unsaved = Set<String>()
@@ -146,11 +164,13 @@ struct Preferences: Codable {
     package init() { store = nil }
     init(store: MemoryStore) throws {
         self.store = store
-        preferences = try store.preferences()
+        let kept = try? store.preferences()
+        preferences = kept ?? Preferences()
         if let id = try store.selected() {
             selected = id
-            (recent, unfinished) = try Self.load(store, session: id)
-            workspace = try store.workspace(id)
+            take(try Self.load(store, session: id))
+            if kept == nil { unreadable += 1 }
+            if unreadable > 0, recent.isEmpty, try !store.opens() { throw MemoryStore.failure }
         } else { try store.select(selected) }
     }
     package static func local() throws -> SessionMemory { try SessionMemory(store: .local()) }
@@ -159,12 +179,10 @@ struct Preferences: Codable {
     package func select(_ id: String? = nil) throws {
         guard unsaved.isEmpty else { throw Issue("Some work is still only in memory.") }
         let next = id ?? UUID().uuidString
-        let previous = try Self.load(store, session: next)
-        let files = try store?.workspace(next) ?? Workspace()
+        let loaded = try Self.load(store, session: next)
         try store?.select(next)
-        workspace = files
         selected = next
-        (recent, unfinished) = previous
+        take(loaded)
         if temporary { preferences = Preferences() }
     }
     @discardableResult func checkpoint(_ task: inout MemoryTask) -> Bool {
@@ -180,7 +198,7 @@ struct Preferences: Codable {
             unsaved.remove(task.id)
         } catch {
             task.revision -= 1
-            if let newer = try? store?.page(selected, id: task.id).first?.task, newer.revision > task.revision {
+            if let newer = try? store?.page(selected, id: task.id).tasks.first?.task, newer.revision > task.revision {
                 warning?("Task changed elsewhere. Reopen this session before resuming it.")
                 return false
             }
@@ -194,7 +212,7 @@ struct Preferences: Codable {
         return saved
     }
     func snapshot() {
-        do { try store?.snapshotIfDue() }
+        do { try store?.snapshotIfDue(damaged: unreadable > 0) }
         catch { warning?("Couldn’t update the local session backup.") }
     }
     func remember(_ words: String) -> String {
@@ -219,7 +237,7 @@ struct Preferences: Codable {
         let key = number.split(whereSeparator: \.isWhitespace).first.map { $0.drop { $0 == "#" }.lowercased() } ?? ""
         guard !key.isEmpty else { return recent.first { $0.id != id && $0.state != .queued && $0.state != .waiting } }
         guard key != id else { return nil }
-        return recent.first { $0.id == key } ?? (try? store?.page(selected, id: key))?.first?.task
+        return recent.first { $0.id == key } ?? (try? store?.page(selected, id: key))?.tasks.first?.task
     }
 
     func recall(_ query: String, bytes: Int, excluding activeID: String? = nil, deedsFirst: Bool = false) async throws -> String {
@@ -228,7 +246,7 @@ struct Preferences: Codable {
         if let first = parts.first, first.first == "#" {
             let id = first.dropFirst().lowercased()
             let offset = parts.count == 1 ? 0 : Int(parts[1]) ?? -1
-            guard let found = try recent.first(where: { $0.id == id }) ?? store?.page(session, id: id).first?.task else { return "No such task in this session." }
+            guard let found = try recent.first(where: { $0.id == id }) ?? store?.page(session, id: id).tasks.first?.task else { return "No such task in this session." }
             let text = (deedsFirst ? found.record : found.transcript).unicodeScalars
             guard offset >= 0, offset < text.count else { return "Offset outside this task." }
             var page = "", next = offset
@@ -264,9 +282,9 @@ struct Preferences: Codable {
                 await Task.yield()
                 try Task.checkCancellation()
                 let page = try store.page(session, before: cursor)
-                guard let last = page.last else { break }
-                if matchesPage(page.map(\.task).filter { !seen.contains($0.id) }) { break }
-                cursor = last.sequence
+                if matchesPage(page.tasks.map(\.task).filter { !seen.contains($0.id) }) { break }
+                guard let next = page.next else { break }
+                cursor = next
             }
         }
         return matches.isEmpty ? "No matches in this session." : matches.joined(separator: "\n").clipped(bytes)

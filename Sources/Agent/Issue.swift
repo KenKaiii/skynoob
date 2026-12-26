@@ -4,14 +4,13 @@ import Foundation
 package enum Fix: Equatable, Sendable {
     /// The button's words and the page or settings pane it opens. Only addresses written in this app, never one a service sent.
     case open(String, String)
-    /// The button's words and the bundle identifier of the app to bring up.
-    case app(String, String)
     /// A page of Skynoob's own menu.
     case models, settings
 }
 
 /// Something that went wrong, said for the owner as plainly as it can be: what happened, one short thing to do, and where to do it.
 package struct Issue: LocalizedError, Equatable, Sendable {
+    package static let screenOff = Issue("Screen Recording is off", advice: "Turn on Skynoob in System Settings.", fix: .open("Open Settings", Doors.screen))
     package let message: String
     let transient: Bool
     package let advice: String
@@ -40,7 +39,13 @@ package enum Doors {
     package static let chatGPTUsage = "https://chatgpt.com/settings/usage"
     package static let openRouterCredits = "https://openrouter.ai/settings/credits"
     package static let openRouterKeys = "https://openrouter.ai/settings/keys"
-    package static let ggCoder = "com.ggcoder.app"
+    package static let guide = UpdateFeed.project + "#get-started", privacyPage = UpdateFeed.project + "/blob/main/PRIVACY.md"
+    /// A new report on the project's page with the versions already in it.
+    package static func report(version: String, system: String) -> String {
+        var page = URLComponents(string: UpdateFeed.project + "/issues/new")
+        page?.queryItems = [URLQueryItem(name: "body", value: "<!-- Anyone can read this. Leave out anything personal. -->\nWhat happened:\n\n\nWhat you expected:\n\n\nSkynoob \(version) · macOS \(system)")]
+        return page?.string ?? UpdateFeed.project + "/issues"
+    }
     private static let privacy = "x-apple.systempreferences:com.apple.preference.security?Privacy_"
     package static let screen = privacy + "ScreenCapture", control = privacy + "Accessibility", microphone = privacy + "Microphone"
 }

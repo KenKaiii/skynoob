@@ -213,14 +213,14 @@ private struct Result: Codable {
 private struct Live {
     let ledger: Ledger, plan: Data, catalog: Data?, transport: DecisionTransport?
     var bounds = [DecisionModel: Int]()
-    static func verify(_ token: GGLogin.Token) throws {
+    static func verify(_ token: ChatGPTLogin.Token) throws {
         guard token.planScope, !token.access.hasPrefix("sk-"), token.base.absoluteString == "https://api.openai.com/v1" else { throw Stop.route }
     }
     static func get(_ url: URL, token: String? = nil) async throws -> Data {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         if let token {
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            request.setValue("ggcoder (+https://github.com/KenKaiii/gg-coder)", forHTTPHeaderField: "User-Agent")
+            request.setValue(ChatGPTLogin.agent, forHTTPHeaderField: "User-Agent")
         }
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
@@ -230,7 +230,7 @@ private struct Live {
     }
     init(_ ledger: Ledger) async throws {
         self.ledger = ledger
-        let token = try await GGLogin.token()
+        let token = try await ChatGPTLogin.token()
         try Self.verify(token)
         try ledger.add("plan")
         plan = try await Self.get(token.base.appendingPathComponent("models"), token: token.access)

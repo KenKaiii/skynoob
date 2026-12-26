@@ -143,8 +143,8 @@ package struct Tuning: Sendable, Equatable {
     /// Listens to what the Mac plays, whatever the setting says: for checking. The owner's switch is Settings → Hear what this Mac plays.
     package var sound = false
 
-    /// Milliseconds after each typed character. 0.5 since 22 December 2026; it was 2.
-    package var keys = 0.5
+    /// Milliseconds after each typed character. It was 2 until 22 December 2026.
+    package var keys = 0.6
 
     /// A job is seen through: the model can show a progress update without ending it, a `done` that may be only that is checked once
     /// before it ends anything, and an earlier request can be taken up again where it stopped.

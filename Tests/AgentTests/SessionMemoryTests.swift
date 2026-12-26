@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import SQLite3
 import Synchronization
 import Testing
 @testable import Agent
@@ -104,7 +105,7 @@ private actor MemoryBrain: Brain {
         #expect(turn.done.last?.contains("key return") == true && turn.done.last?.contains("expired") == true)
         #expect(turn.done.contains("2. opened editor"))
         #expect(hands.moves.isEmpty && looks == 1)
-        let tasks = try archive.open().page(storage.selected)
+        let tasks = try archive.open().page(storage.selected).tasks
         #expect(tasks.count == 1 && tasks.first?.task.id == pending.id && tasks.first?.task.pending == nil)
         #expect(restored.lastPaused == nil)
     }
@@ -224,7 +225,7 @@ private actor MemoryBrain: Brain {
         #expect(throws: Issue.self) { try store.save(stale, in: memory.selected) }
         let restored = try SessionMemory(store: archive.open("previous.sqlite"))
         #expect(restored.recent.first?.request == task.request && restored.recent.first?.reply == "")
-        #expect(try store.page(memory.selected).first?.task.reply == "later change")
+        #expect(try store.page(memory.selected).tasks.first?.task.reply == "later change")
         let path = archive.folder.appending(path: "sessions.sqlite")
         #expect(throws: (any Error).self) { _ = try SessionMemory(store: MemoryStore(file: path, key: SymmetricKey(size: .bits256))) }
         for file in try FileManager.default.contentsOfDirectory(at: archive.folder, includingPropertiesForKeys: nil) {
@@ -281,7 +282,7 @@ extension SessionMemoryTests {
         let run = agent(brain, memory)
         run.submit("write document")
         try await finish(run)
-        let receipt = try #require(storage.page(memory.selected).first?.task)
+        let receipt = try #require(storage.page(memory.selected).tasks.first?.task)
         #expect(receipt.steps.count == 1 && receipt.pending == nil && receipt.steps[0].contains("revision 1"))
         #expect(!receipt.transcript.contains("hidden payload") && hands.moves.isEmpty)
         #expect(try storage.workspace(memory.selected).files.count == 1)
@@ -414,5 +415,63 @@ extension SessionMemoryTests {
         #expect(turn.request == "original\nUser update: correction" && turn.answer == nil && fresh.withLock { $0 } == 1)
         #expect(turn.done.first?.contains("kept") == true && turn.done.last?.contains("expired") == true)
         #expect(restored.workItems.map(\.title) == ["queued"] && hands.moves.isEmpty)
+    }
+}
+
+extension SessionMemoryTests {
+    private func damage(_ archive: Archive, _ sql: String) throws {
+        var handle: OpaquePointer?
+        defer { sqlite3_close(handle) }
+        try #require(sqlite3_open(archive.folder.appending(path: "sessions.sqlite").path, &handle) == SQLITE_OK)
+        try #require(sqlite3_exec(handle, sql, nil, nil, nil) == SQLITE_OK && sqlite3_changes(handle) > 0)
+    }
+    @Test func damagedTasksAreLeftOutAndTheRestStillOpensAndSaves() async throws {
+        let archive = Archive()
+        defer { try? FileManager.default.removeItem(at: archive.folder) }
+        let first = try SessionMemory(store: archive.open())
+        var ids = [String]()
+        for n in 0..<70 {
+            var task = MemoryTask("job \(n)", source: "typed")
+            if n % 2 == 0 { task.outcome = "finished" }
+            #expect(first.checkpoint(&task))
+            ids.append(task.id)
+        }
+        first.snapshot()
+        // One in the middle, the newest, and the last of the first page, where the next page used to be found from.
+        for n in [20, 69, 38] { try damage(archive, "UPDATE tasks SET body='AAAA' WHERE id='\(ids[n])'") }
+        let memory = try SessionMemory(store: archive.open())
+        #expect(memory.selected == first.selected && !memory.temporary && memory.unreadable == 3)
+        #expect(memory.recent.count == 30 && memory.recent.first?.request == "job 68" && memory.unfinished.count == 34)
+        #expect(try await memory.recall("job 0", bytes: 4_000).contains("job 0"))
+        #expect(try memory.sessions().map(\.title) == ["job 68"])
+        var next = MemoryTask("after the damage", source: "typed")
+        #expect(memory.checkpoint(&next))
+        let reopened = try SessionMemory(store: archive.open())
+        #expect(reopened.recent.first?.request == "after the damage" && reopened.unreadable == 3)
+        // The damaged rows are still there, and so is the copy from before the damage once a new one is due.
+        let backup = archive.folder.appending(path: "previous.sqlite")
+        try FileManager.default.setAttributes([.modificationDate: Date.now.addingTimeInterval(-90_000)], ofItemAtPath: backup.path)
+        reopened.snapshot()
+        #expect(try SessionMemory(store: archive.open("before-damage.sqlite")).unreadable == 0)
+        #expect(try SessionMemory(store: archive.open("previous.sqlite")).recent.first?.request == "after the damage")
+    }
+    @Test func damagedFilesAndPreferencesAreNeverWrittenOver() throws {
+        let archive = Archive()
+        defer { try? FileManager.default.removeItem(at: archive.folder) }
+        let first = try SessionMemory(store: archive.open())
+        var task = MemoryTask("job", source: "typed")
+        first.checkpoint(&task)
+        #expect(first.remember("fruit pears").hasPrefix("updated"))
+        let note: [String: Any] = ["op": "write", "name": "list", "text": "pears", "revision": 0]
+        try first.editFile(note)
+        try damage(archive, "UPDATE preferences SET body='AAAA'")
+        try damage(archive, "UPDATE workspaces SET body='AAAA'")
+        let memory = try SessionMemory(store: archive.open())
+        #expect(memory.unreadable == 2 && memory.recent.first?.request == "job" && memory.files.isEmpty && memory.shared.isEmpty)
+        #expect(throws: Issue.self) { try memory.editFile(note) }
+        #expect(memory.remember("fruit plums").hasPrefix("FAILED"))
+        try memory.select()
+        try memory.editFile(note)
+        #expect(memory.files.first?.text == "pears" && memory.unreadable == 0)
     }
 }

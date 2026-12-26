@@ -4,8 +4,10 @@ import ApplicationServices
 import ImageIO
 
 extension CommandLine {
+    /// Read these, never `arguments`: they leave out what a handed-out copy does not take.
+    static let words = Switches.kept(arguments, published: Seal.own()?.published == true)
     static func values(_ flag: String) -> [String] {
-        arguments.indices.filter { arguments[$0] == flag && arguments.indices.contains($0 + 1) }.map { arguments[$0 + 1] }
+        words.indices.filter { words[$0] == flag && words.indices.contains($0 + 1) }.map { words[$0 + 1] }
     }
     static func value(_ flag: String) -> String? { values(flag).first }
 }
@@ -125,13 +127,13 @@ extension CommandLine {
         let wanted = Int(CommandLine.value("--n") ?? "") ?? 10
         guard !all.isEmpty else { return "probe: no visible labelled controls in \(apps.joined(separator: ", "))" }
         // `--small` takes the smallest controls, the hardest to read and hit in a reduced picture.
-        if CommandLine.arguments.contains("--small") { all.sort { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } }
-        let step = CommandLine.arguments.contains("--small") ? 1 : max(1, all.count / wanted)
+        if CommandLine.words.contains("--small") { all.sort { $0.frame.width * $0.frame.height < $1.frame.width * $1.frame.height } }
+        let step = CommandLine.words.contains("--small") ? 1 : max(1, all.count / wanted)
         let picked = Array(stride(from: 0, to: all.count, by: step).map { all[$0] }.prefix(wanted))
         var shots = [Int: Shot]()
         for side in Set(variants.map(\.side)) {
             guard let shot = try? await Eyes(live: false, side: side).capture() else { return "probe: could not capture the screen" }
-            if CommandLine.arguments.contains("--mask") {
+            if CommandLine.words.contains("--mask") {
                 guard let masked = mask(shot, keep: windows) else { return "probe: could not mask the screen" }
                 shots[side] = masked
             } else { shots[side] = shot }
@@ -177,7 +179,7 @@ extension CommandLine {
             }
         }
         print("controls: " + picked.map { "\($0.label) \(Int($0.frame.width))x\(Int($0.frame.height))" }.joined(separator: " | "))
-        var lines = ["Pointing on real apps (\(apps.joined(separator: ", ")); \(picked.count) controls; \(CommandLine.arguments.contains("--mask") ? "picture masked to those windows" : "whole screen"); nothing was clicked):"]
+        var lines = ["Pointing on real apps (\(apps.joined(separator: ", ")); \(picked.count) controls; \(CommandLine.words.contains("--mask") ? "picture masked to those windows" : "whole screen"); nothing was clicked):"]
         for variant in variants {
             let name = variant.name
             lines.append("  \(name): \(hits[name] ?? 0)/\(asked[name] ?? 0) on target · first command \(row(first[name] ?? [])) · whole reply median \(rank(whole[name] ?? [], 0.5)) ms")
@@ -248,12 +250,12 @@ extension CommandLine {
     static func list(_ model: DecisionModel, key: String, ledger: String) async -> String {
         let display = CGDisplayBounds(CGMainDisplayID())
         let apps = (CommandLine.value("--apps") ?? "Calculator").split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-        let wanted = Int(CommandLine.value("--n") ?? "") ?? 8, web = CommandLine.arguments.contains("--web"), sightOnly = CommandLine.arguments.contains("--sight")
+        let wanted = Int(CommandLine.value("--n") ?? "") ?? 8, web = CommandLine.words.contains("--web"), sightOnly = CommandLine.words.contains("--sight")
         let tuning = Tuning(CommandLine.value("--tune") ?? "")
         guard let meter = Race.Meter(model, key: key, ledger: ledger, tuning: tuning) else { return "probe list: the ledger or the key could not be opened" }
         await meter.brain.warm()
         // `--writer` (with `--sight`) asks the writer through the owner's sign-in instead, for trying a picture setting on it too.
-        let writer: GPTBrain? = CommandLine.arguments.contains("--writer") && sightOnly ? GPTBrain(tuning) : nil
+        let writer: GPTBrain? = CommandLine.words.contains("--writer") && sightOnly ? GPTBrain(tuning) : nil
         await writer?.warm()
         let eyes = Eyes(live: false, side: tuning.side, quality: tuning.quality, webp: tuning.webp && writer != nil)
         struct Tally { var asked = 0, hit = 0, left = 0, wrong = 0, times = [Int](), notes = [String]() }

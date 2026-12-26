@@ -50,13 +50,15 @@
 
 [Build from source](#build-from-source) today or [download the source ZIP](https://github.com/KenKaiii/skynoob/archive/refs/heads/main.zip). The first **Skynoob.dmg** will appear in [Releases](https://github.com/KenKaiii/skynoob/releases).
 
-1. Open Skynoob and allow **Screen Recording**, **Device Control** and **Microphone** access.
+1. Open Skynoob and allow **Screen Recording** and **Device Control**. **Microphone** is optional: you can type instead.
 2. Sign in with **ChatGPT** or enter your **OpenRouter** key.
 3. Hover over the orb. Click the **mic** to speak or type a request and press **Return**. Press **Esc** to stop.
 
-Press **Control-Shift-Space** in any app to start or stop listening. Under **Settings** you can change that shortcut, open Skynoob at login, write custom instructions, save recordings of its tasks and let it hear what your Mac plays, so you can ask about a video or a call.
+Press **Control-Shift-Space** in any app to start or stop listening. Under **Settings** you can change that shortcut, open Skynoob at login, write custom instructions, save recordings of its tasks and let it hear what your Mac plays, so you can ask about a video or a call. On a call, ask the others first.
 
 With a ChatGPT login, **Settings → Fast ChatGPT replies** is on: actions start about 0.3 seconds sooner and use [2.5 times as much](https://developers.openai.com/codex/pricing) of your plan. Turn it off to save your allowance.
+
+**Skynoob can make mistakes.** Watch it when it buys, sends or deletes something, and on pages you don’t trust: words on a page can try to steer it. **Esc** stops it.
 
 Your audio stays on your Mac. Your request, screenshots and relevant chat history go to the models you choose. [Privacy details](PRIVACY.md)
 
@@ -80,3 +82,5 @@ If you don’t see setup yet, right-click the orb and choose **Model → Add a m
 Run `swift test` to check your changes. Quit Skynoob before rebuilding.
 
 [Engineering notes and benchmarks](docs/engineering-notes.md) · [AGPL-3.0 license](LICENSE) · [libwebp license](Licenses/libwebp.txt) · © 2026 KenKaiii
+
+Skynoob is an independent project. It is not affiliated with or endorsed by OpenAI, OpenRouter or Apple.

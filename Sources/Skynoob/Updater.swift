@@ -3,7 +3,7 @@ import AppKit
 import Security
 
 /// Apple's code-signing checks. They alone decide whether a download may take this app's place.
-private enum Seal {
+enum Seal {
     /// Signed for handing out: a Developer ID certificate, which only Apple issues.
     private static let handedOut = "anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
 
@@ -131,16 +131,19 @@ private enum Seal {
     }
     private func look(manual: Bool, running: AppVersion) async {
         if manual { notice("Checking for updates…", "") }
-        let found: Release?
+        let found: Release
         switch await feed(UpdateFeed.latest) {
         case .trouble:
             if manual { notice("Couldn’t check for updates", "Check your connection and try again.") }
             return
-        case .nothing: found = nil
+        case .nothing:
+            store?.set(Date(), forKey: Keys.checked)
+            if manual { notice("No release to check against", "You have version \(running). Try again later.") }
+            return
         case .release(let release): found = release
         }
         store?.set(Date(), forKey: Keys.checked)
-        guard let found, UpdateFeed.newer(found, than: running) else {
+        guard UpdateFeed.newer(found, than: running) else {
             if manual { notice("Skynoob is up to date", "Version \(running)") }
             return
         }

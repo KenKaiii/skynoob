@@ -1,6 +1,6 @@
 # Privacy
 
-Last updated: 25 December 2026. This page describes Skynoob 1.0.0 and later, and is written from what the code does.
+Last updated: 26 December 2026. This page describes Skynoob 1.0.0 and later, and is written from what the code does.
 
 Skynoob runs on your Mac. Its publisher (KenKaiii on GitHub) runs no server for it. There is no account, no analytics, no advertising and no crash reporting, and nothing you do in Skynoob is sent to the publisher.
 
@@ -12,6 +12,7 @@ Skynoob does send things to services **you** choose, because that is how it work
 
 - the words of your request, typed or as recognised from your speech;
 - **a picture of your screen**, taken fresh at each step and again every few words while you talk. Whatever is visible at that moment is in the picture, including other people's messages, documents, and anything else on screen;
+- the names, kinds, states and positions of the buttons, fields, links and other controls in the windows on that picture, with the window’s title or the site’s address (its host name only);
 - with more than one display, the app names and window titles on the displays that are not in the picture;
 - if you turn on **Settings → Hear what this Mac plays** (it is off to begin with), the words spoken in whatever the Mac is playing, such as a video or the other people in a call: up to about 6,000 characters from the last ten minutes, with every request. The sound itself is never sent;
 - your custom instructions, if you wrote any under **Settings → Custom instructions…**, with every request;
@@ -32,7 +33,7 @@ What a service does with what it receives, how long it keeps it and whether it u
 
 **To Apple, if your Mac has no on-device speech for your language yet.** macOS downloads it from Apple once, when the setup is allowed the microphone or you first start listening. Skynoob adds nothing about you to that download, and your voice is not part of it.
 
-**To your browser, when you press a button that opens a page**, such as the ChatGPT login, OpenRouter's key page or a service's billing page.
+**To your browser, when you press a button that opens a page**, such as the ChatGPT login, OpenRouter's key page or a service's billing page. **Help & feedback → Report a problem** opens a new report on GitHub with the versions of Skynoob and macOS filled in; nothing is posted until you post it, and reports are public.
 
 Nothing else is sent anywhere.
 
@@ -41,11 +42,11 @@ Nothing else is sent anywhere.
 - **Requests done on your Mac.** A plain scroll, a button you name, everyday commands such as a new tab or undo, and opening an app by its name are carried out on the Mac when it is certain what you mean. Nothing about them goes to a model then. To do it, Skynoob reads the names of the controls in the window and of the commands in the app's menus; the menu names are not kept or sent. Like any request it is part of the session, and a later request may send it along.
 - **Copied images.** Copying a screen region puts the selected image on the Mac clipboard, not in saved sessions. Clipboard sharing and history follow your system settings.
 - **Your voice.** Speech is turned into words on the Mac by the system's on-device speech recognition. To hear names the way they are written, it is given the names of buttons, links, windows and apps on your screen while you speak; they stay in memory on the Mac and are gone when Skynoob quits. Clearing the list under **Voice → Dictation…** turns this off. Skynoob does not record, keep or send audio.
-- **What the Mac plays**, only while **Settings → Hear what this Mac plays** is on and Skynoob is running a session. The sound is turned into words on the Mac by the same on-device recognition. The sound is not kept. The words stay in memory for ten minutes, are gone when the session stops, and are not saved, except for what a reply or note repeats of them. Skynoob’s own sounds are left out. Other people in a call are not told: in many places you need their agreement first, so ask them.
-- **Saved sessions.** Requests, replies, notes, text read from the screen and receipts of what was done are kept so you can return to a session. They are encrypted in `~/Library/Application Support/Skynoob/Memory/` with a key in your login Keychain. No screenshots and no audio are stored. Saved sessions are kept until you remove them. A **Temporary session** (under **Sessions**) saves nothing on the Mac; the model service still receives each request.
+- **What the Mac plays**, only while **Settings → Hear what this Mac plays** is on and Skynoob is running a session. The sound is turned into words on the Mac by the same on-device recognition. The sound is not kept. The words stay in memory for ten minutes, are gone when the session stops, and are not saved, except for what a reply or note repeats of them. Skynoob’s own sounds are left out. Other people in a call are not told: in many places you need their agreement first, so ask them. Skynoob reminds you when you turn this on.
+- **Saved sessions.** Requests, replies, notes, text read from the screen and receipts of what was done are kept so you can return to a session. They are encrypted in `~/Library/Application Support/Skynoob/Memory/` with a key in your login Keychain. No screenshots and no audio are stored. Saved sessions are kept until you remove them. A **Temporary session** (under **Sessions**) saves none of this on the Mac, only the timings described below; the model service still receives each request.
 - **Custom instructions** are kept in the app’s preferences until you clear them.
 - **Task recordings**, off unless you turn on **Settings → Save task recordings**. While a request is carried out, the display you are using is filmed, without sound, into `Movies/Skynoob`. Whatever is on that display is in the film. The files are not encrypted, are never sent anywhere and stay until you delete them.
-- **Logins and keys.** A ChatGPT login and any API keys are kept in your login Keychain.
+- **Logins and keys.** A ChatGPT login and any API keys are kept in your login Keychain. A small file, `chatgpt.json`, holds a random number for this Mac, the number ChatGPT gave this copy of Skynoob and the number of your account there. None of them can be used to log in.
 - **Settings and lists**: your added models and servers, skills, and a log of timings (`runs.jsonl`: for each request the time it began, which build ran it, and for every look, model answer and action its timing, how many bytes each request to a model was, a fixed label for why it happened (when a decision model hands a step over, also which kind of answer it was not sure of, such as "distance", and a yes when a step it took from the list of controls was left to the picture because the app named something else at that control's place) and the kind of command; after a click, whether anything on the screen had changed by the next look; when an action failed, a short reason in Skynoob's own words, with names, addresses and other quoted text left out; no request text, nothing typed and no pictures) and a tally of how often your two models agreed (`trust.json`: for each decision model, a list of yes and no for whether the main model's first command was the step the decision model had named, grouped by how sure the decision model said it was; nothing else), in the app's preferences and under `~/Library/Application Support/Skynoob/`.
 
 While you are still talking, paired models use fixed head starts by default. With experimental dynamic timing enabled, Skynoob also keeps each model’s recent response speeds and whether it handed off or lost a race in memory only. These samples contain no requests or pictures, stop influencing timing after ten minutes and disappear when the app quits. Learning does not send test requests.

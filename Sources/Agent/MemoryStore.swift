@@ -7,7 +7,7 @@ final class MemoryStore {
     private let db: OpaquePointer
     private let key: SymmetricKey
     private let backupURL: URL
-    private static var failure: Issue { Issue("Saved sessions unavailable. Check the Keychain and free disk space.") }
+    static var failure: Issue { Issue("Saved sessions unavailable. Check the Keychain and free disk space.") }
 
     static func local() throws -> MemoryStore {
         let folder = URL.applicationSupportDirectory.appending(path: "Skynoob/Memory", directoryHint: .isDirectory)
@@ -138,7 +138,10 @@ final class MemoryStore {
                 entry.updated = Date(timeIntervalSince1970: sqlite3_column_double(row, 4))
                 return SessionMemory.Entry(id: session, last: entry)
             }
-            return try SessionMemory.Entry(id: session, last: task(row, session: session))
+            if let last = (try? task(row, session: session)) ?? (try? page(session).tasks.first?.task) { return SessionMemory.Entry(id: session, last: last) }
+            var entry = MemoryTask("Can’t be read", source: "archive")
+            entry.updated = Date(timeIntervalSince1970: sqlite3_column_double(row, 4))
+            return SessionMemory.Entry(id: session, last: entry)
         }
     }
     private func task(_ row: OpaquePointer, session: String) throws -> MemoryTask {
@@ -147,12 +150,26 @@ final class MemoryStore {
         guard task.id == id, task.revision == revision else { throw Self.failure }
         return task
     }
-    func page(_ session: String, before: Int64 = .max, id: String? = nil) throws -> [(sequence: Int64, task: MemoryTask)] {
+    struct Page {
+        let tasks: [(sequence: Int64, task: MemoryTask)]
+        /// Where the page after this one starts; nil after the last.
+        let next: Int64?
+        /// Rows that are kept as they are and could not be opened.
+        let unreadable: Int
+    }
+    func page(_ session: String, before: Int64 = .max, id: String? = nil) throws -> Page {
         let filter = id == nil ? "" : " AND id=?"
         let params = [session, String(before)] + (id.map { [$0] } ?? [])
-        return try rows("SELECT sequence, id, revision, body FROM tasks WHERE session=? AND sequence<?\(filter) ORDER BY sequence DESC LIMIT 32", params) { row in
-            (sqlite3_column_int64(row, 0), try task(row, session: session))
+        let found = try rows("SELECT sequence, id, revision, body FROM tasks WHERE session=? AND sequence<?\(filter) ORDER BY sequence DESC LIMIT 32", params) { row in
+            (sequence: sqlite3_column_int64(row, 0), task: try? task(row, session: session))
         }
+        let tasks = found.compactMap { row in row.task.map { (sequence: row.sequence, task: $0) } }
+        return Page(tasks: tasks, next: found.count == 32 ? found.last?.sequence : nil, unreadable: found.count - tasks.count)
+    }
+    /// Whether the key opens anything kept here. When it opens nothing the key is wrong, and that is not a damaged row or two.
+    func opens() throws -> Bool {
+        if let kept = try? preferences(), kept.revision > 0 { return true }
+        return try rows("SELECT sequence, id, revision, body, session FROM tasks") { row in (try? task(row, session: column(row, 4))) != nil }.contains(true)
     }
     func save(_ task: MemoryTask, in session: String) throws {
         let body = try seal(task, as: "\(session):\(task.id):\(task.revision)")
@@ -201,9 +218,12 @@ final class MemoryStore {
     }
 
     // SQLite's backup API includes committed WAL pages and rolls back the destination if the copy fails.
-    func snapshotIfDue() throws {
+    // With something unreadable here, the last copy may be the only one that still has it whole, so it is put aside first.
+    func snapshotIfDue(damaged: Bool = false) throws {
         if let date = try? backupURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
            Date.now.timeIntervalSince(date) < 86_400 { return }
+        let whole = backupURL.deletingLastPathComponent().appending(path: "before-damage.sqlite"), files = FileManager.default
+        if damaged, files.fileExists(atPath: backupURL.path), !files.fileExists(atPath: whole.path) { try files.moveItem(at: backupURL, to: whole) }
         var destination: OpaquePointer?
         defer { sqlite3_close(destination) }
         guard sqlite3_open_v2(backupURL.path, &destination, SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOFOLLOW, nil) == SQLITE_OK,

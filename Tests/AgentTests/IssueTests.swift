@@ -19,7 +19,7 @@ import Testing
     }
 
     @Test func chatGPTRefusalsSayWhatToDoAndWhere() {
-        let usage = Fix.open("Open ChatGPT settings", "https://chatgpt.com/settings/usage")
+        let usage = Fix.open("Manage usage", "https://chatgpt.com/settings/usage")
         let limit = GPTBrain.refusal(Fault(#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}"#), status: 429)
         #expect(limit == Issue("ChatGPT limit reached", advice: "Raise your limit to keep going.", fix: usage))
         // A limit the service does not name is still a usage limit; only one it calls a rate limit is a matter of waiting.

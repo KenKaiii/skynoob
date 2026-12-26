@@ -159,7 +159,7 @@ private struct Writer: Brain {
     }
 
     /// Typing waits the set time after each character, and every character is sent, in order.
-    @MainActor @Test(arguments: [0.5, 2]) func typingKeepsItsPaceAndEveryCharacter(keys: Double) async throws {
+    @MainActor @Test(arguments: [0.6, 2]) func typingKeepsItsPaceAndEveryCharacter(keys: Double) async throws {
         let app = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
         let text = String(repeating: "Trains to York ", count: 8), sent = Mutex(""), hands = Hands(keys: keys)
         hands.changeTask(to: app.processIdentifier)

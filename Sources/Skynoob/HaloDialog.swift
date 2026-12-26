@@ -186,7 +186,7 @@ import AppKit
     /// `hidden` keeps it out of screen recordings, as these dialogs always were; `--diagnostics` shows it so its look can be checked.
     @discardableResult func run(hidden: Bool = true, save: () throws -> Void = {}) -> Bool {
         let previous = NSWorkspace.shared.frontmostApplication
-        if hidden, !CommandLine.arguments.contains("--diagnostics") { sharingType = .none }
+        if hidden, !CommandLine.words.contains("--diagnostics") { sharingType = .none }
         arrange()
         for case let scroll as NSScrollView in boxes.keys { scroll.contentView.scroll(to: .zero); scroll.reflectScrolledClipView(scroll.contentView) }
         NSApp.activate(ignoringOtherApps: true)
