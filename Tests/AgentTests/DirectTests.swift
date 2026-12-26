@@ -799,6 +799,29 @@ import Testing
         #expect(now.body(turn, shot: shot, plain: true)["stream_options"] == nil)
     }
 
+    @Test func everyModelIsAskedToThinkALittle() throws {
+        func effort(_ tune: String = "", extra: String? = nil, plain: Bool = false) throws -> String? {
+            let choice = ModelChoice(name: "Any", address: "http://localhost:11434/v1", model: "effort-test", extra: extra)
+            let brain = try #require(ChatBrain(choice, key: nil, tuning: Tuning(tune)) { _ in (200, lines([])) })
+            return brain.body(turn, shot: shot, plain: plain)["reasoning_effort"] as? String
+        }
+        #expect(try effort() == "low" && effort("effort=none") == "none" && effort("effort=default") == nil && effort(plain: true) == nil)
+        // What the owner set for one model stands.
+        #expect(try effort(extra: #"{"reasoning_effort":"high"}"#) == "high" && effort(extra: #"{"reasoning":{"effort":"high"}}"#) == nil)
+    }
+
+    @Test func aServiceThatDoesNotKnowTheThinkingSettingIsAskedWithoutIt() async throws {
+        let asked = Mutex([[Bool]]()), choice = ModelChoice(name: "Strict", address: "http://localhost:8105/v1", model: UUID().uuidString)
+        let brain = try #require(ChatBrain(choice, key: nil) { request in
+            let text = String(decoding: request.httpBody ?? Data(), as: UTF8.self), thinks = text.contains("reasoning_effort")
+            asked.withLock { $0.append([thinks, text.contains("stream_options")]) }
+            return thinks ? (400, lines([#"{"error":{"message":"Unknown parameter: reasoning_effort"}}"#]))
+                : (200, lines([#"data: {"choices":[{"delta":{"content":"done"}}]}"#, "data: [DONE]"]))
+        })
+        for _ in 0..<2 { #expect(try await brain.next(turn, shot: shot) == [Step(.done(""))]) }
+        #expect(asked.withLock { $0 } == [[true, true], [false, true], [false, true]])
+    }
+
     @Test func onlyCalibratedModelsMarkAFreshPictureForReuse() throws {
         func messages(_ tuning: Tuning, marked: Bool = true, plain: Bool = false, after: Bool = false) throws -> [[String: Any]] {
             let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m", marks: marked)

@@ -183,7 +183,7 @@ enum Seal {
                 return
             }
             if let running = Self.running { store?.set(running.description, forKey: Keys.from) }
-            guard reopen(["-n", Self.home.path]) else {
+            guard Self.reopen(["-n", Self.home.path]) else {
                 work = nil
                 notice("Updated to Skynoob \(copy.version)", "Quit and open Skynoob to finish.")
                 return
@@ -296,7 +296,7 @@ enum Seal {
         try? manager.removeItem(at: Self.workshop)
     }
     /// Waits for this copy to quit, then opens what is now in its place. The words after the script are `open`'s own, never read as shell.
-    private func reopen(_ arguments: [String]) -> Bool {
+    static func reopen(_ arguments: [String]) -> Bool {
         let script = #"trap '' HUP; n=0; while /bin/kill -0 "$1" 2>/dev/null && [ "$n" -lt 300 ]; do /bin/sleep 0.2; n=$((n+1)); done; shift; exec /usr/bin/open "$@""#
         let child = Process()
         child.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -348,7 +348,7 @@ enum Seal {
             let report = FileManager.default.temporaryDirectory.appendingPathComponent("skynoob-update-report.txt")
             FileManager.default.createFile(atPath: report.path, contents: nil)
             print("install: \(copy.version) is in place · the reopened copy reports to \(report.path)")
-            return reopen(["-n", "-W", Self.home.path, "--stdout", report.path, "--stderr", report.path, "--args", "--update", "report"])
+            return Self.reopen(["-n", "-W", Self.home.path, "--stdout", report.path, "--stderr", report.path, "--args", "--update", "report"])
         }
     }
 }

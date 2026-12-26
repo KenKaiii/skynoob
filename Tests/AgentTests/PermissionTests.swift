@@ -82,3 +82,30 @@ extension PermissionTests {
         #expect(prompts == 1)
     }
 }
+
+extension PermissionTests {
+    @Test func aFreshCopySaysWhatItWasGivenAndTheRunningOneReadsIt() {
+        for given: Set<Need> in [[], [.screen], [.control], [.screen, .control]] {
+            #expect(Need.read(Need.report(given.contains) + "\n") == given)
+        }
+        #expect(Need.read("screenshot nothing").isEmpty)
+        #expect(Need(pane: Doors.screen) == .screen && Need(pane: Doors.control) == .control)
+        #expect(Need(pane: Doors.microphone) == nil && Need(pane: Doors.chatGPTUsage) == nil)
+    }
+    @Test func theIconWaitsUnderTheListAndNeverLeavesTheScreen() {
+        let screen = CGRect(x: 0, y: 64, width: 1800, height: 1066), size = CGSize(width: 400, height: 120)
+        let window = CGRect(x: 90, y: 339, width: 740, height: 625)
+        let place = DropPlace.under(window, size: size, in: screen)
+        #expect(place == CGRect(x: 376, y: 207, width: 400, height: 120))
+        for moved in [window.offsetBy(dx: 0, dy: -260), window.offsetBy(dx: 1400, dy: 0), window.offsetBy(dx: -600, dy: -400)] {
+            #expect(screen.contains(DropPlace.under(moved, size: size, in: screen)))
+        }
+    }
+    @Test func switchingCaptureBackOnAsksTheMacNothing() throws {
+        let defaults = try #require(UserDefaults(suiteName: "test.screen.\(UUID())")), access = ScreenAccess(defaults: defaults)
+        access.disable()
+        #expect(!access.enabled(check: { true }))
+        access.enable()
+        #expect(access.enabled(check: { true }) && !defaults.bool(forKey: "screenCaptureRequested"))
+    }
+}

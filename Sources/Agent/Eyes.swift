@@ -527,7 +527,7 @@ package final class Eyes: Sendable {
     /// Whether what a picture showed at a point has gone from there since, so that a click planned from it would land on something else. A place
     /// that looks the same is taken for the same at once, and so is a listed control its app still has there, whatever moves on it. Without
     /// one to ask about, a place that looks quite different has to be in another page by now, or in an app that is not moving by itself
-    /// (`first`: nothing else was done from that picture, which would explain it).
+    /// (`first`: nothing else was done from that picture, which would explain it, and the place was not just picked again from a newer one).
     package func gone(_ point: CGPoint, since shot: Shot, first: Bool) async -> Bool {
         guard let before = await shot.sketch?.value, let feed = feed.withLock({ $0 }), feed.id == shot.displayID, let frame = feed.newest else { return false }
         let view = shot.controls.first { $0.window?.owns(point, in: shot.windows) == true }, item = view?.item(at: point)
@@ -539,7 +539,7 @@ package final class Eyes: Sendable {
             let held = item.flatMap { WindowControls.holds($0, at: point, pid: pid) }
             return (held, held == nil && view != nil ? WindowControls.heading(pid) : nil)
         }.value
-        let elsewhere = view.flatMap { view in now.1.map { $0 != view.heading } } ?? false
+        let elsewhere = view.flatMap { view in now.1.map { !WindowControls.samePage($0, view.heading) } } ?? false
         return Self.lost(held: now.0, share: seen.share, elsewhere: elsewhere, first: first, restless: restless().contains(pid))
     }
     /// `held` is the app's own answer, `share` how much of the place looks different, `elsewhere` that the window is on another page by its title.

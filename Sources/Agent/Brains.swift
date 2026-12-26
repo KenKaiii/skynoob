@@ -12,7 +12,7 @@ package struct GPTBrain: Brain {
     private var beforeSend: (@Sendable (ChatGPTLogin.Token, Data) throws -> Void)?
     private var instructions: String {
         Briefing.instructions(.pixels, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
-                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck)
+                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck, batch: tuning.batch)
     }
     package var contextPlan: ContextPlan? { ContextPlan(profile, instructions: instructions.utf8.count) }
     package init(_ tuning: Tuning = Tuning()) {

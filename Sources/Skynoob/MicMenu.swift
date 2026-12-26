@@ -392,8 +392,8 @@ enum MicPage: String {
         case .models?: self.init(.models)
         case .settings?: self.init(.settings)
         case .open(let words, let address)?:
-            guard let url = URL(string: address) else { return nil }
-            self.init(words, leaves: true) { _ in NSWorkspace.shared.open(url) }
+            guard URL(string: address) != nil else { return nil }
+            self.init(words, leaves: true) { $0.owner?.openPage(address) }
         case nil: return nil
         }
     }

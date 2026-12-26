@@ -9,7 +9,7 @@ import QuartzCore
     private let menuPanel = MicMenu()
     private var alerts = [HaloNotice]()
     private var held: HaloNotice?
-    private weak var owner: App?
+    weak var owner: App?
     private var dragged: CGPoint?
     private var activity = MicMode.idle
     private var shown: MicMode?

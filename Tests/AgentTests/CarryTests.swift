@@ -204,6 +204,12 @@ private actor Corrected: Brain {
         #expect(hands.moves == (undo > 0.8 || !keeps ? [sam, alex] : [alex]))
     }
 
+    @Test func aWholePatternIsAskedForInOneReplyUnlessSwitchedOff() {
+        #expect(Briefing.instructions(.pixels).contains("or a whole pattern on a still view") && !Briefing.instructions(.pixels, batch: false).contains("whole pattern"))
+        #expect(Briefing.instructions(.pixels, batch: false).contains("up to 6 in one reply, for example click a field, type, key return. After"))
+        #expect(Tuning().batch && !Tuning("batch=0").batch && !Tuning.before.batch)
+    }
+
     @Test func theWriterIsToldToFinishInTheReplyThatActsUnlessSwitchedOff() {
         for coordinates in [Briefing.Coordinates.pixels, .thousand] {
             #expect(Briefing.instructions(coordinates).contains("do not spend a turn only to check"))
@@ -242,6 +248,27 @@ private actor Corrected: Brain {
     @Test func aTargetThatNeverStandsStillIsClickedAfterTwoNewLooks() async throws {
         let restless = try await run([[Step(aimed), Step(.done(""))]], gone: { _ in true })
         #expect(restless.moves == [aimed] && restless.asked == 3)
+    }
+
+    /// Notes being played light up and go dark again: picked again from the new picture, the place is only asked about in the app and by its page.
+    @Test func aPlaceThatOnlyKeepsMovingCostsOneNewLook() async throws {
+        let writer = Writer(script: Array(repeating: (5, [Step(aimed), Step(other), Step(.done(""))]), count: 4)), hands = Hands(), asked = Mutex([Bool]())
+        let agent = DirectAgent(brain: writer, hands: hands, eyes: { frame }, calm: { _, _ in }, rounds: 8, status: { _ in })
+        agent.gone = { _, _, first in asked.withLock { $0.append(first) }; return first }
+        defer { agent.cancel() }
+        agent.submit("fill both")
+        for _ in 0..<600 where agent.busy { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(hands.moves == [aimed, other] && asked.withLock { $0 } == [true, false, false])
+        #expect(await writer.asked == 2)
+    }
+
+    @Test func aPageThatMakesASoundIsStillThatPage() {
+        let page = "Song - Browser", loud = "Song - Audio playing - Browser"
+        #expect(WindowControls.samePage(page, page) && WindowControls.samePage(page, loud) && WindowControls.samePage(loud, page))
+        #expect(WindowControls.samePage("A - B - Browser - Work", "A - B - Audio playing - Browser - Work"))
+        // Another page whose title ends or begins alike.
+        #expect(!WindowControls.samePage("Videos - Browser", "Glass Mountains - Videos - Browser") && !WindowControls.samePage(page, "Other - Browser"))
+        #expect(!WindowControls.samePage("Song", "Song - Browser") && !WindowControls.samePage(page, "Song - Audio playing - Two - Browser"))
     }
 
     /// Opening something slow: nothing had changed when the next picture was taken, so the same click is planned again, and by then it would land on what opened.

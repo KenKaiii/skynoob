@@ -116,11 +116,13 @@ extension App {
         case .models:
             let custom = chosen, signedIn = ChatGPTLogin.loggedIn
             let picker = decisionModel(signedIn: signedIn)
-            // The models are one choice. With a key and no login the same model is reached through OpenRouter, behind a picker.
-            items.append(MicItem("GPT-6.1 Terra", .check(custom == nil && (signedIn || picker != nil)),
-                                 detail: signedIn ? "ChatGPT login" : loggingIn ? "Finish in your browser" : "Log in with ChatGPT", stay: signedIn) { owner in
-                if signedIn { owner.useGPT() } else { owner.logInToUse() }
+            // The models are one choice. With a key and no login the same model is reached through OpenRouter, behind a picker: the row says so,
+            // and logging in is a row of its own.
+            let payer = DecisionModel.payer(signedIn: signedIn, hasKey: openRouterKey != nil), logIn = loggingIn ? "Finish in your browser" : "Log in with ChatGPT"
+            items.append(MicItem("GPT-6.1 Terra", .check(custom == nil && payer != nil), detail: payer ?? logIn, stay: payer != nil) { owner in
+                if payer != nil { owner.useGPT() } else { owner.logInToUse() }
             })
+            if !signedIn, payer != nil { items.append(MicItem(logIn, icon: "person.crop.circle") { $0.logInToUse() }) }
             for choice in ModelStore.load() {
                 items.append(MicItem(choice.name, .check(choice == custom), detail: choice.local ? "On this Mac" : choice.host, stay: true) { $0.useModel(choice.name) })
             }

@@ -8,6 +8,7 @@ struct SwitchesTests {
         #expect(kept("--say", "open Notes").isEmpty)
         #expect(kept("--do", "click 1,2", "--setup", "model", "--listen", "--tune", "keys=2") == ["--setup", "model"])
         #expect(kept("--practice", "10", "20") == ["--practice", "10", "20"])
+        #expect(kept("--allowed", "--say", "open Notes") == ["--allowed"])
         #expect(kept("--update", "install", "--tag", "v1.2.0") == ["--update", "install", "--tag", "v1.2.0"])
         #expect(kept("--update", "stage", "--from", "/tmp/a.zip", "--keep", "/tmp") == ["--update", "stage", "--from", "/tmp/a.zip"])
         #expect(kept("--tag", "--say", "open Notes") == ["--tag"])

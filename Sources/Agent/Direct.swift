@@ -1163,7 +1163,7 @@ import AppKit
         /// The last look was taken because of a window that came between: the click after it goes ahead whatever lies there. And the text a field changed.
         var covered = false, corrected = ""
         /// Looks taken again in a row because a click's target had gone. After two the click goes ahead, so a screen that never rests holds up nothing.
-        var strayed = 0
+        var strayed = 0, astray: CGPoint?
         /// How many steps had been done when a question was last asked again because the screen had turned, and when that was last looked into.
         var renewed = 0, peeked = 0.0
         /// The click before was said to have changed nothing, and by now something did.
@@ -1730,11 +1730,13 @@ import AppKit
                             try await close(thought); continue
                         }
                         if case .click(let point, _, _) = step.move, !opening, strayed < 2, let gone, let source = thought.source {
-                            let lost = await gone(point, source, acts.isEmpty)
+                            // Picked again from a newer picture: a place that only keeps moving, such as notes being played, is not gone.
+                            let again = astray.map { hypot(point.x - $0.x, point.y - $0.y) < 12 } ?? false
+                            let lost = await gone(point, source, acts.isEmpty && !again)
                             try Task.checkCancellation()
                             guard !held, fits(thought) else { try await close(thought); continue }
                             if lost {
-                                strayed += 1
+                                strayed += 1; astray = point
                                 correct()
                                 if let calm { await calm(lastAct, .turn) }
                                 put = ""; news = "target gone"
@@ -1766,7 +1768,7 @@ import AppKit
                             stats.lines.append("Another window lay where the \(step.kind) was aimed, so a new look is taken first")
                             try await close(thought); continue
                         }
-                        if !step.move.presses.isEmpty { covered = false; strayed = 0 }
+                        if !step.move.presses.isEmpty { covered = false; strayed = 0; astray = nil }
                         report(.working(step.note.isEmpty ? step.summary : step.note))
                         try checkRun(generation)
                         if stats.firstAction == nil { stats.firstAction = clock; stats.basis = thought.started }

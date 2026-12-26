@@ -321,6 +321,13 @@ extension WindowControls {
         }
         return around ? nil : false
     }
+    /// Whether two titles of a window name one page: a browser puts a note of its own (“Audio playing”) behind the page's name while it makes a sound.
+    static func samePage(_ one: String, _ other: String) -> Bool {
+        if one == other { return true }
+        let parts = [one, other].map { $0.components(separatedBy: " - ") }.sorted { $0.count < $1.count }, short = parts[0], long = parts[1]
+        guard short.count > 1, long.count == short.count + 1, short[0] == long[0] else { return false }
+        return long.indices.dropFirst().contains { Array(long[..<$0] + long[($0 + 1)...]) == short }
+    }
     static func heading(_ pid: pid_t) -> String? {
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)

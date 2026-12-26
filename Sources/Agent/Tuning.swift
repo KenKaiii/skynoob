@@ -194,6 +194,8 @@ package struct Tuning: Sendable, Equatable {
     package var bunch = true
     /// The writer is told to note the exact value a later step needs before it leaves the page that shows it.
     package var facts = true
+    /// The writer gives a whole pattern on one unmoving view, such as the notes in a grid, in one reply instead of six commands at a time.
+    package var batch = true
     /// The decision model's "done" means that nothing is left to tell either, so a question is not closed before the writer has answered it.
     package var told = true
 
@@ -210,7 +212,7 @@ package struct Tuning: Sendable, Equatable {
         tuning.deeds = false; tuning.again = false; tuning.ripe = false; tuning.during = false; tuning.joined = false; tuning.onward = false; tuning.keys = 2; tuning.hints = false
         tuning.named = false; tuning.instant = false; tuning.missed = false; tuning.ordered = false; tuning.stands = false; tuning.stuck = false
         tuning.window = false; tuning.aim = false; tuning.renew = false; tuning.proof = false; tuning.facts = false; tuning.told = false
-        tuning.bunch = false; tuning.keeps = false; tuning.glances = false
+        tuning.bunch = false; tuning.keeps = false; tuning.glances = false; tuning.batch = false
         tuning.cursor = false; tuning.adaptive = false; tuning.forecast = false; tuning.screenLead = false; tuning.dynamic = false
         tuning.prewarm = false; tuning.typing = false; tuning.credit = false; tuning.deadline = false; tuning.wake = false
         tuning.effort = "low"; tuning.early = "low"; tuning.side = 1568
@@ -286,6 +288,7 @@ package struct Tuning: Sendable, Equatable {
             case "keeps": keeps = on
             case "glances": glances = on
             case "facts": facts = on
+            case "batch": batch = on
             case "told": told = on
             case "hints": hints = on
             case "sound": sound = on

@@ -54,7 +54,7 @@ While you are still talking, paired models use fixed head starts by default. Wit
 ## The permissions it asks for
 
 - **Microphone**: to hear a request while listening is on.
-- **Screen Recording**: to take the picture of the screen described above, and to film requests if you turn that on. It also covers hearing what the Mac plays, which happens only if you turn that on.
+- **Screen Recording**: to take the picture of the screen described above, and to film requests if you turn that on. The setup also looks at the screen once and throws the picture away, so that macOS asks its second question there. It also covers hearing what the Mac plays, which happens only if you turn that on.
 - **Device Control** (called Accessibility before macOS 27): to click, type and scroll for you, and to notice Escape, which stops it.
 
 You can take any of them back in System Settings → Privacy & Security.

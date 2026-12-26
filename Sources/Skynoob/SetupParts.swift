@@ -25,7 +25,8 @@ import QuartzCore
     static func rise(_ view: NSView, order: Int, lead: Double = 0.26, gap: Double = 0.085) {
         guard HaloInk.animate, let layer = view.layer else { return }
         let fade = CABasicAnimation(keyPath: "opacity"), lift = CABasicAnimation(keyPath: "transform.translation.y")
-        fade.fromValue = 0; fade.toValue = 1
+        // No end value: a button that is not ready yet stays dim as it comes in.
+        fade.fromValue = 0
         lift.fromValue = 14; lift.toValue = 0
         let group = CAAnimationGroup()
         group.animations = [fade, lift]; group.duration = 0.95

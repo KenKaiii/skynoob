@@ -116,8 +116,8 @@ package struct ChatBrain: Brain {
     private let key: String?
     private let open: Open
     private let tuning: Tuning
-    /// Services that turned down a request carrying the optional extras; they get the bare request from then on.
-    private static let bare = Mutex<Set<String>>([])
+    /// What a service has turned down: 1 the thinking setting, 2 every optional extra. It is not sent those again.
+    private static let spared = Mutex<[String: Int]>([:])
 
     package init?(_ choice: ModelChoice, key: String?, tuning: Tuning = Tuning()) { self.init(choice, key: key, tuning: tuning, open: Self.network(redial: tuning.redial)) }
     init?(_ choice: ModelChoice, key: String?, tuning: Tuning = Tuning(), open: @escaping Open) {
@@ -157,10 +157,10 @@ package struct ChatBrain: Brain {
     }
     private var instructions: String {
         Briefing.instructions(choice.coordinates, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
-                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck)
+                              whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck, batch: tuning.batch)
     }
-    /// The request in the common chat format. `plain` leaves out everything a strict service might not know.
-    func body(_ turn: Turn, shot: Shot, plain: Bool) -> [String: Any] {
+    /// The request in the common chat format. `plain` leaves out everything a strict service might not know, `thinks` only how much to think.
+    func body(_ turn: Turn, shot: Shot, plain: Bool, thinks: Bool = true) -> [String: Any] {
         let words: [String: Any] = ["type": "text", "text": Briefing.request(turn, shot: shot, choice.coordinates)]
         var picture: [String: Any] = ["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + shot.jpeg.base64EncodedString()]]
         let system: [String: Any] = ["role": "system", "content": instructions]
@@ -176,7 +176,12 @@ package struct ChatBrain: Brain {
             ]
         ]
         if !plain { body["stream_options"] = ["include_usage": true] }
+        // Every model thinks as little as the default one does, whichever way it is reached.
+        let effort = turn.speaking ? tuning.early : tuning.effort
+        if thinks, !plain, !["", "default"].contains(effort) { body["reasoning_effort"] = effort }
         if let extra = choice.extra, let more = try? JSONSerialization.jsonObject(with: Data(extra.utf8)) as? [String: Any] {
+            // Said two ways at once, some services turn the request down.
+            if more["reasoning"] != nil { body["reasoning_effort"] = nil }
             body.merge(more) { _, theirs in theirs }
         }
         return body
@@ -185,11 +190,13 @@ package struct ChatBrain: Brain {
         let place = base.absoluteString + "|" + choice.model
         let sent = Marks.now
         var status = 0, detail = "", lines = AsyncThrowingStream<String, any Error> { $0.finish() }
-        // The request asks the service to report what it used. A service that turns that down is asked again without it, and plainly from then on.
-        for plain in [Self.bare.withLock { $0.contains(place) }, true] {
+        // The request says how much to think and asks the service to report what it used. A service that turns that down is asked again without
+        // the first when its answer names it, and otherwise plainly, and that way from then on.
+        var level = Self.spared.withLock { $0[place] ?? 0 }
+        while true {
             var request = request("chat/completions")
             request.httpMethod = "POST"
-            request.httpBody = try JSONSerialization.data(withJSONObject: body(turn, shot: shot, plain: plain))
+            request.httpBody = try JSONSerialization.data(withJSONObject: body(turn, shot: shot, plain: level == 2, thinks: level == 0))
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             do { (status, lines) = try await open(request) }
@@ -204,8 +211,9 @@ package struct ChatBrain: Brain {
             for try await line in lines { detail += line; if detail.utf8.count > 2_048 { break } }
             if [401, 402, 403, 404, 429].contains(status) { break }
             if [400, 413, 422].contains(status), let overflow = ContextOverflow.parse(detail) { throw overflow }
-            guard !plain, [400, 422].contains(status) else { break }
-            Self.bare.withLock { _ = $0.insert(place) }
+            guard level < 2, [400, 422].contains(status) else { break }
+            level = level == 0 && detail.contains("reasoning") ? 1 : 2
+            Self.spared.withLock { [level] in $0[place] = level }
         }
         Marks.note("upload and wait for server", since: sent)
         guard status == 200 else { throw refusal(status, Fault(detail)) }

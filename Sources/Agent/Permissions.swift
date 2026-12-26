@@ -26,6 +26,30 @@ package enum Permissions {
     }
 }
 
+/// The two permissions it can do nothing without. Both are lists in System Settings that an app can be dropped on.
+package enum Need: String, CaseIterable, Sendable {
+    case screen, control
+    package var allowed: Bool { self == .screen ? Permissions.screen() : Permissions.canPost() }
+    package var pane: String { self == .screen ? Doors.screen : Doors.control }
+    package init?(pane: String) {
+        guard let need = Self.allCases.first(where: { $0.pane == pane }) else { return nil }
+        self = need
+    }
+    /// What `--allowed` prints, and how it is read back.
+    package static func report(_ allowed: (Self) -> Bool = \.allowed) -> String { allCases.filter(allowed).map(\.rawValue).joined(separator: " ") }
+    package static func read(_ report: String) -> Set<Self> { Set(report.split(whereSeparator: \.isWhitespace).compactMap { Self(rawValue: String($0)) }) }
+}
+
+/// Where the icon to drag waits: right under the list in the Settings window, or over that window's foot when there is no room below it.
+package enum DropPlace {
+    private static let sidebar: CGFloat = 232, gap: CGFloat = 12
+    package static func under(_ window: CGRect, size: CGSize, in screen: CGRect) -> CGRect {
+        let middle = (window.minX + (window.width > sidebar * 2 ? sidebar : 0) + window.maxX) / 2
+        return CGRect(x: max(screen.minX + gap, min(middle - size.width / 2, screen.maxX - gap - size.width)).rounded(),
+                      y: max(screen.minY + gap, window.minY - gap - size.height).rounded(), width: size.width, height: size.height)
+    }
+}
+
 // Persist only the user's preference and whether we already asked. macOS owns the live grant.
 package struct ScreenAccess {
     private let defaults: UserDefaults
@@ -36,9 +60,10 @@ package struct ScreenAccess {
         !defaults.bool(forKey: disabled) && check()
     }
     package func disable() { defaults.set(true, forKey: disabled) }
+    package func enable() { defaults.set(false, forKey: disabled) }
     package func enable(allowRequest: Bool, check: () -> Bool = CGPreflightScreenCaptureAccess, prompt: () -> Bool = CGRequestScreenCaptureAccess) {
         guard allowRequest else { return }
-        defaults.set(false, forKey: disabled)
+        enable()
         guard !check(), !defaults.bool(forKey: requested) else { return }
         defaults.set(true, forKey: requested)
         _ = Permissions.screen(request: true, check: check, prompt: prompt)

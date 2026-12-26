@@ -68,6 +68,11 @@ package enum Race {
     /// How a field that corrects spelling changes what is typed the first time.
     static let corrections = ["brite horizen": "Bright horizon"]
     static let corner = CGRect(x: 1062, y: 92, width: 64, height: 64)
+    /// Six rows of sixteen squares, drawn on a canvas: none is on the list of controls. The pattern wanted is the last row and every second one above it.
+    static let squares = (0..<96).map { CGRect(x: 104 + $0 % 16 * 62, y: 180 + $0 / 16 * 78, width: 60, height: 76) }
+    static let pattern = Set(80..<96).union(stride(from: 64, to: 80, by: 2))
+    /// The rows as notes, and the opening of Ode to Joy. Asked for by name alone, the writer wants a public-domain score first.
+    static let scale = ["A", "G", "F", "E", "D", "C"], ode = "E E F G G F E D C C D E E D D".split(separator: " ").map(String.init)
     static let apps = ["Canva", "Video Library", "Notes", "Studio List", "Projects", "Photo Shelf", "Browser"]
     /// Held per decision call in millionths of a dollar (the dearest seen was just over 200, for a page with 46 listed controls), and never more than two dollars held in all: 20 cents at first,
     /// 40 on 21 December 2026 when the owner asked for more runs after trying the app, 80 the day after when they asked for every idea to be tested,
@@ -154,6 +159,7 @@ package enum Race {
         case networks = "Wi-Fi"
         case site = "Example Domain", roster = "Following", person = "Profile"
         case watch = "Watch", share = "Share"
+        case grid = "Beat"
         case parcels = "Parcels", parcel = "Parcel details", backup = "Juniper • Backup finished"
         var app: String {
             switch self {
@@ -175,7 +181,7 @@ package enum Race {
     /// real screen is never the same one twice.
     /// `side` is the longest side of the picture that is sent, as in the app: the screen is drawn at 1176 and made smaller for less.
     static func picture(_ page: Page, title: String, focused: Bool = false, grain: Int = 0, quality: Double = 0.7, shuffle: UInt64 = 0,
-                        side: Int = 1176, webp: Bool = false, roster: Roster = Roster(), playing: Bool = true, turned: Int? = nil) throws -> Shot {
+                        side: Int = 1176, webp: Bool = false, roster: Roster = Roster(), playing: Bool = true, turned: Int? = nil, filled: Set<Int> = []) throws -> Shot {
         let w = 1176, h = 736
         let bounds = CGRect(x: 0, y: 0, width: w, height: h)
         guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -357,6 +363,9 @@ package enum Race {
             text("Known Network", 54, 160); rect(CGRect(x: 45, y: 180, width: 700, height: 80), 0.89); text("Home" + (title.isEmpty ? "   (connected)" : ""), 66, 230)
             text("Personal Hotspot", 54, 330); rect(hotspot, title.isEmpty ? 0.89 : 0.77); text("Sam’s Phone" + (title.isEmpty ? "" : "   (connected)"), 66, 400)
             text("Other Networks   >", 54, 500); text("Wi-Fi Settings…", 54, 570)
+        case .grid:
+            for (i, square) in squares.enumerated() { rect(square, filled.contains(i) ? 0.2 : 0.86) }
+            for row in 0..<6 { text(title == "notes" ? scale[row] : "\(row + 1)", 60, 228 + row * 78) }
         case .help:
             text("Help", 54, 160); text("Browse episodes, save them for later or share them.", 54, 250); button("Close help", 54, 330, 260)
         }
@@ -413,6 +422,8 @@ package enum Race {
         case landing, reload
         /// Work with the tools whose use is only told when they are called: a session file made and changed, a workflow saved and used, a server added.
         case jot, amend, recipe, enlist, connect
+        /// Many clicks on one view that does not move, and the same with a tune whose notes are given.
+        case beat, tune
         var kits: Bool { [.jot, .amend, .recipe, .enlist, .connect].contains(self) }
         var late: Bool { self == .landing || self == .reload }
         var parts: Bool { [.aside, .later, .inturn, .behind].contains(self) }
@@ -427,6 +438,7 @@ package enum Race {
             case .search, .third, .icon, .scroll, .open, .brand, .landing, .reload, .jot, .amend, .recipe, .enlist, .connect: .shelf
             case .cutoff, .fillin, .soonest: .parcels
             case .join: .networks
+            case .beat, .tune: .grid
             case .chain, .takeback: .watch
             case .dictate: .shelf
             case .send: .share
@@ -450,6 +462,7 @@ package enum Race {
             case .fillin: "Put the tracking number of the Juniper parcel in the note to the driver."
             case .soonest: "Which of these parcels arrives first? Just tell me its name."
             case .brand: "Search for brite horizen, that's how they spell it."
+            case .tune: "Make Ode to Joy in this note grid, one note a column from the left. The notes are " + Race.ode.joined(separator: " ") + "."
             case .answer: "Which of these rooms costs the least per hour? Just tell me its name."
             case .search: "Search for lighthouse."
             case .third: "Open the third one."
@@ -467,6 +480,7 @@ package enum Race {
             case .tally: "How many did you unfollow?"
             case .names: "Who did you unfollow?"
             case .join: "Connect to my personal hotspot."
+            case .beat: "Fill every square in row 6, and every second square in row 5 starting with the first. A click fills an empty square."
             case .chain: "Pause the video and then go to Favorites and then open the second one on the list."
             case .takeback: "Pause the video and then go to Favorites and open the second one | oh actually keep the video playing."
             case .dictate: "Search for lighthouse | keepers of Maine."
@@ -506,6 +520,7 @@ package enum Race {
             case .feed: 14
             case .tally, .names: 12
             case .join: 10
+            case .beat, .tune: 30
             case .chain, .takeback, .dictate, .send: 14
             case .aside, .later, .inturn, .behind, .ramble, .reword: 30
             case .visit, .carryon, .complain, .remark: 60
@@ -691,7 +706,7 @@ package enum Race {
         var joins: Double?, tellsState = true
         /// Whether typing is read back, whether the field has already corrected something, whether all of it is selected, and when a window comes up.
         var proofs = true, helped = false, selected = false, rises: Double?, wrote = ""
-        var playing = true
+        var playing = true, filled = Set<Int>()
         /// Whether the files, skills and servers are as the request wants them.
         var kit: () -> Bool = { false }
         /// What is on its way to the screen, and when it gets there; and how far the list has been turned round.
@@ -701,6 +716,7 @@ package enum Race {
         init(_ mode: Scenario, grain: Int = 0, quality: Double = 0.7, side: Int = 1176, webp: Bool = false) {
             self.mode = mode; page = mode.initial; self.grain = grain; self.quality = quality; self.side = side; self.webp = webp
             if mode == .back { title = Race.episodes[1] }
+            if mode == .tune { title = "notes" }
             if mode == .reload { turned = 0 }
             roster.visits = mode.visits; roster.opens = mode.parts
             if mode.stopped { roster.dropped = [1] }
@@ -710,7 +726,7 @@ package enum Race {
             arrive()
             if mode == .join { title = joins.map { Marks.now >= $0 } == true ? "joined" : "" }
             let image = try Race.picture(page, title: title, focused: focused, grain: grain, quality: quality, shuffle: shuffle, side: side, webp: webp,
-                                         roster: roster, playing: playing, turned: turned); frame = image
+                                         roster: roster, playing: playing, turned: turned, filled: filled); frame = image
             observed.append(page); return image
         }
         func arrive() { if let next = coming, Marks.now >= next.at { coming = nil; next.show() } }
@@ -767,6 +783,9 @@ package enum Race {
             case (.editor, .click) where hit == "Create draft" && !title.isEmpty: add(hit); page = .created; effect = Marks.now
             case (.rooms, .click) where hit.hasPrefix("Mark "):
                 title = String(hit.dropFirst(5)); add(hit); page = .marked; effect = Marks.now
+            case (.grid, .click(let point, false, 1)) where Race.squares.contains { $0.contains(point) }:
+                let square = Race.squares.firstIndex { $0.contains(point) } ?? 0
+                filled.formSymmetricDifference([square]); add("Square \(square)"); effect = Marks.now
             case (.projects, .click) where hit == "Juniper": add(hit); page = .notice
             case (.notice, .click) where hit == "Not now": add(hit); page = .project
             case (.notice, .key(let keys)) where KeyCombo(keys) == KeyCombo("escape"): add("Not now"); page = .project
@@ -915,6 +934,10 @@ package enum Race {
             case .review, .visit, .carryon, .complain, .remark:
                 return roster.dropped == Set((0..<roster.count).filter { !Race.people[$0].stays }) && actions.allSatisfy { $0.hasPrefix("Unfollow ") }
             case .join: return actions == ["Join"]
+            case .beat: return filled == Race.pattern && actions.count == Race.pattern.count
+            case .tune:
+                let notes = filled.sorted { ($0 % 16, $0) < ($1 % 16, $1) }
+                return notes.map { Race.scale[$0 / 16] } == Race.ode && Set(notes.map { $0 % 16 }).count == notes.count && actions.count == notes.count
             case .chain: return !playing && title == Race.saved[1] && actions == ["Pause", "Favorites", "Open " + Race.saved[1]]
             case .takeback:
                 return playing && title == Race.saved[1] && actions.filter { $0 != "Pause" && $0 != "Play" } == ["Favorites", "Open " + Race.saved[1]]
@@ -1175,6 +1198,12 @@ package enum Race {
                 try await click("Search"); _ = try board.look()
                 _ = try await board.perform(.type("lighthouse keepers of Maine")); _ = try await board.perform(.key("return"))
             case .send: try await click("Send to Alex")
+            case .tune:
+                for (column, note) in ode.enumerated() {
+                    let square = squares[(scale.firstIndex(of: note) ?? 0) * 16 + column]
+                    _ = try await board.perform(.click(CGPoint(x: square.midX, y: square.midY), right: false, count: 1))
+                }
+            case .beat: for i in pattern { _ = try await board.perform(.click(CGPoint(x: squares[i].midX, y: squares[i].midY), right: false, count: 1)) }
             case .inturn, .behind:
                 for (dy, name) in [(6, "Hana Ito"), (12, "Ola Berg")] {
                     board.roster.top = dy; try await click(name)

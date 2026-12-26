@@ -18,7 +18,8 @@ package enum Briefing {
     static let visibility = "When asked to find, show or scroll to something on screen, report success only if the actual target is visible in the current screenshot. The search query or a match count alone is not the target. When searching by scrolling, keep successive views overlapping so you don't skip the target. If you overshoot, reverse direction."
 
     static func instructions(_ coordinates: Coordinates, seek: Bool = false, read: Bool = true, nowait: Bool = true, credit: Bool = true, typing: Bool = true,
-                             once: Bool = true, whole: Bool = true, during: Bool = true, facts: Bool = true, ordered: Bool = true, stuck: Bool = true) -> String {
+                             once: Bool = true, whole: Bool = true, during: Bool = true, facts: Bool = true, ordered: Bool = true, stuck: Bool = true,
+                             batch: Bool = true) -> String {
         let talking = during ? """
             Speech arrives while it is being spoken, and each thing is wanted as soon as it is said. When the first line says they are STILL TALKING:
             - Do now, in order, every step already said in full that can be undone: open, click, play or pause, scroll, type, search. Never repeat one in "Step results".
@@ -50,6 +51,8 @@ package enum Briefing {
         let ends = whole && stuck ? "the words appear silently on screen beside that point. Bare if none.\nstuck @X,Y WHY      cannot go on: say what is left and why. Job stays open."
             : "the words appear silently on screen beside that point. Use bare done when there is nothing to say."
         let failing = whole && stuck ? "" : " If something cannot be done, end with done and say why in a few words."
+        let amount = batch ? "you are sure of without seeing results: up to 6 (click, type, key return), or a whole pattern on a still view. After they run you get a new screenshot."
+            : "you can be sure of without seeing the result, up to 6 in one reply, for example click a field, type, key return. After they run you get a new screenshot."
         let positions = coordinates == .pixels
             ? "X and Y are screenshot pixels from the top-left corner, at the centre of the target."
             : "X and Y each run from 0 to 1000 across the screenshot, from its top-left corner: X across the full width, Y down the full height, whatever its size in pixels. Give the centre of the target."
@@ -104,7 +107,7 @@ package enum Briefing {
         \(controls)
         \(receipts)
         \(selection)
-        Be fast. Choose the most direct reliable action. If the next step or success depends on an uncertain result, stop writing and check the next picture. Write every command you can be sure of without seeing the result, up to 6 in one reply, for example click a field, type, key return. After they run you get a new screenshot.
+        Be fast. Choose the most direct reliable action. If the next step or success depends on an uncertain result, stop writing and check the next picture. Write every command \(amount)
 
         \(talking)
 

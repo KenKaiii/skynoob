@@ -50,7 +50,7 @@
 
 [Build from source](#build-from-source) today or [download the source ZIP](https://github.com/KenKaiii/skynoob/archive/refs/heads/main.zip). The first **Skynoob.dmg** will appear in [Releases](https://github.com/KenKaiii/skynoob/releases).
 
-1. Open Skynoob and allow **Screen Recording** and **Device Control**. **Microphone** is optional: you can type instead.
+1. Open Skynoob and press **Allow** for **Device Control** and **Screen Recording**, then drag the Skynoob icon onto the list that opens. **Microphone** is optional: you can type instead.
 2. Sign in with **ChatGPT** or enter your **OpenRouter** key.
 3. Hover over the orb. Click the **mic** to speak or type a request and press **Return**. Press **Esc** to stop.
 

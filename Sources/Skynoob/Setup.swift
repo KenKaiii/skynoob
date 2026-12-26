@@ -24,18 +24,18 @@ import QuartzCore
         }
     }
     private enum Access: Int, CaseIterable {
-        case screen, control, microphone
-        var name: String { ["Screen Recording", "Device Control", "Microphone"][rawValue] }
-        var use: String { ["See what’s on your screen", "Click and type for you", "Optional. You can type your requests."][rawValue] }
-        /// Without these it can do nothing at all.
-        static let needed: Set = [screen, control]
-        var symbol: String { ["rectangle.on.rectangle", "cursorarrow.rays", "mic"][rawValue] }
-        var pane: String { [Doors.screen, Doors.control, Doors.microphone][rawValue] }
+        // Screen Recording comes second because it needs a restart, which closes Settings.
+        case control, screen, microphone
+        var name: String { ["Device Control", "Screen Recording", "Microphone"][rawValue] }
+        var use: String { ["Click and type for you", "See what’s on your screen", "Optional. You can type your requests."][rawValue] }
+        /// Set for the two it can do nothing without.
+        var need: Need? { [.control, .screen, nil][rawValue] }
+        var symbol: String { ["cursorarrow.rays", "rectangle.on.rectangle", "mic"][rawValue] }
     }
     private enum Lane { case list, key }
 
     /// Whether it may see the screen and use the mouse and keyboard.
-    static var allowed: Bool { Access.needed.allSatisfy(has) }
+    static var allowed: Bool { Need.allCases.allSatisfy(\.allowed) }
 
     private weak var owner: App?
     /// Only here to give back a permission: one step, no music, then straight back to work.
@@ -53,6 +53,8 @@ import QuartzCore
     private var pressed = [Access: Date]()
     private var had = Set<Access>()
     private var watching: Task<Void, Never>?
+    /// Set at the first look at the screen: Continue waits for that look, and no longer than this.
+    private var looking: Date?
     // Model
     private var lane = Lane.list
     private var lanes = [Lane: Canvas]()
@@ -104,6 +106,8 @@ import QuartzCore
         window.contentView = canvas
         paintSound()
         window.center()
+        // It comes back to the same spot after the restart a permission can need.
+        window.setFrameAutosaveName("Setup")
     }
 
     /// While the setup is open the app has a Dock icon and a menu, so the owner can find their way back from System Settings and can paste a key.
@@ -129,6 +133,8 @@ import QuartzCore
         sky.show(.of(step), animated: false)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
+        // After a restart the Mac may have brought another app forward meanwhile.
+        window.orderFrontRegardless()
         go(step, first: true)
     }
 
@@ -289,7 +295,7 @@ import QuartzCore
         guard first || next != step else { return }
         let old = step, leaving = panels[old]
         if old == .practice, !first { endPractice() }
-        if old == .access { watching?.cancel(); watching = nil }
+        if old == .access { watching?.cancel(); watching = nil; owner?.guide.close() }
         if old == .model { owner?.cancelLogin(); checking?.cancel(); checking = nil }
         step = next
         defaults.set(next.rawValue, forKey: "setupStep")
@@ -371,35 +377,32 @@ import QuartzCore
 
     // MARK: Access
 
-    private func has(_ access: Access) -> Bool { Self.has(access) }
-    private static func has(_ access: Access) -> Bool {
-        switch access {
-        case .screen: CGPreflightScreenCaptureAccess()
-        case .control: Permissions.canPost()
-        case .microphone: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-        }
-    }
-    private func settings(_ access: Access) {
-        if let url = URL(string: access.pane) { NSWorkspace.shared.open(url) }
-    }
-    /// The first press shows the Mac's own request. After that the Mac will not ask again, so the same button opens the right page of Settings.
+    private func has(_ access: Access) -> Bool { access.need?.allowed ?? (AVCaptureDevice.authorizationStatus(for: .audio) == .authorized) }
+    /// The two it needs are given by dropping its icon on their lists in Settings. The microphone has no such list to drop on, so the Mac asks for it.
     private func allow(_ access: Access) {
-        let again = pressed[access] != nil
+        if let need = access.need {
+            // Settings shows one list at a time, so the other row stops waiting.
+            for other in Access.allCases where other.need != nil { pressed[other] = nil }
+            if need == .screen { ScreenAccess().enable() }
+            owner?.guide.open(need) { [weak self] given in self?.guided(access, given) }
+        } else if has(access) {
+            fetchSpeech()
+        } else if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+            Task { [weak self] in
+                _ = await AVCaptureDevice.requestAccess(for: .audio)
+                self?.paintAccess()
+            }
+        } else { owner?.openPage(Doors.microphone) }
         pressed[access] = Date()
-        switch access {
-        case .screen:
-            if again || defaults.bool(forKey: "screenCaptureRequested") { settings(access) } else { ScreenAccess().enable(allowRequest: true) }
-        case .control:
-            if again { settings(access) } else { Permissions.askControl() }
-        case .microphone:
-            if has(.microphone) {
-                fetchSpeech()
-            } else if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                Task { [weak self] in
-                    _ = await AVCaptureDevice.requestAccess(for: .audio)
-                    self?.paintAccess()
-                }
-            } else { settings(access) }
+        paintAccess()
+    }
+    /// Back from Settings, with the permission or without it.
+    private func guided(_ access: Access, _ given: Bool) {
+        pressed[access] = nil
+        guard step == .access else { return }
+        if given {
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
         }
         paintAccess()
     }
@@ -422,11 +425,27 @@ import QuartzCore
         }
         row.describe(use); row.state = state
     }
+    /// Whatever Settings says, the Mac asks once more when an app first looks at the screen. Looking here, and keeping nothing, puts that question
+    /// with the other permissions and not in the middle of the first request.
+    private func firstLook() {
+        guard looking == nil, step == .access, ScreenAccess().enabled() else { return }
+        looking = Date(timeIntervalSinceNow: 5)
+        Task { [weak self] in
+            // The step is let in first, so the question comes up over a finished screen.
+            try? await Task.sleep(for: .milliseconds(900))
+            let eyes = Eyes()
+            await eyes.open()
+            eyes.close()
+            self?.looking = .distantPast
+            self?.paintAccess()
+        }
+    }
     private func paintAccess() {
         for access in Access.allCases {
             guard let row = rows[access] else { continue }
             if has(access) {
                 if access == .microphone { paintSpeech(row) } else { row.state = .done }
+                if access == .screen { firstLook() }
                 guard had.insert(access).inserted, step == .access else { continue }
                 sound.music?.cue(.grant(had.count))
                 say(access.name + " allowed")
@@ -442,7 +461,7 @@ import QuartzCore
             }
         }
         guard let next = panels[.access]?.primary else { return }
-        let ready = had.isSuperset(of: Access.needed)
+        let ready = Access.allCases.allSatisfy { $0.need == nil || had.contains($0) } && looking ?? .distantPast < Date()
         if ready, !next.isEnabled, step == .access {
             next.isEnabled = true
             window.makeFirstResponder(next)

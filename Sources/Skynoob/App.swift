@@ -78,6 +78,7 @@ import ServiceManagement
     let defaults = UserDefaults.standard
     lazy var updater = Updater(store: defaults, busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil },
                                        notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false, pending: title.hasSuffix("…")) })
+    lazy var guide = DropGuide(busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil }, reopen: { [weak self] in self?.reopen() })
     var diagnostics: Bool { CommandLine.words.contains("--diagnostics") }
     // `gpt`, or `model:` and the name of a model the owner added. Older: a Decisions picker's own name, meaning that picker with GPT.
     var pick: String { CommandLine.value("--brain") ?? defaults.string(forKey: "brain") ?? "gpt" }
@@ -91,6 +92,8 @@ import ServiceManagement
     }
 
     static func main() {
+        // Asked by the running app, which may not hear of a permission it was given since it started.
+        if CommandLine.words.contains("--allowed") { print(Need.report()); return }
         let app = NSApplication.shared
         let delegate = App()
         app.delegate = delegate
@@ -187,6 +190,12 @@ import ServiceManagement
                           returning: !again && defaults.bool(forKey: "onboarded"))
         self.setup = setup
         setup.show()
+    }
+    /// Quits and opens again where it was. The setup keeps its own place, except one opened to look at, which is asked for again.
+    private func reopen() {
+        let look = CommandLine.words.contains("--setup") ? setup.map { ["--args", "--setup", $0.step.rawValue] } : nil
+        // Always a new copy: for a moment after this one has gone the Mac still counts it as running, and would only bring it to the front.
+        if Updater.reopen(["-n", Bundle.main.bundlePath] + (look ?? [])) { NSApp.terminate(nil) }
     }
     /// Running from its disk image, or from where macOS puts a download that was never moved.
     var unmoved: Bool { updater.standing == .unmoved }
@@ -729,7 +738,7 @@ import ServiceManagement
         if on { mic?.notice("Fast replies are on.", detail: "They use your ChatGPT plan 2.5 times as fast.", warning: false) }
     }
     func openPage(_ address: String) {
-        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+        if let need = Need(pane: address) { guide.open(need) } else if let url = URL(string: address) { NSWorkspace.shared.open(url) }
     }
     @objc func showPrivacy() { openPage(Doors.privacyPage) }
     /// Also in the setup's Help menu, where the orb is not there yet.
@@ -822,13 +831,13 @@ import ServiceManagement
             mic?.render(.idle)
             return
         }
-        if let url = URL(string: Doors.control) { NSWorkspace.shared.open(url) }
+        openPage(Doors.control)
     }
     @objc func toggleScreen() {
         guard agent == nil else { return }
         if visionEnabled { screenAccess.disable(); mic?.render(.idle); return }
-        screenAccess.enable(allowRequest: !diagnostics)
-        if visionEnabled { mic?.notice("Screen capture is on.", warning: false) } else { mic?.notice(.screenOff) }
+        if !diagnostics { screenAccess.enable() }
+        if visionEnabled { mic?.notice("Screen capture is on.", warning: false) } else if diagnostics { mic?.notice(.screenOff) } else { openPage(Doors.screen) }
     }
     func openMenu(_ page: MicPage) { mic?.showMenu(page) }
 
