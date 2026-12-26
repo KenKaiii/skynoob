@@ -202,7 +202,8 @@ extension App {
             if agent == nil {
                 items.append(.divider)
                 if showControlSettings && !diagnostics { items.append(MicItem("Device Control Settings…") { $0.openControlSettings() }) }
-                items.append(MicItem(visionEnabled ? "Disable screen capture" : "Enable Screen Recording…") { $0.toggleScreen() })
+                let on = visionEnabled, why = on ? nil : "Lets Skynoob see your screen"
+                items.append(MicItem(on ? "Disable screen capture" : "Allow Screen Recording…", detail: why) { $0.toggleScreen() })
             }
         case .drawings:
             for drawing in ink.drawings { items.append(MicItem(drawing.name) { $0.ink.erase(drawing.id) }) }

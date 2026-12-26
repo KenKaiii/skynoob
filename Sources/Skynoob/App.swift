@@ -116,9 +116,11 @@ import ServiceManagement
             if CommandLine.value("--probe") == nil { mic?.orderFrontRegardless() }
             Task.detached(priority: .utility) { await Eyes.wakeReader() }
             if runCheck() { return }
-            // First launch, or `--setup [step]` to see it again. Nothing is read from the Keychain until the setup reaches its model step.
+            // First launch, a permission it cannot work without gone missing, or `--setup [step]` to see it again.
+            // Nothing is read from the Keychain until the setup reaches its model step.
             let scripts = ["--say", "--do", "--speak", "--listen"].contains { CommandLine.words.contains($0) }
-            if !scripts, CommandLine.words.contains("--setup") || !defaults.bool(forKey: "onboarded") { beginSetup(); return }
+            let opening = SetupStep.opening(onboarded: defaults.bool(forKey: "onboarded"), allowed: Setup.allowed, saved: defaults.string(forKey: "setupStep"))
+            if !scripts, CommandLine.words.contains("--setup") || opening != nil { beginSetup(at: opening); return }
             openRouterKey = OpenRouterKey.load()
             // `--say "open Notes"` runs one typed request and quits; used to check the whole path without a microphone.
             let typed = CommandLine.words.firstIndex(of: "--say").map { $0 + 1 }.flatMap { CommandLine.words.indices.contains($0) ? CommandLine.words[$0] : nil }
@@ -176,12 +178,13 @@ import ServiceManagement
 
     // MARK: First-run setup
 
-    private func beginSetup() {
+    private func beginSetup(at opening: SetupStep?) {
         mic?.orderOut(nil)
         NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = Setup.menu()
-        let asked = CommandLine.value("--setup").flatMap(SetupStep.init)
-        let setup = Setup(owner: self, start: asked ?? SetupStep.resuming(defaults.string(forKey: "setupStep")))
+        let again = CommandLine.words.contains("--setup"), asked = CommandLine.value("--setup").flatMap(SetupStep.init)
+        let setup = Setup(owner: self, start: asked ?? (again ? nil : opening) ?? SetupStep.resuming(defaults.string(forKey: "setupStep")),
+                          returning: !again && defaults.bool(forKey: "onboarded"))
         self.setup = setup
         setup.show()
     }

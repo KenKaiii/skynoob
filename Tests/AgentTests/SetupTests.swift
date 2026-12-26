@@ -14,6 +14,13 @@ import Testing
         #expect(!PracticeNews.event(title: "Dentist", day: 4, hour: 1).done)
         #expect(PracticeNews("event\t4\t1\tLunch\twith Sam")?.done == true)
     }
+    @Test func aMissingPermissionBringsBackThatOneStepAndNothingElse() {
+        #expect(SetupStep.opening(onboarded: true, allowed: true, saved: "access") == nil)
+        #expect(SetupStep.opening(onboarded: true, allowed: false, saved: nil) == .access)
+        #expect(SetupStep.opening(onboarded: true, allowed: false, saved: "ready") == .access)
+        #expect(SetupStep.opening(onboarded: false, allowed: true, saved: nil) == .welcome)
+        #expect(SetupStep.opening(onboarded: false, allowed: false, saved: "practice") == .model)
+    }
     @Test func interruptedSetupResumesNoFurtherThanTheModel() {
         #expect(SetupStep.resuming(nil) == .welcome)
         #expect(SetupStep.resuming("access") == .access)

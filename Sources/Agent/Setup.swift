@@ -5,6 +5,10 @@ package enum SetupStep: String, Sendable, CaseIterable {
     case welcome, access, model, practice, ready
 
     package var next: Self? { Self.allCases.firstIndex(of: self).flatMap { Self.allCases.indices.contains($0 + 1) ? Self.allCases[$0 + 1] : nil } }
+    /// Where an ordinary launch opens the setup; nil when there is nothing left to ask. Someone who finished it before comes back to one step only.
+    package static func opening(onboarded: Bool, allowed: Bool, saved: String?) -> Self? {
+        onboarded ? (allowed ? nil : .access) : resuming(saved)
+    }
     /// A setup interrupted by the Mac asking for a restart picks up where it was, never past the step that needs a model.
     package static func resuming(_ saved: String?) -> Self {
         guard let saved, let step = Self(rawValue: saved) else { return .welcome }

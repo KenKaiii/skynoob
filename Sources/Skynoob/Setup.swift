@@ -34,7 +34,12 @@ import QuartzCore
     }
     private enum Lane { case list, key }
 
+    /// Whether it may see the screen and use the mouse and keyboard.
+    static var allowed: Bool { Access.needed.allSatisfy(has) }
+
     private weak var owner: App?
+    /// Only here to give back a permission: one step, no music, then straight back to work.
+    private let returning: Bool
     private let window: NSWindow
     private let sky = SetupSky(size: Setup.size), hero = SetupMark(size: Setup.size)
     private let sound = SetupSound()
@@ -74,8 +79,8 @@ import QuartzCore
     // Ready
     private let resting = SetupInk.label("", SetupInk.body, SetupInk.soft)
 
-    init(owner: App, start: SetupStep) {
-        self.owner = owner
+    init(owner: App, start: SetupStep, returning: Bool = false) {
+        self.owner = owner; self.returning = returning
         step = start
         window = NSWindow(contentRect: CGRect(origin: .zero, size: Self.size), styleMask: [.titled, .closable, .fullSizeContentView], backing: .buffered, defer: false)
         super.init()
@@ -94,6 +99,7 @@ import QuartzCore
         }
         mute.frame = CGRect(x: Self.size.width - 48, y: 14, width: 32, height: 32)
         mute.onPress = { [weak self] in self?.toggleSound() }
+        mute.isHidden = returning
         canvas.addSubview(mute)
         window.contentView = canvas
         paintSound()
@@ -119,7 +125,7 @@ import QuartzCore
     }
 
     func show() {
-        sound.start()
+        if !returning { sound.start() }
         sky.show(.of(step), animated: false)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -186,7 +192,10 @@ import QuartzCore
             block.addSubview(row); rows[access] = row
         }
         panel.add(block, CGRect(x: 260, y: 204, width: 440, height: 208))
-        panel.add(primary("Continue", in: panel) { [weak self] in self?.go(.model) }, foot)
+        panel.add(primary("Continue", in: panel) { [weak self] in
+            guard let self else { return }
+            if returning { launch() } else { go(.model) }
+        }, foot)
         // Said where it is given the mouse and keyboard.
         panel.add(SetupInk.label("Skynoob can make mistakes. Watch it when it buys, sends or deletes. Esc stops it.", SetupInk.small, SetupInk.soft), line(580, 18))
         return panel
@@ -362,7 +371,8 @@ import QuartzCore
 
     // MARK: Access
 
-    private func has(_ access: Access) -> Bool {
+    private func has(_ access: Access) -> Bool { Self.has(access) }
+    private static func has(_ access: Access) -> Bool {
         switch access {
         case .screen: CGPreflightScreenCaptureAccess()
         case .control: Permissions.canPost()
@@ -688,7 +698,8 @@ import QuartzCore
     /// The window lets go of the mark, which flies up to where the app lives: under the menu bar, in the middle.
     private func launch() {
         guard let owner, let screen = window.screen ?? NSScreen.main else { return }
-        panels[.ready]?.primary?.isEnabled = false
+        watching?.cancel()
+        panels[step]?.primary?.isEnabled = false
         sound.music?.cue(.launch); sound.music?.hush(true, slow: true)
         let flight = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         flight.isOpaque = false; flight.backgroundColor = .clear; flight.hasShadow = false
@@ -698,7 +709,7 @@ import QuartzCore
         func onScreen(_ spot: CGPoint) -> CGPoint { CGPoint(x: spot.x - screen.frame.minX, y: screen.frame.maxY - spot.y) }
         // The control goes home out of sight first, so the mark flies to exactly where it rests and at its size.
         let rest = owner.controlHome() ?? CGRect(origin: HaloLayout.home(in: screen.visibleFrame), size: .zero).insetBy(dx: -30, dy: -30)
-        let seat = seat(.ready), home = CGPoint(x: rest.midX, y: rest.midY)
+        let seat = seat(step), home = CGPoint(x: rest.midX, y: rest.midY)
         flying.mark.take(after: hero.mark)
         flying.place(onScreen(point(seat.center.x, seat.center.y)), scale: seat.scale, glow: seat.glow, seconds: 0)
         flying.show(.rest)
