@@ -16,6 +16,9 @@ dist/
 # macOS
 .DS_Store
 
+# Working rules for coding agents, kept on this Mac
+AGENTS.md
+
 # Local tool state: screenshots, pasted images, backups, benchmark runs
 .gg/backups/
 .gg/design-lab/
