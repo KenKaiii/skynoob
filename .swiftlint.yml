@@ -43,8 +43,7 @@ type_name:
   min_length: 2
 large_tuple: 4
 function_parameter_count: 6
-# The longest is 255 lines. Lower this as the long ones are split; never raise it.
-function_body_length: 260
+function_body_length: 100
 nesting:
   type_level: 2
 empty_count:

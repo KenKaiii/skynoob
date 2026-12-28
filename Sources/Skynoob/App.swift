@@ -352,6 +352,39 @@ import ServiceManagement
         let hearing = Hearing()
         agent.hearing = hearing
         self.hearing = hearing
+        tune(agent, eyes: eyes, hands: hands)
+        ink.yesKey = scripted ? nil : "tab"
+        agent.useScreen(ink)
+        agent.record = { run in
+            var run = run
+            run.brain = recorded
+            run.build = BuildID.text
+            RunLog.append(run)
+        }
+        self.agent = agent
+        self.hands = hands
+        self.eyes = eyes
+        ink.watch(with: eyes)
+        // The screen stream and the connection to the model stay open while the app is on, like a call, so a request never pays to set them up.
+        preparing = Task { [tuning] in
+            async let screen: Void = eyes.open()
+            if tuning.warm { await brain.warm() }
+            await screen
+        }
+        warming = Task { [weak agent, tuning, preparing] in
+            await preparing?.value
+            while tuning.warm, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(40))
+                if !Task.isCancelled, agent?.sleeping == false { await brain.warm() }
+            }
+        }
+        guard installMonitors() else { stop(issue: Issue("Escape monitor unavailable.")); return false }
+        if listening { startVoice(for: agent) } else { receive(.listening) }
+        return true
+    }
+
+    /// Sets the agent up as the speed choices say (`Tuning`) and hands it what it may do on this Mac by itself.
+    private func tune(_ agent: DirectAgent, eyes: Eyes, hands: Hands) {
         agent.settlesByLastStep = tuning.tail
         agent.freshChecks = !tuning.checks
         agent.quickRestart = tuning.restart
@@ -393,34 +426,6 @@ import ServiceManagement
         if tuning.aim { agent.gone = { await eyes.gone($0, since: $1, first: $2) } }
         if tuning.window { agent.watchWindows() }
         if tuning.ripe { agent.ripen = { try await eyes.ripen($0, target: hands.target, last: $1) } }
-        ink.yesKey = scripted ? nil : "tab"
-        agent.useScreen(ink)
-        agent.record = { run in
-            var run = run
-            run.brain = recorded
-            run.build = BuildID.text
-            RunLog.append(run)
-        }
-        self.agent = agent
-        self.hands = hands
-        self.eyes = eyes
-        ink.watch(with: eyes)
-        // The screen stream and the connection to the model stay open while the app is on, like a call, so a request never pays to set them up.
-        preparing = Task { [tuning] in
-            async let screen: Void = eyes.open()
-            if tuning.warm { await brain.warm() }
-            await screen
-        }
-        warming = Task { [weak agent, tuning, preparing] in
-            await preparing?.value
-            while tuning.warm, !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(40))
-                if !Task.isCancelled, agent?.sleeping == false { await brain.warm() }
-            }
-        }
-        guard installMonitors() else { stop(issue: Issue("Escape monitor unavailable.")); return false }
-        if listening { startVoice(for: agent) } else { receive(.listening) }
-        return true
     }
 
     /// Hears what the Mac plays while Skynoob is on, when the owner has switched that on. A lost stream, such as after a display goes, is started again.

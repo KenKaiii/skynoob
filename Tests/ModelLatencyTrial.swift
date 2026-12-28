@@ -568,6 +568,13 @@ private extension Live {
 }
 
 private func offline() async throws {
+    try checkFlows()
+    try checkAllowances()
+    try await checkJobs()
+    print("Offline guards, payloads and scoring passed")
+}
+
+private func checkFlows() throws {
     for writeFirst in [false, true] {
         let flow = try Mixed(writeFirst: writeFirst)
         var task = MemoryTask(flow.request, source: "typed")
@@ -592,6 +599,9 @@ private func offline() async throws {
         try Live.spotBody(JSONSerialization.data(withJSONObject: body))
         guard !job.correct([], fixture), !job.correct([Step(.key("escape"))], fixture) else { throw Stop.scoring }
     }
+}
+
+private func checkAllowances() throws {
     func rejects(_ operation: () throws -> Void) throws {
         do { try operation() } catch is Stop { return }
         throw Stop.budget
@@ -621,6 +631,9 @@ private func offline() async throws {
     try rejects { _ = try ceiling([["context_length": 100, "pricing": ["prompt": "0.001", "completion": "0", "image": "0.1"]]]) }
     let price = try ceiling([["context_length": 262_144, "pricing": ["prompt": "0.000000021", "completion": "0"]]])
     guard price >= 11_010 else { throw Stop.price }
+}
+
+private func checkJobs() async throws {
     for (index, job) in Job.allCases.enumerated() {
         let fixture = try Fixture(job, index), shot = fixture.frames[0]
         let turn = ContextPlan(ModelContext()).fit(fixture.turn(0), shot: shot)
@@ -669,7 +682,6 @@ private func offline() async throws {
         guard board.goal, board.accept(end, on: shot, changed: true) == nil, board.finished,
               board.accept(end, on: shot, changed: true) == .duplicate else { throw Stop.scoring }
     }
-    print("Offline guards, payloads and scoring passed")
 }
 
 // A projection, not new inference: keep winning single picks and use independent GPT-only runs for writer turns.

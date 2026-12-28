@@ -160,23 +160,16 @@ private actor MonitorScript: Brain {
         try await Task.sleep(for: .seconds(25))
         panel.orderOut(nil)
     }
-    private static func run() async throws {
-        guard CommandLine.arguments.contains("--fixture"), Permissions.canPost(), !WindowInput.userBusy else { throw Issue("Not available") }
-        let initial = NSEvent.mouseLocation, focus = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        print("Parent in focus at setup:", focus == getpid())
-        let monitoring = CommandLine.arguments.contains("--monitor")
-        let interruptions = CommandLine.arguments.contains("--interruptions")
-        guard !monitoring || !interruptions else { throw Issue("Choose one fixture scenario") }
-        if monitoring || interruptions, !Permissions.screen() { throw Issue("Screen recording unavailable") }
-        let process = Process(), pipe = Pipe()
-        process.executableURL = URL(filePath: CommandLine.arguments[0])
-        process.arguments = ["--child"] + (monitoring ? ["--monitor"] : interruptions ? ["--interruptions"] : [])
-        process.standardOutput = pipe
-        try process.run()
-        defer { if process.isRunning { process.terminate() } }
-        let fd = pipe.fileHandleForReading.fileDescriptor
-        guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { throw Issue("Missing receipt pipe") }
+    /// What the child says it received, read as it comes.
+    @MainActor private final class Receipts {
+        let process: Process, fd: Int32
         var data = Data()
+        init(from process: Process, _ pipe: Pipe) throws {
+            self.process = process
+            fd = pipe.fileHandleForReading.fileDescriptor
+            guard fcntl(fd, F_SETFL, O_NONBLOCK) >= 0 else { throw Issue("Missing receipt pipe") }
+        }
+        var rows: [Substring] { String(decoding: data, as: UTF8.self).split(separator: "\n") }
         func collect(_ required: Set<String>) async throws -> Set<String> {
             var rows = Set(String(decoding: data, as: UTF8.self).split(separator: "\n").map(String.init))
             if rows.isSuperset(of: required) { return rows }
@@ -193,7 +186,24 @@ private actor MonitorScript: Brain {
             } while process.isRunning && ContinuousClock.now < deadline
             throw Issue("Missing independent receipts: " + required.subtracting(rows).sorted().joined(separator: ", "))
         }
-        let ready = try await collect(["web-ready"])
+    }
+
+    private static func run() async throws {
+        guard CommandLine.arguments.contains("--fixture"), Permissions.canPost(), !WindowInput.userBusy else { throw Issue("Not available") }
+        let initial = NSEvent.mouseLocation, focus = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        print("Parent in focus at setup:", focus == getpid())
+        let monitoring = CommandLine.arguments.contains("--monitor")
+        let interruptions = CommandLine.arguments.contains("--interruptions")
+        guard !monitoring || !interruptions else { throw Issue("Choose one fixture scenario") }
+        if monitoring || interruptions, !Permissions.screen() { throw Issue("Screen recording unavailable") }
+        let process = Process(), pipe = Pipe()
+        process.executableURL = URL(filePath: CommandLine.arguments[0])
+        process.arguments = ["--child"] + (monitoring ? ["--monitor"] : interruptions ? ["--interruptions"] : [])
+        process.standardOutput = pipe
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        let receipts = try Receipts(from: process, pipe)
+        let ready = try await receipts.collect(["web-ready"])
         let pid = process.processIdentifier
         guard let raw = ready.first(where: { $0.hasPrefix("window-") }), let id = UInt32(raw.dropFirst(7)),
               let window = WindowKey.desktop().first(where: { $0.id == id && $0.pid == pid }) else { throw Issue("Missing disposable window") }
@@ -236,56 +246,8 @@ private actor MonitorScript: Brain {
                     frame.layout = .current(); frame.windows = [window]
                     return frame
                 }
-                if interruptions {
-                    let script = InterruptionScript()
-                    let agent = DirectAgent(brain: script, hands: hands, eyes: look, calm: { _, _ in }, rounds: 3, status: { state in
-                        received("Interruptions: \(state)")
-                    })
-                    agent.recoveryEyes = look
-                    agent.submit("Work on the disposable surfaces")
-                    defer { agent.cancel() }
-                    let task = agent.currentID
-                    _ = try await collect(["native-down"])
-                    let point = shot.point(90, 280)
-                    guard let raw = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
-                          let motion = NSEvent(cgEvent: raw), case .movement(let owner) = OwnerInput.read(motion), owner == pid,
-                          agent.movementTarget == pid else { throw Issue("Movement did not resolve to the disposable child") }
-                    agent.moved(in: owner)
-                    _ = try await collect(["native-up", "web-hold-mousedown", "web-changed"])
-                    guard agent.currentID == task, !hands.heldState.isEmpty else { throw Issue("Expected an active WebKit hold") }
-                    agent.submit("choose the left target")
-                    _ = try await collect(["web-hold-mouseup", "web-corrected-click"])
-                    guard agent.currentID == task, agent.busy else { throw Issue("Lost the active task") }
-                    agent.cancel(); gate.stopped = true
-                    _ = try await collect(["web-after-stop"])
-                    let rows = String(decoding: data, as: UTF8.self).split(separator: "\n")
-                    let events = rows.filter { $0.hasPrefix("native-") || $0.contains("-mouse") || $0 == "web-corrected-click" }
-                    guard events == ["native-down", "native-up", "web-hold-mousedown", "web-hold-mouseup",
-                                     "web-corrected-mousedown", "web-corrected-mouseup", "web-corrected-click"],
-                          !rows.contains(where: { $0.hasPrefix("web-stale") }), !gate.late, !gate.rejected,
-                          hands.heldState.isEmpty, !agent.busy, await script.looks == 3 else { throw Issue("Unbalanced, duplicate or stale input: \(rows)") }
-                    print("Scripted interruptions: three pictures, native and WebKit holds released, one corrected click, no stale or post-stop input.")
-                    return
-                }
-                let script = MonitorScript()
-                let agent = DirectAgent(brain: script, hands: hands, eyes: look, calm: { _, _ in }, rounds: 3, status: { state in
-                    received("Monitor: \(state)")
-                })
-                agent.vision = eyes; agent.recoveryEyes = look
-                agent.submit("Monitor disposable surfaces")
-                defer { agent.cancel() }
-                let start = Marks.now
-                while agent.busy, Marks.now - start < 47, agent.work.checks.values.first?.step.checkAt == nil {
-                    try await Task.sleep(for: .milliseconds(40))
-                }
-                let elapsed = Marks.now - start
-                guard agent.busy, elapsed > 30, elapsed < 47, await script.looks == 2 else { throw Issue("Monitor did not reach the stop check") }
-                agent.cancel(); gate.stopped = true
-                _ = try await collect(["native-changed", "web-changed", "web-modified"])
-                _ = try await collect(["after-stop"])
-                let rows = String(decoding: data, as: UTF8.self).split(separator: "\n")
-                guard rows.count(where: { $0 == "web-modified" }) == 1, !gate.late, await script.looks == 2, !agent.busy else { throw Issue("Duplicate or late action") }
-                print("Observed both changes after \(elapsed)s, two scripted looks, one WebKit click receipt and no input after stop.")
+                if interruptions { try await interrupt(hands, look: look, on: shot, pid: pid, gate, receipts) }
+                else { try await monitor(hands, eyes, look: look, gate, receipts) }
                 return
             }
             for line in [#"input {"op":"click","at":[70,240],"modifiers":"shift"}"#,
@@ -298,9 +260,63 @@ private actor MonitorScript: Brain {
                 _ = try await hands.perform(.tool(.parse(line, shot: shot)))
                 try await Task.sleep(for: .milliseconds(100))
             }
-            _ = try await collect(["modified", "wheel", "down", "bend", "dropped", "web-modified", "web-wheel"])
+            _ = try await receipts.collect(["modified", "wheel", "down", "bend", "dropped", "web-modified", "web-wheel"])
         }
         guard !moved, NSEvent.mouseLocation == initial, NSWorkspace.shared.frontmostApplication?.processIdentifier == focus else { throw Issue("Focus or hardware cursor changed") }
         print("AppKit and WebKit receipts verified; focus and hardware cursor unchanged. Active monitors: \(ScreenLayout.current().monitors.count)")
+    }
+
+    private static func interrupt(_ hands: Hands, look: @escaping @Sendable () async throws -> Shot, on shot: Shot, pid: pid_t,
+                                  _ gate: PostGate, _ receipts: Receipts) async throws {
+        let script = InterruptionScript()
+        let agent = DirectAgent(brain: script, hands: hands, eyes: look, calm: { _, _ in }, rounds: 3, status: { state in
+            received("Interruptions: \(state)")
+        })
+        agent.recoveryEyes = look
+        agent.submit("Work on the disposable surfaces")
+        defer { agent.cancel() }
+        let task = agent.currentID
+        _ = try await receipts.collect(["native-down"])
+        let point = shot.point(90, 280)
+        guard let raw = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: point, mouseButton: .left),
+              let motion = NSEvent(cgEvent: raw), case .movement(let owner) = OwnerInput.read(motion), owner == pid,
+              agent.movementTarget == pid else { throw Issue("Movement did not resolve to the disposable child") }
+        agent.moved(in: owner)
+        _ = try await receipts.collect(["native-up", "web-hold-mousedown", "web-changed"])
+        guard agent.currentID == task, !hands.heldState.isEmpty else { throw Issue("Expected an active WebKit hold") }
+        agent.submit("choose the left target")
+        _ = try await receipts.collect(["web-hold-mouseup", "web-corrected-click"])
+        guard agent.currentID == task, agent.busy else { throw Issue("Lost the active task") }
+        agent.cancel(); gate.stopped = true
+        _ = try await receipts.collect(["web-after-stop"])
+        let rows = receipts.rows
+        let events = rows.filter { $0.hasPrefix("native-") || $0.contains("-mouse") || $0 == "web-corrected-click" }
+        guard events == ["native-down", "native-up", "web-hold-mousedown", "web-hold-mouseup",
+                         "web-corrected-mousedown", "web-corrected-mouseup", "web-corrected-click"],
+              !rows.contains(where: { $0.hasPrefix("web-stale") }), !gate.late, !gate.rejected,
+              hands.heldState.isEmpty, !agent.busy, await script.looks == 3 else { throw Issue("Unbalanced, duplicate or stale input: \(rows)") }
+        print("Scripted interruptions: three pictures, native and WebKit holds released, one corrected click, no stale or post-stop input.")
+    }
+
+    private static func monitor(_ hands: Hands, _ eyes: Eyes, look: @escaping @Sendable () async throws -> Shot, _ gate: PostGate, _ receipts: Receipts) async throws {
+        let script = MonitorScript()
+        let agent = DirectAgent(brain: script, hands: hands, eyes: look, calm: { _, _ in }, rounds: 3, status: { state in
+            received("Monitor: \(state)")
+        })
+        agent.vision = eyes; agent.recoveryEyes = look
+        agent.submit("Monitor disposable surfaces")
+        defer { agent.cancel() }
+        let start = Marks.now
+        while agent.busy, Marks.now - start < 47, agent.work.checks.values.first?.step.checkAt == nil {
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        let elapsed = Marks.now - start
+        guard agent.busy, elapsed > 30, elapsed < 47, await script.looks == 2 else { throw Issue("Monitor did not reach the stop check") }
+        agent.cancel(); gate.stopped = true
+        _ = try await receipts.collect(["native-changed", "web-changed", "web-modified"])
+        _ = try await receipts.collect(["after-stop"])
+        let rows = receipts.rows
+        guard rows.count(where: { $0 == "web-modified" }) == 1, !gate.late, await script.looks == 2, !agent.busy else { throw Issue("Duplicate or late action") }
+        print("Observed both changes after \(elapsed)s, two scripted looks, one WebKit click receipt and no input after stop.")
     }
 }

@@ -13,7 +13,7 @@ How Skynoob works inside, how to build and release it, and what has been measure
 
 ## How a request runs
 
-`DirectAgent` in `Direct.swift` is the loop. Speech, screenshots, model calls and actions overlap, so work can start before the sentence ends.
+`DirectAgent` is the loop. `Direct.swift` holds what it knows; `DirectHearing`, `DirectTasks`, `DirectPlans`, `DirectRun`, `DirectSteps` and `DirectEnding` each hold one part of what it does. Speech, screenshots, model calls and actions overlap, so work can start before the sentence ends.
 
 1. **Hear.** The Mac's dictation engine revises its words about every 300 ms. A pause puts the whole request to the model; the answer is only acted on once the words have really stopped.
 2. **Look.** `Eyes` takes the newest frame of a screen stream. `WindowControls` lists the buttons and fields the Mac can name.

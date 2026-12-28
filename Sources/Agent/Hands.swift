@@ -211,156 +211,15 @@ import ApplicationServices
         }
         let token = input.epoch
         switch move {
-        case .hover(let raw):
-            let point = raw.whole
-            let (found, element, _) = try find(point)
-            guard let aim = found else { throw Issue("its own cursor cannot hover there") }
-            if input.aim != nil { try input.begin(aim) }
-            // Arrive with a little movement: pages react to the cursor moving, not to where it sits.
-            for offset in [6, 3, 1, 0] {
-                guard Reach.mouse(.mouseMoved, CGPoint(x: point.x - CGFloat(offset), y: point.y), to: aim, flags: input.flags) else {
-                    throw Issue("its own cursor is unavailable on this macOS")
-                }
-                try await pause(0.012)
-                try input.check(token)
-            }
-            if input.aim != nil { return "hovering" }
-            resting = Task { [weak self] in
-                var nudge: CGFloat = 1
-                for _ in 0..<30 {
-                    try? await Task.sleep(for: .milliseconds(400))
-                    guard !Task.isCancelled, let self else { return }
-                    _ = Reach.mouse(.mouseMoved, CGPoint(x: point.x + nudge, y: point.y), to: aim)
-                    if !self.previewing { self.pointer.show(at: point) }
-                    nudge = -nudge
-                }
-            }
-            return "hovering\(what(element)) in \(name(aim.pid))"
-        case .click(let raw, let right, let count):
-            var point = raw.whole, shifted = ""
-            if snap, let better = Snap.nearby(point) {
-                shifted = " (the point given, \(Int(point.x)),\(Int(point.y)), was on nothing; moved \(Int(hypot(better.x - point.x, better.y - point.y))) points onto the one control beside it)"
-                point = better
-            }
-            let (aim, element, hosted) = try find(point)
-            if let hosted {
-                let destination = "\(what(element)) in \(name(hosted.pid))"
-                if let delivery = try hosted.click(right: right, count: count) {
-                    pointer.press(); pointer.release()
-                    target = hosted.pid
-                    let gesture = right ? "right-click" : count == 2 ? "double-click" : "click"
-                    let check = delivery == .unconfirmed ? "; no reply from the control, check the next picture" : ""
-                    return "sent a \(gesture)" + destination + shifted + check
-                }
-            }
-            if pressable(element, aim: aim), let element {
-                let action = right ? "AXShowMenu" : "AXPress"
-                if let taker = Reach.taker(of: action, at: point, from: element) {
-                    let before = right ? nil : Reach.isOn(taker), result = AXUIElementPerformAction(taker, action as CFString)
-                    // A lost reply does not mean nothing happened. A click sent after it could undo the press.
-                    if [.success, .cannotComplete, .attributeUnsupported].contains(result) {
-                        pointer.press(); pointer.release()
-                        target = Reach.owner(taker)
-                        var after = before == nil ? nil : Reach.isOn(taker)
-                        for _ in 0..<4 where before != nil && after == before {
-                            try await pause(0.04)
-                            after = Reach.isOn(taker)
-                        }
-                        return "pressed\(what(taker)) in \(name(Reach.owner(taker)))" + shifted + Reach.change(from: before, to: after)
-                            + (result == .success ? "" : "; no reply from the control, check the next picture")
-                    }
-                }
-            }
-            guard let aim else { throw Issue("its own cursor cannot reach that, so nothing was clicked") }
-            let place = what(element), before = proofs && !right && count == 1 ? Reach.choice(element) : nil
-            _ = try await gesture([point], right: right, count: count, target: aim)
-            clicked = (aim.pid, point)
-            guard let before else { return "clicked\(place) in \(name(aim.pid))" + shifted }
-            // The app takes the click in its own time. A page that is replaced by it has nothing left to read.
-            var after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
-            for _ in 0..<5 where after == before.on && !(before.row && before.on) {
-                try await pause(0.03)
-                after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
-            }
-            return "clicked\(place) in \(name(aim.pid))" + shifted + Reach.change(from: before.on, to: after, row: before.row)
+        case .hover(let raw): return try await hover(raw, token: token)
+        case .click(let raw, let right, let count): return try await click(raw, right: right, count: count)
         case .drag(let start, let finish): return try await gesture([start.whole, finish.whole])
         case .type(let text): return try await typist()(text)
-        case .key(let keys):
-            guard let combo = KeyCombo(keys) else { throw Issue("unknown key “\(keys)”") }
-            guard let pid = keyboard else { throw Issue("no app to send the key to") }
-            target = pid
-            if input.aim == nil, combo == KeyCombo("select_all"), let editor = HostedControl.editor(in: pid) {
-                try HostedControl.selectAll(in: editor)
-                return "selected the text in \(name(pid))"
-            }
-            let background = !combo.flags.isEmpty && NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
-            try Reach.key(combo.code, combo.flags.union(input.flags), to: pid, window: input.aim?.window)
-            // A shortcut needs a moment to be taken in: a character typed in the same instant can be lost or read as part of it.
-            if !combo.flags.isEmpty { try await gap(0.04) }
-            return "sent to \(name(pid))" + (background ? " in the background; check the next picture because the app may ignore shortcuts there" : "")
-        case .scroll(let raw, let dx, let dy):
-            let point = raw.whole
-            let (found, _, hosted) = try find(point)
-            guard let aim = found else { throw Issue("its own cursor cannot scroll that") }
-            let x = Int32(-dx.signum() * Move.pointsPerNotch), y = Int32(-dy.signum() * Move.pointsPerNotch)
-            let ticks = max(min(max(abs(dx), abs(dy)), 30), 1)
-            if try hosted?.scroll(dx: -Int(x) * ticks, dy: -Int(y) * ticks) == true {
-                target = aim.pid
-                return "scrolled in \(name(aim.pid))"
-            }
-            for tick in 1...ticks {
-                guard Reach.wheel(point, to: aim, dx: x, dy: y) else { throw Issue("its own cursor is unavailable on this macOS") }
-                if tick < ticks { try await pause(0.008) } else { try await gap(0.008) }
-                try input.check(token)
-            }
-            return "scrolled in \(name(aim.pid))"
-        case .glide(let raw, let dx, let dy):
-            let point = raw.whole
-            let (found, _, hosted) = try find(point)
-            guard let aim = found else { throw Issue("its own cursor cannot scroll that") }
-            if input.aim != nil { try input.begin(aim) }
-            if input.aim == nil, try hosted?.scroll(dx: dx, dy: dy) == true {
-                target = aim.pid
-                return "scrolled in \(name(aim.pid))"
-            }
-            // The whole distance in small moves, the way a trackpad sends it, so the app scrolls exactly that far.
-            let moves = max(1, min(60, max(abs(dx), abs(dy)) / 48))
-            for index in 1...moves {
-                let x = dx * index / moves - dx * (index - 1) / moves, y = dy * index / moves - dy * (index - 1) / moves
-                guard Reach.wheel(point, to: aim, dx: Int32(-x), dy: Int32(-y), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
-                if index < moves { try await pause(0.006) } else { try await gap(0.006) }
-                try input.check(token)
-            }
-            return "scrolled in \(name(aim.pid))"
-        case .openURL(let url):
-            target = nil
-            if let app = NSWorkspace.shared.urlForApplication(toOpen: url) { opening = { $0.bundleURL == app } }
-            defer { if token == input.epoch { opening = nil } }
-            guard let taker = try? await Self.open(address: url) else { throw Issue("could not open “\(url.absoluteString.prefix(80))”") }
-            try input.check(token)
-            target = taker
-            return "opened"
-        case .openApp(let name):
-            let apps = InstalledApp.catalog
-            target = nil
-            func launch(_ app: InstalledApp) async throws -> String {
-                opening = { $0.bundleURL == app.url }
-                let pid = try await Self.open(app.url)
-                try input.check(token)
-                target = pid
-                return "opened \(app.name)"
-            }
-            defer { if token == input.epoch { opening = nil } }
-            if let exact = apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return try await launch(exact) }
-            opening = { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
-            let launched = await Self.launch(name)
-            try input.check(token)
-            if launched { destinationPID = target; return "opened" }
-            // A short spoken name such as “Chrome” for “Google Chrome”.
-            guard let close = apps.filter({ $0.name.localizedCaseInsensitiveContains(name) }).min(by: { $0.name.count < $1.name.count }) else {
-                throw Issue("no app named “\(name)”. Installed: “" + apps.map(\.name).prefix(150).joined(separator: ", ") + "”")
-            }
-            return try await launch(close)
+        case .key(let keys): return try await press(keys)
+        case .scroll(let raw, let dx, let dy): return try await notch(raw, dx: dx, dy: dy, token: token)
+        case .glide(let raw, let dx, let dy): return try await glide(raw, dx: dx, dy: dy, token: token)
+        case .openURL(let url): return try await visit(url, token: token)
+        case .openApp(let name): return try await openApp(name, token: token)
         case .wait(let seconds):
             try await Task.sleep(for: .milliseconds(Int(seconds * 1000)))
             return "waited"
@@ -374,6 +233,168 @@ import ApplicationServices
         case .unread: throw Issue("that is not a whole command")
         case .confirm, .done: return "done"
         }
+    }
+
+    private func hover(_ raw: CGPoint, token: Int) async throws -> String {
+        let point = raw.whole
+        let (found, element, _) = try find(point)
+        guard let aim = found else { throw Issue("its own cursor cannot hover there") }
+        if input.aim != nil { try input.begin(aim) }
+        // Arrive with a little movement: pages react to the cursor moving, not to where it sits.
+        for offset in [6, 3, 1, 0] {
+            guard Reach.mouse(.mouseMoved, CGPoint(x: point.x - CGFloat(offset), y: point.y), to: aim, flags: input.flags) else {
+                throw Issue("its own cursor is unavailable on this macOS")
+            }
+            try await pause(0.012)
+            try input.check(token)
+        }
+        if input.aim != nil { return "hovering" }
+        resting = Task { [weak self] in
+            var nudge: CGFloat = 1
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .milliseconds(400))
+                guard !Task.isCancelled, let self else { return }
+                _ = Reach.mouse(.mouseMoved, CGPoint(x: point.x + nudge, y: point.y), to: aim)
+                if !self.previewing { self.pointer.show(at: point) }
+                nudge = -nudge
+            }
+        }
+        return "hovering\(what(element)) in \(name(aim.pid))"
+    }
+
+    private func click(_ raw: CGPoint, right: Bool, count: Int) async throws -> String {
+        var point = raw.whole, shifted = ""
+        if snap, let better = Snap.nearby(point) {
+            shifted = " (the point given, \(Int(point.x)),\(Int(point.y)), was on nothing; moved \(Int(hypot(better.x - point.x, better.y - point.y))) points onto the one control beside it)"
+            point = better
+        }
+        let (aim, element, hosted) = try find(point)
+        if let hosted {
+            let destination = "\(what(element)) in \(name(hosted.pid))"
+            if let delivery = try hosted.click(right: right, count: count) {
+                pointer.press(); pointer.release()
+                target = hosted.pid
+                let gesture = right ? "right-click" : count == 2 ? "double-click" : "click"
+                let check = delivery == .unconfirmed ? "; no reply from the control, check the next picture" : ""
+                return "sent a \(gesture)" + destination + shifted + check
+            }
+        }
+        if pressable(element, aim: aim), let element {
+            let action = right ? "AXShowMenu" : "AXPress"
+            if let taker = Reach.taker(of: action, at: point, from: element) {
+                let before = right ? nil : Reach.isOn(taker), result = AXUIElementPerformAction(taker, action as CFString)
+                // A lost reply does not mean nothing happened. A click sent after it could undo the press.
+                if [.success, .cannotComplete, .attributeUnsupported].contains(result) {
+                    pointer.press(); pointer.release()
+                    target = Reach.owner(taker)
+                    var after = before == nil ? nil : Reach.isOn(taker)
+                    for _ in 0..<4 where before != nil && after == before {
+                        try await pause(0.04)
+                        after = Reach.isOn(taker)
+                    }
+                    return "pressed\(what(taker)) in \(name(Reach.owner(taker)))" + shifted + Reach.change(from: before, to: after)
+                        + (result == .success ? "" : "; no reply from the control, check the next picture")
+                }
+            }
+        }
+        guard let aim else { throw Issue("its own cursor cannot reach that, so nothing was clicked") }
+        let place = what(element), before = proofs && !right && count == 1 ? Reach.choice(element) : nil
+        _ = try await gesture([point], right: right, count: count, target: aim)
+        clicked = (aim.pid, point)
+        guard let before else { return "clicked\(place) in \(name(aim.pid))" + shifted }
+        // The app takes the click in its own time. A page that is replaced by it has nothing left to read.
+        var after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
+        for _ in 0..<5 where after == before.on && !(before.row && before.on) {
+            try await pause(0.03)
+            after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
+        }
+        return "clicked\(place) in \(name(aim.pid))" + shifted + Reach.change(from: before.on, to: after, row: before.row)
+    }
+
+    private func press(_ keys: String) async throws -> String {
+        guard let combo = KeyCombo(keys) else { throw Issue("unknown key “\(keys)”") }
+        guard let pid = keyboard else { throw Issue("no app to send the key to") }
+        target = pid
+        if input.aim == nil, combo == KeyCombo("select_all"), let editor = HostedControl.editor(in: pid) {
+            try HostedControl.selectAll(in: editor)
+            return "selected the text in \(name(pid))"
+        }
+        let background = !combo.flags.isEmpty && NSWorkspace.shared.frontmostApplication?.processIdentifier != pid
+        try Reach.key(combo.code, combo.flags.union(input.flags), to: pid, window: input.aim?.window)
+        // A shortcut needs a moment to be taken in: a character typed in the same instant can be lost or read as part of it.
+        if !combo.flags.isEmpty { try await gap(0.04) }
+        return "sent to \(name(pid))" + (background ? " in the background; check the next picture because the app may ignore shortcuts there" : "")
+    }
+
+    private func notch(_ raw: CGPoint, dx: Int, dy: Int, token: Int) async throws -> String {
+        let point = raw.whole
+        let (found, _, hosted) = try find(point)
+        guard let aim = found else { throw Issue("its own cursor cannot scroll that") }
+        let x = Int32(-dx.signum() * Move.pointsPerNotch), y = Int32(-dy.signum() * Move.pointsPerNotch)
+        let ticks = max(min(max(abs(dx), abs(dy)), 30), 1)
+        if try hosted?.scroll(dx: -Int(x) * ticks, dy: -Int(y) * ticks) == true {
+            target = aim.pid
+            return "scrolled in \(name(aim.pid))"
+        }
+        for tick in 1...ticks {
+            guard Reach.wheel(point, to: aim, dx: x, dy: y) else { throw Issue("its own cursor is unavailable on this macOS") }
+            if tick < ticks { try await pause(0.008) } else { try await gap(0.008) }
+            try input.check(token)
+        }
+        return "scrolled in \(name(aim.pid))"
+    }
+
+    private func glide(_ raw: CGPoint, dx: Int, dy: Int, token: Int) async throws -> String {
+        let point = raw.whole
+        let (found, _, hosted) = try find(point)
+        guard let aim = found else { throw Issue("its own cursor cannot scroll that") }
+        if input.aim != nil { try input.begin(aim) }
+        if input.aim == nil, try hosted?.scroll(dx: dx, dy: dy) == true {
+            target = aim.pid
+            return "scrolled in \(name(aim.pid))"
+        }
+        // The whole distance in small moves, the way a trackpad sends it, so the app scrolls exactly that far.
+        let moves = max(1, min(60, max(abs(dx), abs(dy)) / 48))
+        for index in 1...moves {
+            let x = dx * index / moves - dx * (index - 1) / moves, y = dy * index / moves - dy * (index - 1) / moves
+            guard Reach.wheel(point, to: aim, dx: Int32(-x), dy: Int32(-y), flags: input.flags) else { throw Issue("its own cursor is unavailable on this macOS") }
+            if index < moves { try await pause(0.006) } else { try await gap(0.006) }
+            try input.check(token)
+        }
+        return "scrolled in \(name(aim.pid))"
+    }
+
+    private func visit(_ url: URL, token: Int) async throws -> String {
+        target = nil
+        if let app = NSWorkspace.shared.urlForApplication(toOpen: url) { opening = { $0.bundleURL == app } }
+        defer { if token == input.epoch { opening = nil } }
+        guard let taker = try? await Self.open(address: url) else { throw Issue("could not open “\(url.absoluteString.prefix(80))”") }
+        try input.check(token)
+        target = taker
+        return "opened"
+    }
+
+    private func openApp(_ name: String, token: Int) async throws -> String {
+        let apps = InstalledApp.catalog
+        target = nil
+        func launch(_ app: InstalledApp) async throws -> String {
+            opening = { $0.bundleURL == app.url }
+            let pid = try await Self.open(app.url)
+            try input.check(token)
+            target = pid
+            return "opened \(app.name)"
+        }
+        defer { if token == input.epoch { opening = nil } }
+        if let exact = apps.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return try await launch(exact) }
+        opening = { $0.localizedName?.caseInsensitiveCompare(name) == .orderedSame }
+        let launched = await Self.launch(name)
+        try input.check(token)
+        if launched { destinationPID = target; return "opened" }
+        // A short spoken name such as “Chrome” for “Google Chrome”.
+        guard let close = apps.filter({ $0.name.localizedCaseInsensitiveContains(name) }).min(by: { $0.name.count < $1.name.count }) else {
+            throw Issue("no app named “\(name)”. Installed: “" + apps.map(\.name).prefix(150).joined(separator: ", ") + "”")
+        }
+        return try await launch(close)
     }
 
     private static func launch(_ name: String) async -> Bool {

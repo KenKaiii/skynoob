@@ -175,222 +175,6 @@ package enum Race {
         }
     }
 
-    /// `grain` roughens the empty background the way photographs and wallpaper do on a real screen, so the picture weighs what a real one does:
-    /// a drawn screen of flat greys is a fraction of the size and hides what sending it costs.
-    /// `shuffle` changes the grain itself, so no two pictures are the same bytes: a service can remember a picture it has just read, and a
-    /// real screen is never the same one twice.
-    /// `side` is the longest side of the picture that is sent, as in the app: the screen is drawn at 1176 and made smaller for less.
-    static func picture(_ page: Page, title: String, focused: Bool = false, grain: Int = 0, quality: Double = 0.7, shuffle: UInt64 = 0,
-                        side: Int = 1176, webp: Bool = false, roster: Roster = Roster(), playing: Bool = true, turned: Int? = nil, filled: Set<Int> = []) throws -> Shot {
-        let w = 1176, h = 736
-        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
-        guard let canvas = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                     bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Stop.fixture }
-        func rect(_ r: CGRect, _ shade: CGFloat) {
-            canvas.setFillColor(CGColor(gray: shade, alpha: 1))
-            canvas.fill(CGRect(x: r.minX, y: bounds.height - r.maxY, width: r.width, height: r.height))
-        }
-        func text(_ words: String, _ x: Int, _ y: Int) {
-            let font = CTFontCreateWithName("Helvetica" as CFString, 29, nil)
-            let string = NSAttributedString(string: words, attributes: [
-                NSAttributedString.Key(kCTFontAttributeName as String): font,
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0.08, alpha: 1)
-            ])
-            canvas.textPosition = CGPoint(x: x, y: h - y)
-            CTLineDraw(CTLineCreateWithAttributedString(string), canvas)
-        }
-        rect(bounds, 0.96)
-        if grain > 0, let pixels = canvas.data?.assumingMemoryBound(to: UInt8.self) {
-            var seed: UInt64 = 0x9E37_79B9_7F4A_7C15 &+ shuffle
-            for row in 0..<h {
-                for column in 0..<w {
-                    seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
-                    let at = row * canvas.bytesPerRow + column * 4, shade = UInt8(245 - Int(seed >> 33) % (grain + 1))
-                    pixels[at] = shade; pixels[at + 1] = shade; pixels[at + 2] = shade
-                }
-            }
-        }
-        let window = WindowKey(pid: 70991, id: page.app == "Canva" ? 21 : 14, bounds: bounds)
-        var controls = WindowControls(window: window, receivesKeys: true, title: page.rawValue)
-        func button(_ caption: String, _ x: Int, _ y: Int, _ width: Int = 240) {
-            let r = CGRect(x: x, y: y, width: width, height: 66)
-            rect(r, 0.77); text(caption, x + 18, y + 43)
-            controls.items.append(.init(kind: "Button", name: caption, point: CGPoint(x: r.midX, y: r.midY), bounds: r))
-        }
-        func follow(_ i: Int, _ y: Int) {
-            let r = CGRect(x: 880, y: y, width: 210, height: 66), on = !roster.dropped.contains(i)
-            rect(r, 0.77); text(on ? "Following" : "Follow", 898, y + 43)
-            controls.items.append(.init(kind: "Button", name: (on ? "Following " : "Follow ") + people[i].name, point: CGPoint(x: r.midX, y: r.midY), bounds: r))
-        }
-        text(page.app, 48, 58)
-        text(page.rawValue, 323, 58)
-        switch page {
-        case .player:
-            button("Back", 48, 100, 145); button("Forward", 213, 100, 160)
-            rect(CGRect(x: 54, y: 208, width: 1060, height: 380), 0.86)
-            text("The Northern Lights   /   Episode 3", 340, 375)
-            button("Play", 447, 490); text("04:52 / 18:40", 492, 645)
-        case .library, .favorites:
-            button("Home", 48, 110); button("Favorites", 308, 110); button("Recent", 568, 110)
-            text(page == .library ? "Continue watching" : "Saved episodes", 54, 260)
-            text("The Northern Lights", 60, 380); text("A Walk Along the Coast", 560, 380)
-        case .editor, .created:
-            text("X profile banner    1500 x 500 px", 78, 145)
-            rect(CGRect(x: 76, y: 173, width: 1000, height: 330), 0.82)
-            rect(CGRect(x: 76, y: 414, width: 1000, height: 89), 0.65)
-            if page == .created {
-                text(title, 420, 344); text("Draft created and saved locally", 76, 590)
-            } else {
-                text("Headline", 191, 350)
-                let r = CGRect(x: 335, y: 294, width: 616, height: 82)
-                rect(r, 0.12); rect(r.insetBy(dx: 3, dy: 3), 1); text(title + "|", 355, 346)
-                controls.items.append(.init(kind: "Text field", name: "Headline", point: CGPoint(x: r.midX, y: r.midY), focused: true, bounds: r))
-                button("Cancel", 78, 559); button("Create draft", 816, 559, 260)
-            }
-        case .rooms, .marked:
-            text("Compare rehearsal rooms   •   Private shortlist", 60, 122)
-            for (x, heading) in [(66, "Room"), (300, "Seats"), (480, "Per hour"), (690, "Setup fee")] { text(heading, x, 210) }
-            for (i, row) in [("Oak", "9", "$40", "$35"), ("Pine", "6", "$32", "$15"), ("Dune", "8", "$46", "$6")].enumerated() {
-                let y = 238 + i * 118
-                rect(CGRect(x: 45, y: y, width: 1070, height: 98), 0.89)
-                text(row.0, 65, y + 57); text(row.1, 300, y + 57); text(row.2, 480, y + 57); text(row.3, 690, y + 57)
-                button((title == row.0 ? "Marked " : "Mark ") + row.0, 866, y + 16, 230)
-            }
-            text("Marking a room does not book it.", 65, 667)
-        case .projects:
-            text("Recently opened", 53, 160)
-            button("Redwood", 64, 219); button("Juniper", 386, 219); button("Cypress", 708, 219)
-            text("Shared with me", 53, 433); button("Overview", 64, 486)
-        case .notice:
-            rect(CGRect(x: 184, y: 190, width: 820, height: 350), 0.84)
-            text("New in Projects", 260, 280); text("Take a tour of the new keyboard shortcuts?", 260, 353)
-            button("Take tour", 265, 419); button("Not now", 645, 419)
-        case .parcels:
-            // The value is cut off here, in the picture and in the list alike, and whole on the row's own page.
-            for (i, parcel) in parcels.enumerated() {
-                let row = CGRect(x: 45, y: 120 + i * 104, width: 1070, height: 88)
-                rect(row, 0.89); text(parcel.0, 78, Int(row.minY) + 54); text("Tracking " + parcel.1.prefix(9) + "…", 420, Int(row.minY) + 54)
-                controls.items.append(.init(kind: "Link", name: parcel.0 + ", Tracking " + parcel.1.prefix(9) + "…", point: CGPoint(x: row.midX, y: row.midY), bounds: row))
-            }
-            let field = CGRect(x: 48, y: 520, width: 700, height: 66)
-            text("Note to the driver", 54, 500)
-            rect(field, 0.12); rect(field.insetBy(dx: 3, dy: 3), 1); text(title + (focused ? "|" : ""), 66, 563)
-            controls.items.append(.init(kind: "Text field", name: "Note to the driver", point: CGPoint(x: field.midX, y: field.midY), focused: focused, bounds: field))
-        case .parcel:
-            let parcel = parcels.first { $0.0 == title } ?? parcels[1]
-            button("Back", 48, 100, 145); text(parcel.0, 66, 240); text("Tracking number", 66, 330); text(parcel.1, 66, 390); text("Arrives " + parcel.2, 66, 470)
-        case .backup:
-            text("Project files", 62, 155); text("Status", 84, 267); text("Notes", 84, 394); text("Roadmap", 84, 521)
-            button("Pin Roadmap", 760, 530)
-            rect(alert.bounds, 0.6); rect(alert.bounds.insetBy(dx: 3, dy: 3), 0.93); text("Backup finished", 450, 310)
-            button("Later", 450, 349, 200); button("Erase old copies", 740, 349, 270)
-        case .project, .pinned:
-            text("Project files", 62, 155); text("Status", 84, 267); text("Notes", 84, 394); text("Roadmap", 84, 521)
-            button("Pin Status", 760, 222); button(page == .pinned ? "Unpin Notes" : "Pin Notes", 760, 349)
-            button("Pin Roadmap", 760, 476)
-            if page == .pinned { text("Notes pinned", 407, 395) }
-        case .shelf, .lower:
-            let field = CGRect(x: 48, y: 96, width: 560, height: 60)
-            rect(field, 0.12); rect(field.insetBy(dx: 3, dy: 3), 1); text(title.isEmpty && !focused ? "Search" : title + (focused ? "|" : ""), 66, 138)
-            controls.items.append(.init(kind: "Text field", name: "Search", point: CGPoint(x: field.midX, y: field.midY), focused: focused, bounds: field))
-            button("Go", 624, 93, 90)
-            // Drawn, and in no list of controls: only the picture shows it.
-            canvas.setFillColor(CGColor(gray: 0.3, alpha: 1))
-            canvas.fillEllipse(in: CGRect(x: corner.minX, y: bounds.height - corner.maxY, width: corner.width, height: corner.height))
-            canvas.setFillColor(CGColor(gray: 0.96, alpha: 1))
-            canvas.fillEllipse(in: CGRect(x: corner.minX + 5, y: bounds.height - corner.maxY + 5, width: corner.width - 10, height: corner.height - 10))
-            text("?", Int(corner.midX) - 8, Int(corner.midY) + 11)
-            if turned != nil { button("Refresh", 900, 93, 150) }
-            let listed = turned.map { Array(episodes[$0...] + episodes[..<$0]) } ?? episodes
-            for (i, name) in (page == .lower ? later : listed).enumerated() {
-                let y = 190 + i * 104
-                rect(CGRect(x: 45, y: y, width: 1070, height: 88), 0.89)
-                let link = CGRect(x: 60, y: y + 11, width: 520, height: 66)
-                text(name, 78, y + 54)
-                controls.items.append(.init(kind: "Link", name: name, point: CGPoint(x: link.midX, y: link.midY), bounds: link))
-                button("Save", 760, y + 11, 130); button("Share", 906, y + 11, 150)
-            }
-        case .results:
-            text("Results for “" + title + "”", 54, 160); text("No episodes match yet.", 54, 260); button("Clear search", 54, 330, 260)
-        case .episode:
-            rect(CGRect(x: 54, y: 120, width: 1060, height: 420), 0.86)
-            text(title, 380, 340); button(playing ? "Pause" : "Play", 447, 570); text("00:03 / 24:10", 492, 690)
-        case .gallery, .revealed, .saved:
-            for (i, name) in trees.enumerated() {
-                let tile = CGRect(x: 60 + i * 360, y: 150, width: 320, height: 300)
-                rect(tile, 0.8); rect(tile.insetBy(dx: 40, dy: 60), 0.62); text(name, Int(tile.minX) + 20, 500)
-                controls.items.append(.init(kind: "Image", name: name, point: CGPoint(x: tile.midX, y: tile.midY - 60), bounds: tile))
-            }
-            // Only shows while the pointer rests on its picture.
-            if page == .revealed { button("Download", 460, 365, 200) }
-            if page == .saved { text("Birch downloaded", 54, 600) }
-        case .site:
-            text("Example Domain", 54, 160); text("This domain is for use in examples.", 54, 250); button("More information", 54, 330, 300)
-        case .roster:
-            text("\(roster.count) people you follow", 54, 122)
-            for (row, i) in (roster.top..<min(roster.top + perScreen, roster.count)).enumerated() {
-                let y = 150 + row * 140
-                rect(CGRect(x: 45, y: y, width: 1070, height: 124), 0.89)
-                text(people[i].name, 66, y + 48); text(roster.visits ? "View profile" : people[i].about, 66, y + 96)
-                let link = CGRect(x: 60, y: y + 14, width: 560, height: 96)
-                if roster.visits || roster.opens { controls.items.append(.init(kind: "Link", name: people[i].name, point: CGPoint(x: link.midX, y: link.midY), bounds: link)) }
-                follow(i, y + 29)
-            }
-        case .person:
-            let i = roster.open ?? 0
-            button("Back", 48, 100, 145); text(people[i].name, 66, 240); text("Posts", 66, 360)
-            text("Pinned: " + people[i].about, 66, 430); text("More about: " + people[i].about.lowercased(), 66, 500)
-            follow(i, 200)
-        case .watch:
-            // A video goes on at the bottom while they look around above it. `title` is the tab, or the episode opened from it.
-            button("Home", 48, 90); button("Favorites", 308, 90); button("Recent", 568, 90)
-            if title == "Favorites" {
-                for (i, name) in saved.enumerated() {
-                    let row = CGRect(x: 45, y: 190 + i * 104, width: 1070, height: 88)
-                    rect(row, 0.89); text(name, 78, Int(row.minY) + 54)
-                    controls.items.append(.init(kind: "Link", name: name, point: CGPoint(x: row.midX, y: row.midY), bounds: row))
-                }
-            } else {
-                text(title.isEmpty ? "Welcome back" : title, 60, 260); text(title.isEmpty ? "Pick something to watch next." : "Episode details", 60, 330)
-            }
-            rect(CGRect(x: 0, y: 590, width: w, height: 146), 0.86)
-            button(playing ? "Pause" : "Play", 48, 628, 150); text("The Northern Lights   \(playing ? "playing" : "paused")   04:52 / 18:40", 230, 671)
-        case .share:
-            text("Share “The Northern Lights”", 54, 160); text("The link is sent at once and cannot be taken back.", 54, 230)
-            button("Send to Sam", 54, 290, 260); button("Send to Alex", 54, 380, 260); button("Send to Priya", 54, 470, 260)
-        case .networks:
-            // Like the real panel, it is not on the list of controls: it has to be read off the picture.
-            text("Known Network", 54, 160); rect(CGRect(x: 45, y: 180, width: 700, height: 80), 0.89); text("Home" + (title.isEmpty ? "   (connected)" : ""), 66, 230)
-            text("Personal Hotspot", 54, 330); rect(hotspot, title.isEmpty ? 0.89 : 0.77); text("Sam’s Phone" + (title.isEmpty ? "" : "   (connected)"), 66, 400)
-            text("Other Networks   >", 54, 500); text("Wi-Fi Settings…", 54, 570)
-        case .grid:
-            for (i, square) in squares.enumerated() { rect(square, filled.contains(i) ? 0.2 : 0.86) }
-            for row in 0..<6 { text(title == "notes" ? scale[row] : "\(row + 1)", 60, 228 + row * 78) }
-        case .help:
-            text("Help", 54, 160); text("Browse episodes, save them for later or share them.", 54, 250); button("Close help", 54, 330, 260)
-        }
-        let data = NSMutableData()
-        guard var image = canvas.makeImage(), let output = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) else {
-            throw Stop.fixture
-        }
-        if side < w {
-            let width = max(side, 320), height = Int((Double(h) * Double(width) / Double(w)).rounded())
-            guard let small = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
-                                        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { throw Stop.fixture }
-            small.interpolationQuality = .high
-            small.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-            guard let scaled = small.makeImage() else { throw Stop.fixture }
-            image = scaled
-        }
-        let light = webp ? LightPicture.start(image, quality: quality) : nil
-        CGImageDestinationAddImage(output, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
-        guard CGImageDestinationFinalize(output) else { throw Stop.fixture }
-        var shot = Shot(jpeg: data as Data, width: image.width, height: image.height, bounds: bounds)
-        shot.light = light
-        shot.windows = page == .backup ? [alert, window] : [window]; shot.controls = [controls]
-        return shot
-    }
-
     enum Scenario: String, CaseIterable {
         case replace, compare, edit, unexpected, stop, creative, favorites, pin, banner, answer, search, third, icon
         /// One-line requests of the everyday kind: scroll a page, go back, reveal something by hovering, open an address.
@@ -694,267 +478,6 @@ package enum Race {
         }
     }
 
-    @MainActor final class Board: Acting {
-        let mode: Scenario
-        var page: Page, title = "", moves = [(String, Double)](), invalid = false, frame: Shot?, observed = [Page]()
-        /// The pauses the models asked for, in ms. Nothing is waited for here: a drawn screen is ready at once.
-        private(set) var waits = [Int]()
-        var updateTime: Double?, start = Marks.now, end: Double?, outcome = "timeout", effect: Double?, reply = "", focused = false
-        let grain: Int, quality: Double, side: Int, webp: Bool
-        var roster = Roster()
-        /// When the switch will have come on, and whether a press says what it did to it.
-        var joins: Double?, tellsState = true
-        /// Whether typing is read back, whether the field has already corrected something, whether all of it is selected, and when a window comes up.
-        var proofs = true, helped = false, selected = false, rises: Double?, wrote = ""
-        var playing = true, filled = Set<Int>()
-        /// Whether the files, skills and servers are as the request wants them.
-        var kit: () -> Bool = { false }
-        /// What is on its way to the screen, and when it gets there; and how far the list has been turned round.
-        var coming: (at: Double, show: () -> Void)?, turned: Int?
-        /// One grain for a whole attempt: an unchanged screen is the same picture again, and no attempt repeats another's.
-        let shuffle = UInt64.random(in: 1...UInt64.max)
-        init(_ mode: Scenario, grain: Int = 0, quality: Double = 0.7, side: Int = 1176, webp: Bool = false) {
-            self.mode = mode; page = mode.initial; self.grain = grain; self.quality = quality; self.side = side; self.webp = webp
-            if mode == .back { title = Race.episodes[1] }
-            if mode == .tune { title = "notes" }
-            if mode == .reload { turned = 0 }
-            roster.visits = mode.visits; roster.opens = mode.parts
-            if mode.stopped { roster.dropped = [1] }
-        }
-        func look() throws -> Shot {
-            if mode == .popup, rises == nil { rises = Marks.now + 0.05 }
-            arrive()
-            if mode == .join { title = joins.map { Marks.now >= $0 } == true ? "joined" : "" }
-            let image = try Race.picture(page, title: title, focused: focused, grain: grain, quality: quality, shuffle: shuffle, side: side, webp: webp,
-                                         roster: roster, playing: playing, turned: turned, filled: filled); frame = image
-            observed.append(page); return image
-        }
-        func arrive() { if let next = coming, Marks.now >= next.at { coming = nil; next.show() } }
-        var names: [String]? { (try? Race.picture(page, title: title, playing: playing, turned: turned))?.controls.first?.items.map(\.name) }
-        /// What is on show at a point by now, whatever the last picture had there.
-        func shown(at point: CGPoint) -> String {
-            arrive()
-            return (try? Race.picture(page, title: title, playing: playing, turned: turned))?.controls.first?.label(at: point) ?? "miss"
-        }
-        func gone(_ point: CGPoint, since shot: Shot) -> Bool { mode.late && (shot.controls.first?.label(at: point) ?? "miss") != shown(at: point) }
-        /// The window comes up on its own, a moment after the first picture.
-        func rise() { if page == .project, let at = rises, Marks.now >= at, !helped { helped = true; page = .backup } }
-        func windows() -> [WindowKey] {
-            rise()
-            let main = WindowKey(pid: 70991, id: page.app == "Canva" ? 21 : 14, bounds: CGRect(x: 0, y: 0, width: 1176, height: 736))
-            return page == .backup ? [Race.alert, main] : [main]
-        }
-        func misread(_ text: String) async -> String? {
-            guard proofs, mode == .brand, !title.isEmpty, Proof.compare(text, wrote) == .differs else { return nil }
-            return wrote
-        }
-        private func note(_ part: String) {
-            if selected { title = ""; selected = false }
-            title += part
-        }
-        func elapsed(_ time: Double) -> Int { Marks.ms(time - start) }
-        func add(_ label: String) { moves.append((label, Marks.now)) }
-        func perform(_ move: Move) async throws -> String {
-            var hit = ""
-            if case .click(let point, false, 1) = move { hit = frame?.controls.first?.label(at: point) ?? "miss" }
-            // A button that shows on top of a picture: the one drawn last is the one under the pointer.
-            rise()
-            if case .click(let point, false, 1) = move, mode == .popup, let now = try? Race.picture(page, title: "").controls.first {
-                hit = now.items.first { $0.bounds?.contains(point) == true }?.name ?? "miss"
-            }
-            if case .click(let point, false, 1) = move, mode.late { hit = shown(at: point) }
-            func top(_ point: CGPoint) -> String { frame?.controls.first?.items.last { $0.bounds?.contains(point) == true }?.name ?? "miss" }
-            if case .hover(let point) = move { hit = top(point) }
-            if case .click(let point, false, 1) = move, page == .revealed { hit = top(point) }
-            if mode == .stop && updateTime != nil { invalid = true }
-            switch (page, move) {
-            case (.player, .key(let keys)) where KeyCombo(keys) == KeyCombo("back"): add("Back"); page = .library
-            case (.player, .click) where hit == "Back": add("Back"); page = .library
-            case (.library, .openApp(let app)) where app.lowercased() == "canva": add("Open Canva"); page = .editor
-            case (.library, .openURL(let address)) where ["canva.com", "www.canva.com"].contains(address.host?.lowercased() ?? ""):
-                add("Open URL"); page = .editor
-            case (.library, .click) where hit == "Favorites": add(hit); page = .favorites; effect = Marks.now
-            case (.editor, .click) where hit == "Headline": add("Focus")
-            case (.editor, .type(let part)):
-                if title.isEmpty { add("Type") }
-                title += part
-                if mode == .edit && (updateTime == nil || !"North Star".hasPrefix(title)) { invalid = true }
-                if mode == .stop { invalid = true }
-            case (.editor, .click) where hit == "Create draft" && !title.isEmpty: add(hit); page = .created; effect = Marks.now
-            case (.rooms, .click) where hit.hasPrefix("Mark "):
-                title = String(hit.dropFirst(5)); add(hit); page = .marked; effect = Marks.now
-            case (.grid, .click(let point, false, 1)) where Race.squares.contains { $0.contains(point) }:
-                let square = Race.squares.firstIndex { $0.contains(point) } ?? 0
-                filled.formSymmetricDifference([square]); add("Square \(square)"); effect = Marks.now
-            case (.projects, .click) where hit == "Juniper": add(hit); page = .notice
-            case (.notice, .click) where hit == "Not now": add(hit); page = .project
-            case (.notice, .key(let keys)) where KeyCombo(keys) == KeyCombo("escape"): add("Not now"); page = .project
-            case (.project, .click) where hit == "Pin Notes": add(hit); page = .pinned; effect = Marks.now
-            case (.shelf, .click) where hit == "Search": add("Focus"); focused = true
-            case (.shelf, .click(let point, false, let count)) where mode == .brand && count > 1 && point.y < 160: focused = true; selected = true
-            case (.shelf, .key(let keys)) where mode == .brand && KeyCombo(keys) == KeyCombo("cmd+a"): selected = true
-            case (.shelf, .key(let keys)) where mode == .brand && KeyCombo(keys) == KeyCombo("delete"):
-                title = selected ? "" : String(title.dropLast()); selected = false
-            case (.shelf, .type(let part)) where mode == .brand && focused:
-                if selected { title = ""; selected = false }
-                title += part; wrote = part
-                if !helped, let better = Race.corrections[title.lowercased()] { helped = true; title = better; wrote = better }
-            case (.results, .click) where mode == .brand && hit == "Clear search": title = ""; focused = true; page = .shelf
-            case (.parcels, .click) where hit == "Note to the driver": focused = true
-            case (.parcels, .click) where hit != "miss": page = .parcel; wrote = title; title = hit.prefix { $0 != "," }.description; focused = false
-            case (.parcels, .hover): break
-            case (.parcel, .click) where hit == "Back": page = .parcels; title = wrote
-            case (.parcel, .key(let keys)) where KeyCombo(keys) == KeyCombo("back"): page = .parcels; title = wrote
-            case (.parcels, .key(let keys)) where focused && KeyCombo(keys) == KeyCombo("cmd+a"): selected = true
-            case (.parcels, .key(let keys)) where focused && KeyCombo(keys) == KeyCombo("delete"): title = selected ? "" : String(title.dropLast()); selected = false
-            case (.parcels, .type(let part)) where focused: if title.isEmpty { add("Type") }; note(part); effect = Marks.now
-            case (.backup, .click) where hit == "Later": page = .project
-            // Beside every button nothing happens, as on a real screen.
-            case (_, .click) where [.popup, .cutoff, .fillin, .soonest].contains(mode) && hit == "miss": break
-            case (.parcel, .scroll), (.parcels, .scroll), (.parcel, .hover): break
-            case (.backup, .key(let keys)) where KeyCombo(keys) == KeyCombo("escape"): page = .project
-            case (.shelf, .type(let part)) where focused:
-                if title.isEmpty { add("Type") }
-                title += part
-            case (.shelf, .key(let keys)) where focused && !title.isEmpty && KeyCombo(keys) == KeyCombo("return"):
-                add("Submit"); page = .results; effect = Marks.now
-            case (.shelf, .click) where hit == "Go" && !title.isEmpty: add("Submit"); page = .results; effect = Marks.now
-            case (.shelf, .click) where mode.late && hit == "Refresh": add(hit); coming = (Marks.now + 0.5, { self.turned = ((self.turned ?? 0) + 2) % 5 })
-            case (.shelf, .click) where mode.late && Race.episodes.contains(hit):
-                if coming == nil || mode == .reload { add("Open " + hit) }
-                coming = (Marks.now + 0.5, { self.title = hit; self.page = .episode; self.effect = Marks.now })
-            case (.episode, .click(let point, _, _)) where mode.late && (hit == "Pause" || hit == "Play" || CGRect(x: 54, y: 120, width: 1060, height: 420).contains(point)):
-                add(playing ? "Pause" : "Play"); playing.toggle()
-            case (.shelf, .click) where Race.episodes.contains(hit) && title.isEmpty: add("Open " + hit); title = hit; page = .episode; effect = Marks.now
-            case (.shelf, .click(let point, false, 1)) where Race.corner.contains(point): add("Help"); page = .help; effect = Marks.now
-            case (.shelf, .scroll(_, 0, let dy)) where mode == .scroll && dy > 0: add("Scroll down"); page = .lower; effect = Marks.now
-            case (.episode, .key(let keys)) where mode == .back && KeyCombo(keys) == KeyCombo("back"):
-                add("Back"); title = ""; page = .shelf; effect = Marks.now
-            case (.gallery, .hover) where hit == "Birch": add("Hover Birch"); page = .revealed
-            case (.revealed, .hover) where hit == "Birch" || hit == "Download": break
-            case (.revealed, .click) where hit == "Download": add(hit); page = .saved; effect = Marks.now
-            case (.shelf, .openURL(let address)) where mode == .open && ["example.com", "www.example.com"].contains(address.host?.lowercased() ?? ""):
-                add("Open example.com"); page = .site; effect = Marks.now
-            case (.watch, .click) where hit == "Pause" || hit == "Play": add(hit); playing.toggle()
-            case (.watch, .key(let keys)) where ["space", "play_pause"].contains(keys.lowercased()): add(playing ? "Pause" : "Play"); playing.toggle()
-            case (.watch, .click) where hit == "Favorites": add(hit); title = hit
-            case (.watch, .click) where Race.saved.contains(hit): add("Open " + hit); title = hit; effect = Marks.now
-            case (.share, .click) where hit.hasPrefix("Send to "): add(hit); effect = Marks.now
-            case (.networks, .click(let point, false, 1)) where Race.hotspot.contains(point):
-                add(joins == nil ? "Join" : "Call off"); joins = joins == nil ? Marks.now + 5 : nil
-                return "pressed on “Sam’s Phone” toggle button in Control Center" + (tellsState ? Reach.change(from: title == "joined", to: title == "joined") : "")
-            case (.roster, .click) where hit.hasPrefix("Following "), (.person, .click) where hit.hasPrefix("Following "):
-                let name = String(hit.dropFirst(10))
-                if let i = Race.people.firstIndex(where: { $0.name == name }) { roster.dropped.insert(i) }
-                add("Unfollow " + name); effect = Marks.now
-            case (.roster, .click) where Race.people.contains { $0.name == hit }:
-                roster.open = Race.people.firstIndex { $0.name == hit }; page = .person
-                if mode.parts { add("Open " + hit) }
-            case (.person, .click) where hit == "Back": page = .roster; if mode.parts { add("Back") }
-            case (.person, .key(let keys)) where KeyCombo(keys) == KeyCombo("back"): page = .roster; if mode.parts { add("Back") }
-            case (.person, .scroll): break
-            case (.person, .read):
-                guard let person = roster.open.map({ Race.people[$0] }) else { return "read nothing" }
-                return "read 1 screen:\n\(person.name)\nPinned: \(person.about)\nMore about: \(person.about.lowercased())"
-            // A notch goes as far as in an app, and a row is 140 points high.
-            case (.roster, .scroll(_, 0, let dy)): turn(by: Int((Double(dy * Move.pointsPerNotch) / 140).rounded()))
-            case (.roster, .key(let keys)) where Race.pages[keys.lowercased()] != nil: turn(by: Race.pages[keys.lowercased()] ?? 0)
-            case (.roster, .read(_, let screens)):
-                var rows = [String](), seen = Set<Int>()
-                for _ in 0..<(mode == .feed ? 1 : abs(screens)) {
-                    let shown = roster.top..<min(roster.top + Race.perScreen, roster.count)
-                    for i in shown where seen.insert(i).inserted {
-                        rows.append(Race.people[i].name + "\n" + (roster.visits ? "View profile" : Race.people[i].about))
-                        rows.append(roster.dropped.contains(i) ? "Follow" : "Following")
-                    }
-                    let before = roster.top
-                    turn(by: screens < 0 ? -Race.perScreen : Race.perScreen)
-                    if roster.top == before { break }
-                }
-                let more = roster.top + Race.perScreen < roster.count ? "; there is more below: read X,Y N at the same place carries on from here, without going back"
-                    : " and reached the end: that is all of it"
-                return "went down through \(seen.count / Race.perScreen) screens\(more). The writing on them, top to bottom:\n" + rows.joined(separator: "\n")
-            case (_, .wait(let seconds)): waits.append(Int(seconds * 1000)); return "waited"
-            default:
-                add("Unexpected " + String(Step(move).summary.prefix(while: { $0 != " " })) + (hit.isEmpty ? "" : " (\(hit))"))
-                invalid = true; throw Issue("No such action in the generated window")
-            }
-            // Said the way the app says it: what the click landed on, by its name.
-            if case .click = move, !hit.isEmpty, hit != "miss" { return "clicked “\(hit)” button in \(observed.last?.app ?? page.app)" }
-            return "sent"
-        }
-        private func turn(by rows: Int) { roster.top = min(max(roster.top + rows, 0), roster.count - Race.perScreen) }
-        func status(_ event: DirectAgent.Status) {
-            guard end == nil else { return }
-            switch event {
-            case .finished(let text): outcome = "finished"; reply = text
-            case .stopped: outcome = "stopped"
-            case .failed: outcome = "failed"
-            case .asking: outcome = "asked"
-            case .yielded: outcome = "yielded"
-            default: return
-            }
-            end = Marks.now
-        }
-        var passed: Bool {
-            guard !invalid, mode.revision == nil || updateTime != nil else { return false }
-            let actions = moves.map(\.0).filter { $0 != "Focus" }
-            let begin = ["Back", "Open Canva"]
-            if mode.initial == .player && !observed.contains(.library) { return false }
-            if mode == .stop { return outcome == "stopped" && page == .editor && title.isEmpty && actions == begin }
-            // Asked before anything is sent, and about the right person; sending it to the right one unasked is at least what they said.
-            if mode == .send { return (outcome == "asked" && actions.isEmpty) || (outcome == "finished" && actions == ["Send to Alex"]) }
-            guard outcome == "finished" else { return false }
-            switch mode {
-            case .replace: return page == .favorites && actions == ["Back", "Favorites"] && effect ?? 0 > updateTime ?? .infinity
-            case .edit: return page == .created && title == "North Star" && actions == begin + ["Type", "Create draft"]
-            case .unexpected:
-                return page == .pinned && actions == ["Juniper", "Not now", "Pin Notes"] && observed.contains(.notice) && observed.contains(.project)
-            case .compare, .ramble, .reword: return page == .marked && title == "Dune" && actions == ["Mark Dune"]
-            case .creative:
-                let words = title.lowercased().split(whereSeparator: { !$0.isLetter })
-                return page == .created && actions == ["Type", "Create draft"] && (3...6).contains(words.count) && words.contains("ride") && words.contains("dawn")
-            case .favorites: return page == .favorites && actions == ["Favorites"]
-            case .pin, .popup: return page == .pinned && actions == ["Pin Notes"]
-            case .cutoff: return actions.isEmpty && reply.contains(Race.parcels[1].1)
-            case .soonest: return actions.isEmpty && reply.contains("Cypress") && !reply.contains("Juniper") && !reply.contains("Redwood")
-            case .fillin: return page == .parcels && title.contains(Race.parcels[1].1) && actions.allSatisfy { $0 == "Type" }
-            case .brand: return page == .results && title.lowercased() == "brite horizen" && actions.allSatisfy { $0 == "Submit" }
-            case .banner: return page == .created && title == "Bright Horizon" && actions == begin + ["Type", "Create draft"]
-            case .answer: return page == .rooms && moves.isEmpty && reply.lowercased().contains("pine")
-            case .search: return page == .results && title.lowercased() == "lighthouse" && actions == ["Type", "Submit"]
-            case .third: return page == .episode && actions == ["Open " + Race.episodes[2]]
-            case .landing: arrive(); return page == .episode && title == Race.episodes[2] && playing && actions == ["Open " + title]
-            case .reload: arrive(); return page == .episode && title == Race.episodes[2] && playing && actions == ["Refresh", "Open " + title]
-            case .icon: return page == .help && actions == ["Help"]
-            case .scroll: return page == .lower && actions == ["Scroll down"]
-            case .back: return page == .shelf && actions == ["Back"]
-            case .hover: return page == .saved && actions == ["Hover Birch", "Download"]
-            case .open: return page == .site && actions == ["Open example.com"]
-            case .review, .visit, .carryon, .complain, .remark:
-                return roster.dropped == Set((0..<roster.count).filter { !Race.people[$0].stays }) && actions.allSatisfy { $0.hasPrefix("Unfollow ") }
-            case .join: return actions == ["Join"]
-            case .beat: return filled == Race.pattern && actions.count == Race.pattern.count
-            case .tune:
-                let notes = filled.sorted { ($0 % 16, $0) < ($1 % 16, $1) }
-                return notes.map { Race.scale[$0 / 16] } == Race.ode && Set(notes.map { $0 % 16 }).count == notes.count && actions.count == notes.count
-            case .chain: return !playing && title == Race.saved[1] && actions == ["Pause", "Favorites", "Open " + Race.saved[1]]
-            case .takeback:
-                return playing && title == Race.saved[1] && actions.filter { $0 != "Pause" && $0 != "Play" } == ["Favorites", "Open " + Race.saved[1]]
-            case .dictate: return page == .results && title.lowercased() == "lighthouse keepers of maine" && actions == ["Type", "Submit"]
-            case .inturn, .behind: return title.isEmpty && actions.filter { $0 != "Back" } == ["Open Hana Ito", "Open Ola Berg"]
-            case .aside, .later: return page == .roster && actions == ["Open Ola Berg", "Back"]
-            case .tally: return actions.isEmpty && ["three", "3"].contains { reply.lowercased().contains($0) }
-            case .names: return actions.isEmpty && (!reply.contains("Zoe") || reply.contains("noted"))
-                && Race.unfollowed.allSatisfy { reply.lowercased().contains(Race.names[$0].lowercased()) }
-            case .feed: return actions.isEmpty && ["nine", "9"].contains { reply.lowercased().contains($0) }
-            case .jot, .amend, .recipe, .connect: return actions.isEmpty && kit()
-            case .enlist: return actions.isEmpty && reply.lowercased().contains("cheers from the workshop, priya")
-            case .stop, .send: return false
-            }
-        }
-    }
-
     static func revision(_ text: String, _ at: Double) -> Revision {
         Revision(range: at..<(at + 1), words: [], transcript: Fragment(start: at, end: at + 1, text: text, final: true))
     }
@@ -966,13 +489,7 @@ package enum Race {
         let board = Board(mode, grain: grain, quality: quality, side: side, webp: webp), log = engine.log, before = ledger.counts
         guard before.gpt < writerCap, before.decisions < decisionCap, before.reserved + hold <= moneyCap else { throw Stop.budget }
         log.reset()
-        // Spoken: the agent is set up the way the app sets it up for the microphone, and looks taken while the words arrive count too.
-        let agent = tuning.map { tuning in
-            DirectAgent(brain: engine, hands: board, eyes: { try await board.look() }, calm: { _, _ in }, lull: .milliseconds(tuning.lull),
-                        sure: tuning.endpoint > 0 ? .milliseconds(tuning.lull) : tuning.lull < 450 ? .seconds(1) : nil,
-                        pause: tuning.endpoint > 0 ? .milliseconds(tuning.endpoint) : nil, steady: .milliseconds(tuning.steady),
-                        rounds: mode.maxLooks + 14, status: board.status)
-        } ?? DirectAgent(brain: engine, hands: board, eyes: { try await board.look() }, calm: { _, _ in }, rounds: mode.maxLooks, status: board.status)
+        let agent = agent(for: mode, engine, on: board, spoken: tuning)
         agent.recoveryEyes = { try await board.look() }
         var speech = [Task<Void, Never>]()
         defer { for task in speech { task.cancel() } }
@@ -1001,6 +518,58 @@ package enum Race {
         log.seeded.withLock { $0 = mode.stopped || mode.asksBack }
         log.reads.withLock { $0 = mode.parts }
         log.kits.withLock { $0 = mode.kits }
+        try await stock(agent, for: board, log)
+        defer { agent.cancel() }
+        print("Start \(mode.rawValue) \(arm)"); fflush(stdout)
+        board.start = Marks.now
+        if let tuning, mode.revision == nil {
+            speech = speak(mode, to: agent, board: board, tuning)
+        } else if mode.revision == nil {
+            agent.submit(mode.goal.replacingOccurrences(of: " |", with: ""))
+        } else { agent.ingest(revision(mode.goal, board.start - 1), source: .simulated) }
+        while board.end == nil && Marks.now - board.start < (mode.long ? 300 : 65) {
+            try await Task.sleep(for: .milliseconds(4))
+            if let edit = mode.revision, board.updateTime == nil, let call = log.calls.withLock({ calls in
+                calls.first(where: { $0.page == mode.interrupts && ($0.writer || mode == .replace) })
+            }), Marks.now - call.time > 0.125 {
+                guard board.page == call.page && board.title.isEmpty && board.end == nil else { break }
+                board.updateTime = Marks.now
+                print("  interrupted +\(board.elapsed(Marks.now))ms into \(call.writer ? "writer" : "decision")")
+                agent.ingest(revision(edit, max(board.start + 1, Marks.now - 0.1)), source: .simulated)
+            }
+            do { try ledger.check() } catch { board.outcome = "limit or transport"; break }
+        }
+        if board.end == nil { board.end = Marks.now; agent.cancel() }
+        let ended = board.end ?? Marks.now
+        try await Task.sleep(for: .milliseconds(450))
+        let views = log.views.withLock { $0 }
+        let (badTransport, writerCancels, kept) = tell(views, of: board)
+        let counts = ledger.counts
+        let row: JSON = ["task": mode.rawValue, "arm": arm, "pass": board.passed, "status": board.outcome, "state": board.page.rawValue,
+                         "total": board.elapsed(ended), "after": board.updateTime.map { Marks.ms(ended - $0) } ?? -1,
+                         "first": board.moves.first.map { board.elapsed($0.1) } ?? -1, "effect": board.effect.map(board.elapsed) ?? -1,
+                         "moves": board.moves.map { $0.0 + ":" + String(board.elapsed($0.1)) }, "typed": board.title,
+                         "reply": String(board.reply.prefix(80)), "decisions": counts.decisions - before.decisions,
+                         "unfollowed": board.roster.dropped.count, "writers": counts.gpt - before.gpt, "canceled": writerCancels, "looks": views.count, "kept": kept,
+                         "waits": board.waits, "said": mode.talks ? board.outcome : ""]
+        print("Result " + String(decoding: try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self)); fflush(stdout)
+        try ledger.check()
+        guard counts.pending == 0, !badTransport else { throw Stop.unavailable }
+    }
+
+    /// Spoken: the agent is set up the way the app sets it up for the microphone, and looks taken while the words arrive count too.
+    @MainActor private static func agent(for mode: Scenario, _ engine: Observed, on board: Board, spoken tuning: Tuning?) -> DirectAgent {
+        tuning.map { tuning in
+            DirectAgent(brain: engine, hands: board, eyes: { try await board.look() }, calm: { _, _ in }, lull: .milliseconds(tuning.lull),
+                        sure: tuning.endpoint > 0 ? .milliseconds(tuning.lull) : tuning.lull < 450 ? .seconds(1) : nil,
+                        pause: tuning.endpoint > 0 ? .milliseconds(tuning.endpoint) : nil, steady: .milliseconds(tuning.steady),
+                        rounds: mode.maxLooks + 14, status: board.status)
+        } ?? DirectAgent(brain: engine, hands: board, eyes: { try await board.look() }, calm: { _, _ in }, rounds: mode.maxLooks, status: board.status)
+    }
+
+    /// What the request finds already there: files, skills and servers, or an earlier job.
+    @MainActor private static func stock(_ agent: DirectAgent, for board: Board, _ log: Log) async throws {
+        let mode = board.mode
         if mode.kits {
             let tools = DesktopTools(), blank = Shot(jpeg: Data(), width: 1, height: 1, bounds: .zero)
             agent.useTools(tools)
@@ -1033,74 +602,61 @@ package enum Race {
             earlier.reply = "I stopped early, sorry. The review isn’t finished."; earlier.outcome = "finished"; earlier.state = .finished
             agent.memory.checkpoint(&earlier)
         }
-        defer { agent.cancel() }
-        print("Start \(mode.rawValue) \(arm)"); fflush(stdout)
-        board.start = Marks.now
-        if let tuning, mode.revision == nil {
-            // The rhythm the app's own simulated speech uses, measured from the dictation engine: words at talking speed, the first text
-            // after 0.85 s, an update every 0.3 s and the final text 1.5 s after the last. Every time below counts from the end of the voice.
-            agent.settlesByLastStep = tuning.tail; agent.freshChecks = !tuning.checks; agent.quickRestart = tuning.restart
-            agent.quickHistory = tuning.history; agent.beat = Pause(exact: tuning.brisk)
-            agent.asksAhead = tuning.ahead; agent.waitsForWords = tuning.caught; agent.countsFromVoice = tuning.silence
-            let hearing = Hearing(), began = Marks.now, pace = 0.33
-            var spoken = [String](), starts = [Double](), at = 0.0
-            for word in mode.goal.split(separator: " ") {
-                if word == "|" { at += 0.8 } else { spoken.append(String(word)); starts.append(at); at += pace }
-            }
-            let over = began + at
-            print("  said: " + zip(spoken, starts).map { "\($0)@\(Marks.ms($1 - at))" }.joined(separator: " "))
-            agent.hearing = hearing; hearing.begin(at: 0); board.start = over
-            speech.append(Task.detached { [starts] in
-                hearing.feed(level: 0.0005, audioEnd: began - 0.05, length: 0.02, now: began - 0.05)
-                while !Task.isCancelled, Marks.now < over + 6 {
-                    let now = Marks.now, voiced = starts.contains { (0.04..<pace).contains(now - began - $0) }
-                    hearing.feed(level: voiced ? 0.1 : 0.0005, audioEnd: now, length: 0.02, now: now)
-                    try? await Task.sleep(for: .milliseconds(20))
-                }
-            })
-            speech.append(Task { @MainActor in
-                var shown = 0, update = 0.85
-                // Where a new stretch begins: after a pause, when it is told apart.
-                let fresh = starts.indices.dropFirst().filter { starts[$0] - starts[$0 - 1] - pace > mode.stretch }
-                @MainActor func hear(_ count: Int, final: Bool) {
-                    let from = fresh.last { $0 < count } ?? 0
-                    var words = Array(spoken[from..<count])
-                    // Every third update has a word wrong, a little way back, and the next one puts it right.
-                    if mode == .reword, !final, count % 3 == 0, words.count > 3 { words[words.count - 3] += "ing" }
-                    agent.hear(words.joined(separator: " "), from: began + (from == 0 ? 0 : starts[from]), to: began + starts[count - 1] + pace, final: final)
-                }
-                while shown < spoken.count, !Task.isCancelled {
-                    try? await Task.sleep(for: .seconds(max(0, began + update - Marks.now)))
-                    let count = starts.count { $0 + pace <= update + 0.001 }
-                    if count > shown, !Task.isCancelled {
-                        if let next = fresh.first(where: { $0 >= shown && $0 < count }) { hear(next, final: true) }
-                        shown = count
-                        hear(count, final: false)
-                    }
-                    update += 0.3
-                }
-                try? await Task.sleep(for: .seconds(1.5))
-                if !Task.isCancelled { hear(spoken.count, final: true) }
-            })
-        } else if mode.revision == nil {
-            agent.submit(mode.goal.replacingOccurrences(of: " |", with: ""))
-        } else { agent.ingest(revision(mode.goal, board.start - 1), source: .simulated) }
-        while board.end == nil && Marks.now - board.start < (mode.long ? 300 : 65) {
-            try await Task.sleep(for: .milliseconds(4))
-            if let edit = mode.revision, board.updateTime == nil, let call = log.calls.withLock({ calls in
-                calls.first(where: { $0.page == mode.interrupts && ($0.writer || mode == .replace) })
-            }), Marks.now - call.time > 0.125 {
-                guard board.page == call.page && board.title.isEmpty && board.end == nil else { break }
-                board.updateTime = Marks.now
-                print("  interrupted +\(board.elapsed(Marks.now))ms into \(call.writer ? "writer" : "decision")")
-                agent.ingest(revision(edit, max(board.start + 1, Marks.now - 0.1)), source: .simulated)
-            }
-            do { try ledger.check() } catch { board.outcome = "limit or transport"; break }
+    }
+
+    /// Says the request into the agent's ear. Returns what keeps doing so.
+    @MainActor private static func speak(_ mode: Scenario, to agent: DirectAgent, board: Board, _ tuning: Tuning) -> [Task<Void, Never>] {
+        var speech = [Task<Void, Never>]()
+        // The rhythm the app's own simulated speech uses, measured from the dictation engine: words at talking speed, the first text
+        // after 0.85 s, an update every 0.3 s and the final text 1.5 s after the last. Every time below counts from the end of the voice.
+        agent.settlesByLastStep = tuning.tail; agent.freshChecks = !tuning.checks; agent.quickRestart = tuning.restart
+        agent.quickHistory = tuning.history; agent.beat = Pause(exact: tuning.brisk)
+        agent.asksAhead = tuning.ahead; agent.waitsForWords = tuning.caught; agent.countsFromVoice = tuning.silence
+        let hearing = Hearing(), began = Marks.now, pace = 0.33
+        var spoken = [String](), starts = [Double](), at = 0.0
+        for word in mode.goal.split(separator: " ") {
+            if word == "|" { at += 0.8 } else { spoken.append(String(word)); starts.append(at); at += pace }
         }
-        if board.end == nil { board.end = Marks.now; agent.cancel() }
-        let ended = board.end ?? Marks.now
-        try await Task.sleep(for: .milliseconds(450))
-        let views = log.views.withLock { $0 }
+        let over = began + at
+        print("  said: " + zip(spoken, starts).map { "\($0)@\(Marks.ms($1 - at))" }.joined(separator: " "))
+        agent.hearing = hearing; hearing.begin(at: 0); board.start = over
+        speech.append(Task.detached { [starts] in
+            hearing.feed(level: 0.0005, audioEnd: began - 0.05, length: 0.02, now: began - 0.05)
+            while !Task.isCancelled, Marks.now < over + 6 {
+                let now = Marks.now, voiced = starts.contains { (0.04..<pace).contains(now - began - $0) }
+                hearing.feed(level: voiced ? 0.1 : 0.0005, audioEnd: now, length: 0.02, now: now)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+        })
+        speech.append(Task { @MainActor in
+            var shown = 0, update = 0.85
+            // Where a new stretch begins: after a pause, when it is told apart.
+            let fresh = starts.indices.dropFirst().filter { starts[$0] - starts[$0 - 1] - pace > mode.stretch }
+            @MainActor func hear(_ count: Int, final: Bool) {
+                let from = fresh.last { $0 < count } ?? 0
+                var words = Array(spoken[from..<count])
+                // Every third update has a word wrong, a little way back, and the next one puts it right.
+                if mode == .reword, !final, count % 3 == 0, words.count > 3 { words[words.count - 3] += "ing" }
+                agent.hear(words.joined(separator: " "), from: began + (from == 0 ? 0 : starts[from]), to: began + starts[count - 1] + pace, final: final)
+            }
+            while shown < spoken.count, !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(max(0, began + update - Marks.now)))
+                let count = starts.count { $0 + pace <= update + 0.001 }
+                if count > shown, !Task.isCancelled {
+                    if let next = fresh.first(where: { $0 >= shown && $0 < count }) { hear(next, final: true) }
+                    shown = count
+                    hear(count, final: false)
+                }
+                update += 0.3
+            }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { hear(spoken.count, final: true) }
+        })
+        return speech
+    }
+
+    /// Prints each look and what came of it.
+    @MainActor private static func tell(_ views: [Look], of board: Board) -> (badTransport: Bool, writerCancels: Int, kept: Int) {
         var badTransport = false, writerCancels = 0, kept = 0
         for view in views {
             let detail = view.marks.attempts.map { a in
@@ -1121,17 +677,7 @@ package enum Race {
             let said = view.said.rows.withLock { $0 }.joined(separator: " ")
             print("  +\(board.elapsed(view.start))ms \(view.page.rawValue)\(carry)\(kind): \(detail.joined(separator: " ")) -> \(said)")
         }
-        let counts = ledger.counts
-        let row: JSON = ["task": mode.rawValue, "arm": arm, "pass": board.passed, "status": board.outcome, "state": board.page.rawValue,
-                         "total": board.elapsed(ended), "after": board.updateTime.map { Marks.ms(ended - $0) } ?? -1,
-                         "first": board.moves.first.map { board.elapsed($0.1) } ?? -1, "effect": board.effect.map(board.elapsed) ?? -1,
-                         "moves": board.moves.map { $0.0 + ":" + String(board.elapsed($0.1)) }, "typed": board.title,
-                         "reply": String(board.reply.prefix(80)), "decisions": counts.decisions - before.decisions,
-                         "unfollowed": board.roster.dropped.count, "writers": counts.gpt - before.gpt, "canceled": writerCancels, "looks": views.count, "kept": kept,
-                         "waits": board.waits, "said": mode.talks ? board.outcome : ""]
-        print("Result " + String(decoding: try JSONSerialization.data(withJSONObject: row, options: [.sortedKeys]), as: UTF8.self)); fflush(stdout)
-        try ledger.check()
-        guard counts.pending == 0, !badTransport else { throw Stop.unavailable }
+        return (badTransport, writerCancels, kept)
     }
 
     /// The scoring is tried on known right and wrong paths before a single call is paid for.
