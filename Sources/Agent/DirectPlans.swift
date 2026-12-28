@@ -20,7 +20,7 @@ extension DirectAgent {
     private func think(app: String, number: Int, carrying: Bool = false) -> Thought {
         let thought = Thought(runner: runner, heard: words, final: settled, doneCount: done.count, answer: answer, started: clock, number: number)
         var turn = Turn(request: words, speaking: !settled, answer: answer, earlier: [], done: done, app: app)
-        turn.source = MemorySource(task: current, recent: memory.recent, shared: memory.shared, temporary: memory.temporary, steps: done, deeds: knowsDeeds, standing: standing)
+        turn.source = MemorySource(task: current, recent: memory.recent, shared: memory.shared, temporary: memory.temporary, steps: done, deeds: knowsDeeds, standing: rules)
         let now = work.clock.now(), started = current.started ?? current.updated
         turn.timing = "Now: \(SessionClock.timestamp(now)); task started: \(SessionClock.timestamp(started)); elapsed: \(max(0, Int(now.timeIntervalSince(started)))) seconds."
         turn.timing += String(format: " Monotonic reference: %.3f seconds.", work.clock.reference())

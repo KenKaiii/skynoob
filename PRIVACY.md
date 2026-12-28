@@ -1,6 +1,6 @@
 # Privacy
 
-Last updated: 26 December 2026. This page describes Skynoob 1.0.0 and later, and is written from what the code does.
+Last updated: 29 December 2026. This page describes Skynoob 1.0.0 and later, and is written from what the code does.
 
 Skynoob runs on your Mac. Its publisher (KenKaiii on GitHub) runs no server for it. There is no account, no analytics, no advertising and no crash reporting, and nothing you do in Skynoob is sent to the publisher.
 
@@ -31,7 +31,7 @@ What a service does with what it receives, how long it keeps it and whether it u
 
 **To OpenRouter, when you enter a key.** Skynoob asks OpenRouter once whether the key works before it is saved. Only the key is sent.
 
-**To Apple, if your Mac has no on-device speech for your language yet.** macOS downloads it from Apple once, when the setup is allowed the microphone or you first start listening. Skynoob adds nothing about you to that download, and your voice is not part of it.
+**To Apple, if your Mac has no on-device speech for your language yet.** Skynoob listens in your Mac’s language, or in the one you pick in the setup or under **Voice → Dictation…**. macOS downloads it from Apple once, when the setup is allowed the microphone, you pick another language there, or you first start listening. Some languages come with English speech too, which listens for the word “stop”. Skynoob adds nothing about you to that download, and your voice is not part of it.
 
 **To your browser, when you press a button that opens a page**, such as the ChatGPT login, OpenRouter's key page or a service's billing page. **Help & feedback → Report a problem** opens a new report on GitHub with the versions of Skynoob and macOS filled in; nothing is posted until you post it, and reports are public.
 

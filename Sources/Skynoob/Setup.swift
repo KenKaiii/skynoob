@@ -53,6 +53,9 @@ import QuartzCore
     private var pressed = [Access: Date]()
     private var had = Set<Access>()
     private var watching: Task<Void, Never>?
+    /// What it listens for, apart from whether it may listen: the Mac's own language until another is picked.
+    private let language = SetupRow("Language", symbol: "globe")
+    private var languages: SpeechLanguages?
     /// Set at the first look at the screen: Continue waits for that look, and no longer than this.
     private var looking: Date?
     // Model
@@ -189,7 +192,7 @@ import QuartzCore
 
     private func access() -> Panel {
         let panel = Panel()
-        panel.add(title("Allow access"), line(144, 32))
+        panel.add(title("Allow access"), line(132, 32))
         let block = Canvas()
         for access in Access.allCases {
             let row = SetupRow(access.name, symbol: access.symbol, detail: access.use)
@@ -197,7 +200,11 @@ import QuartzCore
             row.onPress = { [weak self] in self?.allow(access) }
             block.addSubview(row); rows[access] = row
         }
-        panel.add(block, CGRect(x: 260, y: 204, width: 440, height: 208))
+        language.setFrameOrigin(CGPoint(x: 0, y: CGFloat(Access.allCases.count) * 72))
+        language.onPress = { [weak self] in self?.pickLanguage() }
+        language.state = .waiting
+        block.addSubview(language)
+        panel.add(block, CGRect(x: 260, y: 180, width: 440, height: 280))
         panel.add(primary("Continue", in: panel) { [weak self] in
             guard let self else { return }
             if returning { launch() } else { go(.model) }
@@ -289,7 +296,8 @@ import QuartzCore
     private func seat(_ step: SetupStep) -> (center: CGPoint, scale: CGFloat, glow: Float) {
         switch step {
         case .welcome: (CGPoint(x: 480, y: 216), 0.94, 0.5)
-        case .access, .model, .practice: (CGPoint(x: 480, y: 88), 0.38, 0.22)
+        case .access: (CGPoint(x: 480, y: 78), 0.38, 0.22)
+        case .model, .practice: (CGPoint(x: 480, y: 88), 0.38, 0.22)
         case .ready: (CGPoint(x: 480, y: 220), 0.76, 0.62)
         }
     }
@@ -335,6 +343,7 @@ import QuartzCore
         case .access:
             for access in Access.allCases where has(access) { had.insert(access) }
             paintAccess()
+            readLanguages()
             watching = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(for: .seconds(1))
@@ -423,10 +432,44 @@ import QuartzCore
         case .fetching(let part):
             use = "Downloading speech" + (part < 0.01 ? "" : " · \(Int(part * 100))%"); state = .waiting
         case .failed: use = "Speech didn’t download"; state = .action("Try again")
-        case .unsupported: use = "Not in your language yet. You can still type."
+        case .unsupported: use = "Pick a language below. You can still type."
         case .ready: break
         }
         row.describe(use); row.state = state
+    }
+    private func readLanguages() {
+        Task { [weak self] in
+            let found = await SpeechLanguages.read()
+            self?.languages = found
+            self?.paintLanguage()
+        }
+    }
+    private func paintLanguage() {
+        guard let languages else { return }
+        let picked = DictationSettings(defaults: defaults).accent, now = languages.locale(for: picked)
+        let own = now == nil || now?.identifier(.bcp47) != picked
+        language.describe(!own ? "The one you speak" : languages.unheard.map { "\($0) isn’t available" } ?? "Same as your Mac")
+        language.state = .choice(now.map(languages.name) ?? "Choose")
+    }
+    private func pickLanguage() {
+        guard let languages else { return }
+        let picked = DictationSettings(defaults: defaults).accent, menu = NSMenu()
+        func add(_ title: String, _ id: String) {
+            let item = NSMenuItem(title: title, action: #selector(languagePicked(_:)), keyEquivalent: "")
+            item.target = self; item.representedObject = id; item.state = id == picked ? .on : .off
+            menu.addItem(item)
+        }
+        if let own = languages.detected { add(languages.unheard == nil ? "Same as your Mac · \(languages.name(own))" : "Automatic · \(languages.name(own))", ""); menu.addItem(.separator()) }
+        for locale in languages.all { add(languages.name(locale), locale.identifier(.bcp47)) }
+        language.drop(menu)
+    }
+    @objc private func languagePicked(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String else { return }
+        var settings = DictationSettings(defaults: defaults)
+        settings.accent = id
+        settings.save(to: defaults)
+        paintLanguage()
+        if has(.microphone) { fetchSpeech() }
     }
     /// Whatever Settings says, the Mac asks once more when an app first looks at the screen. Looking here, and keeping nothing, puts that question
     /// with the other permissions and not in the middle of the first request.

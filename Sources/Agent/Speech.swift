@@ -148,7 +148,7 @@ package actor SpeechInput {
     }
     private let fast: Bool
     private let settings: DictationSettings?
-    private var dictating = false, hinted = [String]()
+    private var dictating = false, hinted = [String](), language = "en"
     /// `fast` listens with the Mac's dictation engine, which hands words over about three times as often.
     /// Measuring only: the same microphone path with voice processing left off, so sound from the Mac's own speaker is heard.
     private let processing: Bool
@@ -203,18 +203,19 @@ package actor SpeechInput {
         }
     }
 
-    static func dictationPreset(accurate: Bool) -> DictationTranscriber.Preset {
+    /// `alone`: no transcriber listens alongside to say where a phrase ends, so the dictation engine has to say it itself.
+    static func dictationPreset(accurate: Bool, alone: Bool = false) -> DictationTranscriber.Preset {
         // The short-form hint without frequent finals leaves even explicitly finished words provisional.
         var preset: DictationTranscriber.Preset = accurate ? .progressiveLongDictation : .progressiveShortDictation
-        if accurate { preset.reportingOptions.remove(.frequentFinalization) }
+        if alone { preset.reportingOptions.insert(.frequentFinalization) } else if accurate { preset.reportingOptions.remove(.frequentFinalization) }
         preset.attributeOptions.insert(.audioTimeRange)
         return preset
     }
 
     /// Nil when its speech is not already on this Mac; nothing is downloaded.
-    static func makeDictation(for requested: Locale, accurate: Bool = true) async -> DictationTranscriber? {
+    static func makeDictation(for requested: Locale, accurate: Bool = true, alone: Bool = false) async -> DictationTranscriber? {
         guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: requested) else { return nil }
-        let module = DictationTranscriber(locale: locale, preset: dictationPreset(accurate: accurate))
+        let module = DictationTranscriber(locale: locale, preset: dictationPreset(accurate: accurate, alone: alone))
         // As with the transcriber, macOS can report "supported" for speech that is in fact installed.
         let status = await AssetInventory.status(forModules: [module])
         let installed = status == .installed ? [] : await DictationTranscriber.installedLocales
@@ -227,7 +228,7 @@ package actor SpeechInput {
         status == .installed || installed.contains(locale)
     }
 
-    static let unsupported = Issue("On-device speech unavailable for this language.")
+    static let unsupported = Issue("On-device speech unavailable for this language.", advice: "Choose another in Dictation.")
     static let missing = Issue("On-device speech is not installed.")
     static func makeTranscriber(for requested: Locale) async throws -> SpeechTranscriber {
         guard SpeechTranscriber.isAvailable,
@@ -241,6 +242,61 @@ package actor SpeechInput {
         return transcriber
     }
 
+    static func transcribes(_ locale: Locale) async -> Bool {
+        guard SpeechTranscriber.isAvailable else { return false }
+        return await SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil
+    }
+    /// The dictation engine supplies the words; the transcriber listens alongside for a lone "stop", which the dictation engine drops.
+    struct Ears: Sendable {
+        var dictation: DictationTranscriber?, transcriber: SpeechTranscriber?
+        /// The transcriber is an English one beside another language: "stop" is the one word it is believed on.
+        var onlyStop = false
+        var modules: [any LocaleDependentSpeechModule] {
+            let both: [(any LocaleDependentSpeechModule)?] = [dictation, transcriber]
+            return both.compactMap(\.self)
+        }
+    }
+    /// Apple gives many languages only one of the two engines. The transcriber can do it all; beside the dictation engine an English one hears "stop".
+    static func listeners(for locale: Locale, fast: Bool = true, accurate: Bool = true) async throws -> Ears {
+        let alone = await !transcribes(locale)
+        let dictation = fast ? await makeDictation(for: locale, accurate: accurate, alone: alone) : nil
+        guard alone else { return Ears(dictation: dictation, transcriber: try await makeTranscriber(for: locale)) }
+        guard fast, await DictationTranscriber.supportedLocale(equivalentTo: locale) != nil else { throw unsupported }
+        guard let dictation else { throw missing }
+        return Ears(dictation: dictation, transcriber: await stopListener(), onlyStop: true)
+    }
+    /// Looks again once the language is here, when it was not on this Mac yet. A download already under way is joined.
+    static func fetched<Found: Sendable>(_ locale: Locale, by assets: SpeechAssets? = nil, fetching: @MainActor @Sendable () -> Void = {},
+                                         _ find: @Sendable () async throws -> Found) async throws -> Found {
+        do { return try await find() } catch let gap as Issue where gap == missing {
+            await fetching()
+            if let assets { try await assets.prepare(locale) } else { try await SpeechAssets.shared.prepare(locale) }
+            try Task.checkCancellation()
+            return try await find()
+        }
+    }
+    static func stopListener() async -> SpeechTranscriber? {
+        guard let english = await stopLocale() else { return nil }
+        return try? await makeTranscriber(for: english)
+    }
+    /// English as it is on this Mac already, or the one to fetch. Nil when this Mac has no transcriber at all.
+    static func stopLocale() async -> Locale? {
+        guard SpeechTranscriber.isAvailable else { return nil }
+        let us = Locale(identifier: "en_US"), here = await SpeechTranscriber.installedLocales.filter { $0.language.languageCode == .english }
+        if let known = here.first(where: { $0.region == us.region }) ?? here.first { return known }
+        return await SpeechTranscriber.supportedLocale(equivalentTo: us)
+    }
+
+    /// macOS lets an app hold only a few languages at once. Those no longer spoken make way.
+    static func surplus(_ held: [Locale], for wanted: [Locale], limit: Int) -> [Locale] {
+        let needed = Set(wanted.map { $0.identifier(.bcp47) }), others = held.filter { !needed.contains($0.identifier(.bcp47)) }
+        return others.count + needed.count > limit ? others : []
+    }
+    static func makeRoom(for wanted: [Locale]) async {
+        for old in surplus(await AssetInventory.reservedLocales, for: wanted, limit: AssetInventory.maximumReservedLocales) {
+            await AssetInventory.release(reservedLocale: old)
+        }
+    }
     static func reserveLocales(_ locales: [Locale], reserve: (Locale) async throws -> Bool = { try await AssetInventory.reserve(locale: $0) }) async throws {
         var seen = Set<String>()
         for locale in locales where seen.insert(locale.identifier(.bcp47)).inserted {
@@ -248,13 +304,15 @@ package actor SpeechInput {
             // False means this app already has the reservation, not that it failed.
             do { _ = try await reserve(locale) }
             catch is CancellationError { throw CancellationError() }
-            catch { throw Issue("Couldn’t reserve on-device speech for \(locale.identifier(.bcp47)). Choose another installed accent in Dictation.") }
+            catch { throw Issue("Couldn’t reserve on-device speech for \(locale.identifier(.bcp47)). Choose another language in Dictation.") }
         }
         try Task.checkCancellation()
     }
 
     static func makeAnalyzer(for modules: [any LocaleDependentSpeechModule]) async throws -> SpeechAnalyzer {
-        try await reserveLocales(modules.flatMap { $0.selectedLocales })
+        let locales = modules.flatMap { $0.selectedLocales }
+        await makeRoom(for: locales)
+        try await reserveLocales(locales)
         return SpeechAnalyzer(modules: modules)
     }
 
@@ -285,21 +343,18 @@ package actor SpeechInput {
     package func start(hints: [String] = [], audioDuration: (@Sendable (Double) -> Void)? = nil, notice: @MainActor @Sendable (String) -> Void = { _ in },
                        fetching: @MainActor @Sendable () -> Void = {},
                        ready: @MainActor @Sendable () -> Void, receive: @escaping @MainActor @Sendable (Revision) -> Void) async throws {
-        let accents = fast && settings != nil ? await DictationSettings.installedAccents() : []
-        let locale = fast ? settings?.locale(in: accents) ?? .current : .current
-        if fast, let settings, !settings.accent.isEmpty, !accents.contains(where: { $0.identifier(.bcp47) == settings.accent }) {
-            await notice("Saved dictation accent unavailable. Using Automatic.")
+        var locale = Locale.current
+        if fast, let settings {
+            guard let found = await SpeechLanguages.read().locale(for: settings.accent) else { throw Self.unsupported }
+            if !settings.accent.isEmpty, found.identifier(.bcp47) != settings.accent { await notice("Your speech language isn’t available. Using the Mac’s.") }
+            locale = found
         }
-        let transcriber: SpeechTranscriber
-        do { transcriber = try await Self.makeTranscriber(for: locale) } catch let gap as Issue where gap == Self.missing {
-            await fetching()
-            try await SpeechAssets.shared.prepare(locale)
-            try Task.checkCancellation()
-            transcriber = try await Self.makeTranscriber(for: locale)
-        }
-        let dictation = fast ? await Self.makeDictation(for: locale, accurate: settings != nil) : nil
-        // The dictation engine supplies the words; the transcriber listens alongside for a lone "stop", which the dictation engine can drop.
-        let modules: [any LocaleDependentSpeechModule] = dictation.map { [$0, transcriber] } ?? [transcriber]
+        language = locale.language.languageCode?.identifier ?? "en"
+        let wanted = locale, fast = fast, accurate = settings != nil
+        let ears = try await Self.fetched(wanted, fetching: fetching) { try await Self.listeners(for: wanted, fast: fast, accurate: accurate) }
+        // It listens without the one for "stop" this time, and has it the next.
+        if ears.transcriber == nil { Task { try? await SpeechAssets.shared.prepare(locale) } }
+        let dictation = ears.dictation, modules = ears.modules
         try Task.checkCancellation()
         let allowed = recording != nil ? true : await Permissions.microphone(AVCaptureDevice.authorizationStatus(for: .audio)) {
             await AVCaptureDevice.requestAccess(for: .audio)
@@ -326,7 +381,7 @@ package actor SpeechInput {
             guard !stopped else { return }
             cancelsEcho.withLock { $0 = processing }
             await ready()
-            try await listen(dictation, transcriber, origin: origin, receive: receive)
+            try await listen(ears, origin: origin, receive: receive)
             return
         }
         let capture = try await CaptureInputSequenceProvider.providerWithSession(from: mic, compatibleWith: modules)
@@ -346,7 +401,7 @@ package actor SpeechInput {
         capture.captureSession.startRunning()
         guard capture.captureSession.isRunning else { throw Issue("Microphone failed to start.") }
         await ready()
-        try await listen(dictation, transcriber, origin: origin, receive: receive)
+        try await listen(ears, origin: origin, receive: receive)
     }
 
     static func completeWords(_ words: [Fragment], transcript: Fragment) -> [Fragment] {
@@ -355,18 +410,22 @@ package actor SpeechInput {
         return words
     }
 
-    private func listen(_ dictation: DictationTranscriber?, _ transcriber: SpeechTranscriber, origin: Double,
+    private func listen(_ ears: Ears, origin: Double,
                         receive: @escaping @MainActor @Sendable (Revision) -> Void) async throws {
-        guard let dictation, let analyzer else { return try await transcribe(transcriber.results, origin: origin, receive: receive) }
+        guard let transcriber = ears.transcriber else {
+            if let dictation = ears.dictation { try await transcribe(dictation.results, origin: origin, receive: receive) }
+            return
+        }
+        guard let dictation = ears.dictation, let analyzer else { return try await transcribe(transcriber.results, origin: origin, receive: receive) }
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { try await self.transcribe(dictation.results, origin: origin, receive: receive) }
-            group.addTask { try await self.transcribe(transcriber.results, origin: origin, signalsFor: analyzer, receive: receive) }
+            group.addTask { try await self.transcribe(transcriber.results, origin: origin, signalsFor: analyzer, onlyStop: ears.onlyStop, receive: receive) }
             // Propagate a failed listener without waiting for the other stream to end.
             while try await group.next() != nil {}
         }
     }
 
-    func transcribe<Results: AsyncSequence>(_ results: Results, origin: Double, signalsFor dictation: SpeechAnalyzer? = nil,
+    func transcribe<Results: AsyncSequence>(_ results: Results, origin: Double, signalsFor dictation: SpeechAnalyzer? = nil, onlyStop: Bool = false,
                                             receive: @MainActor @Sendable (Revision) -> Void) async throws where Results.Element: SpokenResult {
         var timeline = SpeechTimeline(origin: origin)
         var stretch: (from: Double, voice: Double)?
@@ -375,7 +434,8 @@ package actor SpeechInput {
             guard !stopped else { return }
             let value = result.text
             let range = result.range
-            if dictation == nil || Interruption(String(value.characters)) != nil {
+            let word = dictation == nil ? nil : Interruption(String(value.characters), in: language)
+            if dictation == nil || (onlyStop ? word == .stop : word != nil) {
                 guard range.isValid, var bounds = timeline.bounds(start: range.start.seconds, end: range.end.seconds,
                                                                   firstBuffer: firstBuffer.withLock({ $0 })) else {
                     continue
@@ -394,11 +454,12 @@ package actor SpeechInput {
                                     text: String(value[run.range].characters), final: result.isFinal)
                 }
                 let fallback = Fragment(start: bounds.lowerBound, end: bounds.upperBound, text: String(value.characters), final: result.isFinal)
-                await receive(Revision(range: bounds, words: Self.completeWords(words, transcript: fallback), transcript: fallback))
+                await receive(Revision(range: bounds, words: Self.completeWords(words, transcript: fallback), transcript: fallback, language: language))
             }
             // Use the parallel listener's end time, never its other words, to keep separate requests from merging.
             // Not once they have gone on speaking: that ended the phrase in the middle of a word, and the rest of the sentence never came.
-            if let dictation, settings != nil, result.isFinal, range.isValid, range.end.isNumeric,
+            // An English listener does not follow another language well enough to say where its phrases end.
+            if let dictation, !onlyStop, settings != nil, result.isFinal, range.isValid, range.end.isNumeric,
                hearing?.resumed(after: origin + range.end.seconds, now: ProcessInfo.processInfo.systemUptime) != true {
                 try await dictation.finalize(through: range.end)
             }

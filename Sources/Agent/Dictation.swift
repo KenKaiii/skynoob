@@ -4,19 +4,21 @@ import Speech
 package struct DictationSettings: Sendable, Equatable {
     private static let key = "dictation"
     package static let limit = 100
+    /// The speech language picked, such as "fr-CA". Empty follows the Mac.
     package var accent: String
     package let phrases: [String]
 
     package init(defaults: UserDefaults = .standard) {
         let saved = defaults.dictionary(forKey: Self.key)
         accent = saved?["accent"] as? String ?? ""
-        let english = Locale.current.language.languageCode == .english
-        phrases = saved?["phrases"] as? [String] ?? (english ? [
-            "double click", "right click", "scroll up", "scroll down", "select all", "clipboard",
-            "screenshot", "sidebar", "toolbar", "text field", "checkbox", "drop-down",
-            "X profile", "my X profile", "profile banner", "profile photo", "new tab", "memes"
-        ] : [])
+        let spoken = accent.isEmpty ? Locale.current : Locale(identifier: accent)
+        phrases = saved?["phrases"] as? [String] ?? (spoken.language.languageCode == .english ? Self.starters : [])
     }
+    private static let starters = [
+        "double click", "right click", "scroll up", "scroll down", "select all", "clipboard",
+        "screenshot", "sidebar", "toolbar", "text field", "checkbox", "drop-down",
+        "X profile", "my X profile", "profile banner", "profile photo", "new tab", "memes"
+    ]
 
     package init(vocabulary: String) throws {
         var seen = Set<String>(), unique = [String]()
@@ -31,25 +33,12 @@ package struct DictationSettings: Sendable, Equatable {
     }
 
     package func save(to defaults: UserDefaults = .standard) {
-        defaults.set(["accent": accent, "phrases": phrases], forKey: Self.key)
-    }
-
-    package static func installedAccents() async -> [Locale] {
-        // The same accent must work for dictation and the parallel stop listener.
-        let signals = Set(await SpeechTranscriber.installedLocales.map { $0.identifier(.bcp47) })
-        return await DictationTranscriber.installedLocales.filter {
-            $0.language.languageCode == Locale.current.language.languageCode && signals.contains($0.identifier(.bcp47))
-        }.sorted { $0.identifier < $1.identifier }
-    }
-
-    package static func automatic(in installed: [Locale], system: Locale = .current) -> Locale {
-        // The Mac's region can differ from the region in its preferred language.
-        let matches = installed.filter { $0.language.languageCode == system.language.languageCode }
-        return matches.first { $0.region == system.region } ?? matches.first { $0.region == system.language.region } ?? system
-    }
-
-    func locale(in installed: [Locale], system: Locale = .current) -> Locale {
-        installed.first { $0.identifier(.bcp47) == accent } ?? Self.automatic(in: installed, system: system)
+        var saved = defaults.dictionary(forKey: Self.key) ?? [:]
+        // A list nobody changed is not kept, so the English one goes when another language is picked and is back with English.
+        let changed = saved["phrases"] != nil || phrases != DictationSettings(defaults: defaults).phrases
+        saved["phrases"] = changed && phrases != Self.starters ? phrases : nil
+        saved["accent"] = accent
+        defaults.set(saved, forKey: Self.key)
     }
 
     /// The owner's own phrases first, then the words on the screen. A cleared list means no hints at all, as its window says.

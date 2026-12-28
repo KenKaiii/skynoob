@@ -93,9 +93,10 @@ extension DirectAgent {
     package func ingest(_ revision: Revision, source: Source = .voice) {
         guard active else { return }
         let revision = keepsWork ? answerPart(of: revision) : revision
-        let input = revision.transcript.map { [$0] } ?? revision.words
+        let input = revision.transcript.map { [$0] } ?? revision.words, language = revision.language
         guard revision.range.lowerBound >= speechThrough else { return }
-        if let cut, revision.range.lowerBound < cut, Interruption(Self.text(input)) == nil { return }
+        tongue = language
+        if let cut, revision.range.lowerBound < cut, Interruption(Self.text(input), in: language) == nil { return }
         reportedAt = clock
         let gap = revision.range.lowerBound - (fragments.last?.end ?? -.infinity)
         // With nothing running, speech after a pause is a new request. While work is running, more speech adds to the same request.
@@ -104,7 +105,7 @@ extension DirectAgent {
             let pending = released.flatMap { revision.range.lowerBound <= $0 ? $0 : nil }
             reset(); self.source = source; released = pending
         }
-        if let asked, revision.range.lowerBound < asked.at, Interruption(Self.text(input)) == nil { return }
+        if let asked, revision.range.lowerBound < asked.at, Interruption(Self.text(input), in: language) == nil { return }
         // Said after the request was over and work on it had begun: it may change what is under way, which stops for it.
         // Going straight on with an answer nothing has been done about yet is still that answer.
         let answering = keepsWork && asked != nil && done.last?.contains(". asked the user “") == true
@@ -123,7 +124,7 @@ extension DirectAgent {
             if let next = tail.first, next.start - part.end > 0.5 { break }
             tail.insert(part, at: 0)
         }
-        let signal = Interruption(Self.text(tail)) != nil
+        let signal = Interruption(Self.text(tail), in: language) != nil
         if signal { cut = max(cut ?? -.infinity, tail.first?.start ?? revision.range.lowerBound) } else if held { cut = nil }
         let spoken = signal ? Array(parts.dropLast(tail.count)) : parts
         let mark = asked?.at ?? .infinity
@@ -176,7 +177,7 @@ extension DirectAgent {
                 }
                 if !listens { try? await Task.sleep(for: final ? quiet : lull) }
                 guard !Task.isCancelled, let self else { return }
-                finish(signal: signal ? Interruption(Self.text(tail)) : nil)
+                finish(signal: signal ? Interruption(Self.text(tail), in: language) : nil)
             }
         }
         if job == nil, !ran, !words.isEmpty, !signal { begin() }
@@ -190,7 +191,7 @@ extension DirectAgent {
         let text = Self.text(said).drop { !$0.isLetter && !$0.isNumber }
         guard !text.isEmpty else { return revision }
         let whole = Fragment(start: first.start, end: max(first.start, revision.range.upperBound), text: String(text), final: said.allSatisfy(\.final))
-        return Revision(range: whole.start..<whole.end, words: said, transcript: whole)
+        return Revision(range: whole.start..<whole.end, words: said, transcript: whole, language: revision.language)
     }
 
     private func finish(signal: Interruption?) {

@@ -137,19 +137,6 @@ extension SpeechTests {
         #expect(Tuning().accurate && !Tuning.before.accurate && !Tuning("accurate=0").accurate)
     }
 
-    @Test func accentFollowsRegionalOverrideUnlessExplicitlySelectedAndInstalled() throws {
-        let system = Locale(identifier: "en_US@rg=auzzzz")
-        let au = Locale(identifier: "en_AU"), us = Locale(identifier: "en_US")
-        var settings = try DictationSettings(vocabulary: "")
-        #expect(settings.locale(in: [us, au], system: system) == au)
-        #expect(settings.locale(in: [], system: system) == system)
-        #expect(settings.locale(in: [us], system: system) == us)
-        #expect(settings.locale(in: [Locale(identifier: "fr_CA")], system: us) == us)
-        settings.accent = "en-US"
-        #expect(settings.locale(in: [au, us], system: system) == us)
-        #expect(settings.locale(in: [au], system: system) == au)
-    }
-
     @Test func vocabularyKeepsShortNamesAndRejectsOverflowInsteadOfTruncating() throws {
         let settings = try DictationSettings(vocabulary: " \n Drew  Lane\r\ndrew lane\n  C++\nCafé \n")
         #expect(settings.phrases == ["Drew Lane", "C++", "Café"])
@@ -331,5 +318,19 @@ extension SpeechTests {
         // With nothing heard at the microphone the recogniser's own times stand.
         let silent = try await starts(sound: false)
         #expect(silent.count == 3 && abs(silent[0] - 104) < 0.01 && silent[1] == silent[0])
+    }
+}
+
+extension SpeechTests {
+    /// Beside a language Apple only takes dictation in, an English listener hears "stop" and is believed on nothing else.
+    @MainActor @Test func anEnglishListenerBesideAnotherLanguageOnlyHearsStop() async throws {
+        for (onlyStop, heard) in [(true, ["Stop."]), (false, ["Wait", "Stop."])] {
+            let received = Received(), results = AsyncStream<SpokenLine> { feed in
+                for (index, text) in ["Open the noted sip", "Wait", "Stop."].enumerated() { feed.yield(SpokenLine(text, Double(index), Double(index) + 0.5)) }
+                feed.finish()
+            }
+            try await SpeechInput(settings: nil).transcribe(results, origin: 0, signalsFor: SpeechAnalyzer(modules: []), onlyStop: onlyStop) { received.all.append($0) }
+            #expect(received.all.compactMap(\.transcript?.text) == heard)
+        }
     }
 }

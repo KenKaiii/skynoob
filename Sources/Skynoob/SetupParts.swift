@@ -75,6 +75,8 @@ final class SetupLabel: NSTextField {
     var onPress: (() -> Void)?
     var busy = false { didSet { if busy != oldValue { refresh() } } }
     override var title: String { didSet { refresh() } }
+    /// Opens a list, and says so with a small arrow.
+    var opens = false { didSet { if opens != oldValue { refresh() } } }
     override var isEnabled: Bool { didSet { refresh() } }
 
     init(_ title: String, look: Look, symbol: String? = nil) {
@@ -101,7 +103,15 @@ final class SetupLabel: NSTextField {
     @objc private func pressed() { if !busy { onPress?() } }
     private var face: NSFont { look == .primary ? SetupInk.strongBody : look == .chip ? SetupInk.strongSmall : SetupInk.small }
     private var written: NSAttributedString {
-        NSAttributedString(string: title, attributes: [.font: face, .foregroundColor: look == .primary ? Nimbus.night : SetupInk.ink()])
+        let text = NSMutableAttributedString(string: title, attributes: [.font: face, .foregroundColor: look == .primary ? Nimbus.night : SetupInk.ink()])
+        let arrow = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold).applying(.init(paletteColors: [SetupInk.ink()]))
+        guard opens, let image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(arrow) else { return text }
+        let mark = NSTextAttachment()
+        mark.image = image
+        mark.bounds = CGRect(origin: CGPoint(x: 0, y: (face.capHeight - image.size.height) / 2), size: image.size)
+        text.append(NSAttributedString(string: "  ", attributes: [.font: face]))
+        text.append(NSAttributedString(attachment: mark))
+        return text
     }
     override var intrinsicContentSize: NSSize {
         switch look {
@@ -170,7 +180,7 @@ final class SetupLabel: NSTextField {
 
 /// One line of the setup: a permission or a model, with what it is for and the one thing to press.
 @MainActor final class SetupRow: NSView {
-    enum State: Equatable { case action(String, enabled: Bool = true), waiting, done }
+    enum State: Equatable { case action(String, enabled: Bool = true), choice(String), waiting, done }
     private let name: String
     private let detail = SetupInk.label("", SetupInk.small, SetupInk.soft, centered: false)
     private let chip = SetupButton("", look: .chip)
@@ -221,12 +231,22 @@ final class SetupLabel: NSTextField {
     required init?(coder: NSCoder) { nil }
 
     func describe(_ text: String) { detail.stringValue = text; needsLayout = true }
+    /// Opens the list over the button, with the one picked under the pointer.
+    func drop(_ menu: NSMenu) {
+        menu.minimumWidth = chip.bounds.width
+        menu.popUp(positioning: menu.items.first { $0.state == .on }, at: CGPoint(x: 0, y: chip.isFlipped ? 4 : chip.bounds.height - 4), in: chip)
+    }
     private func show(popping: Bool) {
         var acting = false
         if case .action(let title, let enabled) = state {
             acting = true
             chip.title = title; chip.isEnabled = enabled
-            chip.setAccessibilityLabel("\(title) \(name)")
+            chip.opens = false
+            chip.setAccessibilityRole(.button); chip.setAccessibilityLabel("\(title) \(name)"); chip.setAccessibilityValue(nil)
+        } else if case .choice(let title) = state {
+            acting = true
+            chip.title = title; chip.isEnabled = true; chip.opens = true
+            chip.setAccessibilityRole(.popUpButton); chip.setAccessibilityLabel(name); chip.setAccessibilityValue(title)
         }
         chip.isHidden = !acting; spinner.isHidden = state != .waiting; check.isHidden = state != .done
         setAccessibilityValue(state == .done ? "Done" : state == .waiting ? "Waiting" : nil)

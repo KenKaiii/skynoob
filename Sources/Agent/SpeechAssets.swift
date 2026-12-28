@@ -11,7 +11,8 @@ import Speech
     /// Whether the language is on this Mac, or nil when it has no on-device speech at all.
     private let installed: (Locale) async -> Bool?
     private let fetch: (Locale, @escaping @MainActor (Double) -> Void) async throws -> Void
-    private var work: Task<Void, any Error>?
+    private var work: (language: String, round: Int, task: Task<Void, any Error>)?
+    private var round = 0
 
     init(installed: @escaping (Locale) async -> Bool? = SpeechAssets.onMac,
          fetch: @escaping (Locale, @escaping @MainActor (Double) -> Void) async throws -> Void = SpeechAssets.download) {
@@ -19,44 +20,54 @@ import Speech
     }
 
     /// Everyone who asks while it is being fetched waits for the same download, and stopping the microphone does not lose it.
-    package func prepare(_ locale: Locale? = nil) async throws {
-        if let work { return try await work.value }
-        let task = Task { try await run(locale) }
-        work = task
-        defer { work = nil }
+    /// Another language takes over: from then on the state is about that one.
+    package func prepare(_ asked: Locale? = nil) async throws {
+        let locale = if let asked { asked } else { await SpeechLanguages.read().locale(for: DictationSettings().accent) }
+        let language = locale?.identifier(.bcp47) ?? ""
+        if let work, work.language == language { return try await work.task.value }
+        work?.task.cancel()
+        round += 1
+        let mine = round, task = Task { try await run(locale, mine) }
+        work = (language, mine, task)
+        defer { if work?.round == mine { work = nil } }
         try await task.value
     }
-    private func run(_ asked: Locale?) async throws {
-        let locale = if let asked { asked } else { DictationSettings().locale(in: await DictationSettings.installedAccents()) }
-        guard let present = await installed(locale) else {
-            state = .unsupported
+    private func run(_ locale: Locale?, _ mine: Int) async throws {
+        func show(_ next: State) { if round == mine { state = next } }
+        guard let locale, let present = await installed(locale) else {
+            show(.unsupported)
             throw SpeechInput.unsupported
         }
-        if present { state = .ready; return }
-        state = .fetching(0)
+        if present { show(.ready); return }
+        show(.fetching(0))
         do {
-            try await fetch(locale) { [weak self] part in if self?.fetching == true { self?.state = .fetching(part) } }
-            state = .ready
+            try await fetch(locale) { [weak self] part in if self?.round == mine, self?.fetching == true { self?.state = .fetching(part) } }
+            show(.ready)
         } catch {
-            state = .failed
+            show(.failed)
             throw Issue("Speech couldn’t download", advice: "Check your internet and try again.")
         }
     }
 
     private static func onMac(_ locale: Locale) async -> Bool? {
-        guard SpeechTranscriber.isAvailable, await SpeechTranscriber.supportedLocale(equivalentTo: locale) != nil else { return nil }
-        guard (try? await SpeechInput.makeTranscriber(for: locale)) != nil else { return false }
-        guard await DictationTranscriber.supportedLocale(equivalentTo: locale) != nil else { return true }
-        return await SpeechInput.makeDictation(for: locale) != nil
+        let words = await SpeechInput.transcribes(locale), dictated = await DictationTranscriber.supportedLocale(equivalentTo: locale) != nil
+        guard words || dictated else { return nil }
+        if words, (try? await SpeechInput.makeTranscriber(for: locale)) == nil { return false }
+        if dictated, await SpeechInput.makeDictation(for: locale) == nil { return false }
+        if !words, await SpeechInput.stopLocale() != nil, await SpeechInput.stopListener() == nil { return false }
+        return true
     }
     private static func download(_ locale: Locale, progress: @escaping @MainActor (Double) -> Void) async throws {
         var modules = [any SpeechModule]()
-        if let words = await SpeechTranscriber.supportedLocale(equivalentTo: locale) {
+        // Without a transcriber for the language, the English one is fetched to hear "stop".
+        let transcribed = await SpeechInput.transcribes(locale) ? await SpeechTranscriber.supportedLocale(equivalentTo: locale) : await SpeechInput.stopLocale()
+        if let words = transcribed {
             modules.append(SpeechTranscriber(locale: words, preset: .timeIndexedProgressiveTranscription))
         }
         if let words = await DictationTranscriber.supportedLocale(equivalentTo: locale) {
             modules.append(DictationTranscriber(locale: words, preset: SpeechInput.dictationPreset(accurate: true)))
         }
+        await SpeechInput.makeRoom(for: [locale, transcribed].compactMap(\.self))
         guard let request = try await AssetInventory.assetInstallationRequest(supporting: modules) else { return }
         let watch = Task {
             while !Task.isCancelled {

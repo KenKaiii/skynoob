@@ -20,7 +20,7 @@ struct MemoryContext: Sendable {
     func apply(to turn: inout Turn, task: MemoryTask, recent: [MemoryTask], shared: [String], temporary: Bool, deeds: Bool = true, standing: String = "") {
         var header = "Current task #\(task.id)" + (temporary ? " (temporary session)" : "")
         if let pending = task.pending { header += "\nNo receipt; may already have run: " + pending.clipped(min(120, bytes / 10)) }
-        if !standing.isEmpty { header += "\nThe user's custom instructions, for every request unless this one says otherwise:\n" + standing.clipped(min(2_400, bytes / 5)) }
+        if !standing.isEmpty { header += "\nThe user's custom instructions, for every request unless this one says otherwise:\n" + standing.clipped(min(2_500, bytes / 5)) }
         if !shared.isEmpty {
             let facts = shared.joined(separator: "\n")
             header += "\nShared preferences:\n" + facts.clipped(min(1_600, bytes / 5))

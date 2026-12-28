@@ -220,6 +220,14 @@ import AppKit
     var takesPage: Glances.Taker?, readsPage: Glances.Reader?
     /// What the owner wants kept to in every request, in their own words.
     package var standing = ""
+    /// The language they were last heard in.
+    var tongue = "en"
+    /// With the language to answer in when they speak one other than English. English requests go out exactly as before.
+    var rules: String {
+        guard source != .typed, tongue != "en", let name = Locale(identifier: "en").localizedString(forLanguageCode: tongue) else { return standing }
+        let line = "The user speaks \(name). Write answers and questions to them in \(name)."
+        return standing.isEmpty ? line : line + "\n" + standing
+    }
     /// The words the Mac has been playing, when they are listened to.
     package var playing: (() -> String)?
     /// More words have come: the next look can be made ready while they talk.

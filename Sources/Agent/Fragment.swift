@@ -11,13 +11,8 @@ package struct Revision: Sendable {
     let range: Range<Double>
     let words: [Fragment]
     var transcript: Fragment?
-}
-
-enum Interruption: String {
-    case wait, stop, cancel
-    init?(_ text: String) {
-        self.init(rawValue: text.lowercased().trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)))
-    }
+    /// The language it was heard in.
+    var language = "en"
 }
 
 extension String {

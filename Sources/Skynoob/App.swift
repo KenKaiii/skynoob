@@ -739,10 +739,10 @@ import ServiceManagement
     }
     func editDictation() {
         Task {
-            let installed = await DictationSettings.installedAccents()
+            let languages = await SpeechLanguages.read()
             let current = DictationSettings(defaults: defaults)
             let panel = DictationPanel()
-            guard let next = panel.edit(current, installed: installed), next != current else { return }
+            guard let next = panel.edit(current, languages: languages), next != current else { return }
             next.save(to: defaults)
             if speech != nil, !CommandLine.words.contains("--hear") { restart() }
         }

@@ -62,7 +62,13 @@ package actor MacSound {
     /// Runs until it is stopped or the sound can no longer be had, for example because a display went away.
     package func listen(settings: DictationSettings = DictationSettings(), ready: @Sendable () -> Void = {}) async throws {
         guard CGPreflightScreenCaptureAccess() else { throw Issue("Screen Recording is off.") }
-        let transcriber = try await SpeechInput.makeTranscriber(for: settings.locale(in: await DictationSettings.installedAccents()))
+        guard let locale = await SpeechLanguages.read().locale(for: settings.accent) else { throw SpeechInput.unsupported }
+        // The microphone may be fetching the same language just now: giving up meanwhile would leave the Mac's sound unheard for the whole session.
+        let ears = try await SpeechInput.fetched(locale) { try await SpeechInput.listeners(for: locale) }
+        if let transcriber = ears.transcriber, !ears.onlyStop { try await listen(with: transcriber, ready: ready) }
+        else if let dictation = ears.dictation { try await listen(with: dictation, ready: ready) }
+    }
+    private func listen<Ear: LocaleDependentSpeechModule>(with transcriber: Ear, ready: @Sendable () -> Void) async throws where Ear.Result: SpokenResult {
         let engine = try await SpeechInput.makeAnalyzer(for: [transcriber])
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let target = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]),
@@ -98,7 +104,7 @@ package actor MacSound {
         return (input, feed, over)
     }
     /// The recogniser's results stay open when its input ends, and even after it is finished if nothing had played yet, so the sound's own end is waited for too.
-    static func follow(_ transcriber: SpeechTranscriber, until over: AsyncStream<Never>, into heard: HeardSound) async throws {
+    static func follow<Ear: SpeechModule>(_ transcriber: Ear, until over: AsyncStream<Never>, into heard: HeardSound) async throws where Ear.Result: SpokenResult {
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask {
                 for try await result in transcriber.results { heard.put(String(result.text.characters), final: result.isFinal, now: Marks.now) }
