@@ -1433,13 +1433,16 @@ import AppKit
         // Fragments belong to one action, one target and one receipt, even across pauses in the reply.
         func typeLine(_ first: Step, from thought: Thought, sent: inout String) async throws -> String {
             let type = try hands.typist()
-            var part = first, result = ""
+            var part = first, result = "", kept = ""
             while true {
                 try Task.checkCancellation()
                 guard thought.failure == nil else { throw Issue("reply ended partway through typing; check the text already entered") }
                 guard !held, whole(thought) else { throw Issue("typing interrupted by new speech") }
                 if cutIn { try await Task.sleep(for: .milliseconds(8)); continue }
-                guard case .type(let text) = part.move else { throw Issue("incomplete typing command") }
+                guard case .type(let fragment) = part.move else { throw Issue("incomplete typing command") }
+                var text = kept + fragment
+                kept = ""
+                if part.moreText { (text, kept) = Hands.ready(text) }
                 if !text.isEmpty {
                     result = try await type(text)
                     try Task.checkCancellation()
@@ -1804,7 +1807,7 @@ import AppKit
                                         why = Proof.compare(text, reads) == .arriving ? "the text stopped short" : "the field reads something else"
                                         result = Proof.compare(text, reads) == .arriving
                                             ? "FAILED: \(result), but only its beginning is in the field, up to “\(reads.suffix(80))”. The rest may still come: look first, add only what is missing, and send nothing before it is whole"
-                                            : "FAILED: \(result), but the field now reads “\(reads.clipped(300))” there. Correct only what is wrong, unless it is meant to look like that"
+                                            : "FAILED: \(result), but \(Proof.slip(text, reads)). Correct only what is wrong before going on, unless it is meant to look like that"
                                     }
                                 }
                             }

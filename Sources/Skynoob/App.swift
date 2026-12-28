@@ -80,7 +80,7 @@ import ServiceManagement
                                        notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false, pending: title.hasSuffix("…")) })
     lazy var guide = DropGuide(busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil }, reopen: { [weak self] in self?.reopen() })
     var diagnostics: Bool { CommandLine.words.contains("--diagnostics") }
-    // `gpt`, or `model:` and the name of a model the owner added. Older: a Decisions picker's own name, meaning that picker with GPT.
+    // `gpt` (the ChatGPT login alone), `openrouter` (the same model, paid for, once agreed to), or `model:` and the name of an added model. Older: a Decisions picker's own name, meaning that picker with GPT.
     var pick: String { CommandLine.value("--brain") ?? defaults.string(forKey: "brain") ?? "gpt" }
     /// The decision model beside the writer: a preset or an OpenRouter model ID.
     var picker: String? { CommandLine.value("--picker") ?? defaults.string(forKey: "picker") }
@@ -217,7 +217,7 @@ import ServiceManagement
             catch { trouble = error.localizedDescription }
             guard let self, !Task.isCancelled else { return }
             login = nil
-            if trouble == nil { restart() }
+            if trouble == nil { ModelRoute.loggedIn(in: defaults); restart() }
             done(trouble)
         }
     }
@@ -278,7 +278,14 @@ import ServiceManagement
         await preparing?.value
     }
 
+    /// How the session under way reaches its model. Nil when it uses none.
+    private var route: ModelRoute?
+    func route(signedIn: Bool) -> ModelRoute { .to(pick, added: chosen != nil, signedIn: signedIn, hasKey: openRouterKey != nil) }
+    /// The ChatGPT login this session was started on is gone. It ends then, or its decision model would go on spending OpenRouter credit by itself.
+    private var lapsed: Bool { route == .login && !ChatGPTLogin.loggedIn }
+
     func makeBrain() -> (brain: any Brain, label: String, side: Int)? {
+        route = nil
         // `--do '{"actions":[…]}'` replays fixed actions (screen points) with no model, to check input delivery.
         if let flag = CommandLine.words.firstIndex(of: "--do"), CommandLine.words.indices.contains(flag + 1) {
             return (ReplayBrain(CommandLine.words[flag + 1]), "Replay", tuning.side)
@@ -290,10 +297,14 @@ import ServiceManagement
         let added = chosen.flatMap { choice in ChatBrain(choice, key: ModelStore.key(for: choice), tuning: tuning).map { (choice: choice, brain: $0) } }
         var writing = tuning
         if !fast { writing.tier = "" }
-        let gpt: GPTBrain? = added == nil && ChatGPTLogin.loggedIn ? GPTBrain(writing) : nil
+        let route = ModelRoute.to(pick, added: added != nil, signedIn: ChatGPTLogin.loggedIn, hasKey: openRouterKey != nil)
+        self.route = route
+        guard route.works else { return nil }
+        if route == .login { ModelRoute.loggedIn(in: defaults) }
+        let gpt: GPTBrain? = route == .login ? GPTBrain(writing) : nil
         if let key = openRouterKey, let model = decisionModel(signedIn: gpt != nil, added: added != nil) {
-            // A picker races whichever model is selected. With a key and no ChatGPT login the default writer is reached through OpenRouter, so a key alone can do everything.
-            let writer: (any Brain)? = added?.brain ?? gpt ?? ChatBrain(DecisionModel.writer, key: key, tuning: tuning)
+            // A picker races whichever model is selected. Once the owner has agreed to pay, OpenRouter writes too, so a key alone can do everything.
+            let writer: (any Brain)? = added?.brain ?? gpt ?? (route == .openRouter ? ChatBrain(DecisionModel.writer, key: key, tuning: tuning) : nil)
             // Beside a decision model the writer gets the same second attempt on a late reply as it does alone.
             let backed: (any Brain)? = tuning.backup ? writer.map { HedgedBrain($0) } : writer
             if let brain = DecisionBrain(model, key: key, fallback: backed, writerName: added?.choice.name ?? "GPT", tuning: tuning) {
@@ -315,7 +326,7 @@ import ServiceManagement
             return false
         }
         guard let (brain, label, side) = makeBrain() else {
-            mic?.notice("Log in with ChatGPT or add an OpenRouter key.", fix: .models)
+            if case .stopped(let issue)? = route { mic?.notice(issue) } else { mic?.notice("That model could not be started.", fix: .models) }
             return false
         }
         // A run made with switches off is recorded apart from normal runs.
@@ -535,6 +546,12 @@ import ServiceManagement
     }
 
     func receive(_ state: DirectAgent.Status) {
+        if lapsed, !scripted, setup?.practising != true, case .stopped(var issue) = route(signedIn: false) {
+            // Without a key there is no other way in to explain, only a login that ended.
+            if openRouterKey == nil, case .failed(let own) = state { issue = own }
+            stop(issue: issue)
+            return
+        }
         var mode: MicMode = speech == nil ? .idle : .listening
         var ended = false
         let message: String
@@ -684,6 +701,11 @@ import ServiceManagement
         mic?.beginTyping(busy: agent?.busy == true, draft: draft(action))
     }
     @discardableResult func submit(_ text: String, for original: DirectAgent.Draft? = nil) -> Bool {
+        if lapsed {
+            // Said before anything is closed: closing would clear what they typed.
+            if case .stopped(let issue) = route(signedIn: false) { mic?.notice(issue); return false }
+            restart()
+        }
         guard agent != nil || start(listening: false), let agent else { return false }
         guard agent.submit(text, for: original ?? agent.draft()) else {
             mic?.notice("Task or question changed. Draft kept. Clear it to start again.")
@@ -706,6 +728,8 @@ import ServiceManagement
             mic?.notice("OpenRouter key saved.", warning: false)
             openRouterKey = text
             restart()
+            // A key with nothing else to use it: ask now, or it would seem to do nothing.
+            if !route(signedIn: ChatGPTLogin.loggedIn).works { useOpenRouter() }
         }
     }
     func editDictation() {
@@ -755,13 +779,18 @@ import ServiceManagement
     }
     // The Mac's own sound is cancelled automatically; other voices in the room need the system's Voice Isolation, which only the user can switch on.
     @objc func micMode() { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
-    /// An older stored choice named the picker as the model. Split it in two before either is changed, so choosing a model keeps the picker.
-    private func separate() {
-        guard let old = defaults.string(forKey: "brain"), DecisionModel(rawValue: old) != nil else { return }
-        if defaults.string(forKey: "picker") == nil { defaults.set(old, forKey: "picker") }
-        defaults.set("gpt", forKey: "brain")
+    @objc func useGPT() { ModelRoute.choose("gpt", in: defaults); restart() }
+    /// Asked before anything new is charged to OpenRouter. What was agreed to is kept as the choice itself.
+    private func agrees(toPayFor name: String, _ more: String = "") -> Bool {
+        let detail = "\(name) costs money: every request is charged to your OpenRouter credit." + more
+        return HaloDialog("Pay through OpenRouter?", detail: detail, symbol: "creditcard", action: "Use and pay").run()
     }
-    @objc func useGPT() { separate(); defaults.set("gpt", forKey: "brain"); restart() }
+    @discardableResult func useOpenRouter() -> Bool {
+        guard openRouterKey != nil, agrees(toPayFor: "GPT-6.1 Terra", " It stays on until you log in with ChatGPT or choose another model.") else { return false }
+        ModelRoute.choose(ModelRoute.paid, in: defaults)
+        restart()
+        return true
+    }
     func logInToUse() {
         mic?.notice("Finish logging in to ChatGPT in your browser.", pending: true)
         logIn { [weak self] trouble in
@@ -777,23 +806,26 @@ import ServiceManagement
         }
     }
     /// On, or off when it is the one already racing the model.
-    func usePicker(_ model: DecisionModel) {
-        let on = decisionModel(signedIn: ChatGPTLogin.loggedIn) == model
-        separate()
+    func usePicker(_ model: DecisionModel, agreed: Bool = false) {
+        let now = decisionModel(signedIn: ChatGPTLogin.loggedIn), on = now == model
+        guard agreed || now != nil || agrees(toPayFor: model.title, " That is so with a ChatGPT login too.") else { return }
+        ModelRoute.separate(in: defaults)
         if on { defaults.removeObject(forKey: "picker") } else { defaults.set(model.rawValue, forKey: "picker") }
         restart()
     }
     func otherDecisionModel() {
-        let detail = "Enter the OpenRouter ID of a Decisions model that accepts screenshots and supports choice and noul questions. It will work alongside your writing model."
+        let detail = "Enter the OpenRouter ID of a Decisions model that accepts screenshots and supports choice and noul questions. It will work alongside your writing model, and every request is charged to your OpenRouter credit."
         guard let name = ask("Decision model", detail: detail, placeholder: "provider/model", secret: false) else { return }
         guard let model = DecisionModel(rawValue: name) else {
             mic?.notice("Use the model ID in provider/model format", fix: .models)
             return
         }
-        if decisionModel(signedIn: ChatGPTLogin.loggedIn) != model { usePicker(model) }
+        if decisionModel(signedIn: ChatGPTLogin.loggedIn) != model { usePicker(model, agreed: true) }
     }
     func useModel(_ name: String) {
-        separate(); defaults.set("model:" + name, forKey: "brain"); restart()
+        let paying = chosen?.throughOpenRouter == true || route(signedIn: ChatGPTLogin.loggedIn) == .openRouter
+        if !paying, ModelStore.load().first(where: { $0.name == name })?.throughOpenRouter == true, !agrees(toPayFor: name) { return }
+        ModelRoute.choose("model:" + name, in: defaults); restart()
     }
     @objc func removeModel() {
         guard let choice = chosen else { return }
@@ -802,7 +834,7 @@ import ServiceManagement
     }
     /// Any model from any service or local server that speaks the common chat format. It is tested before it is kept.
     @objc func addModel() {
-        let detail = "Any service or local server with a chat-completions address works: OpenRouter, Gemini, Anthropic, OpenAI, Ollama, LM Studio and others. The key is saved in your Keychain; leave it empty for a local server or a service whose key is already saved. The model is tested once before it is kept."
+        let detail = "Any service or local server with a chat-completions address works: OpenRouter, Gemini, Anthropic, OpenAI, Ollama, LM Studio and others. The key is saved in your Keychain; leave it empty for a local server or a service whose key is already saved. The model is tested once before it is kept. A paid service charges for that and for every request after it."
         let dialog = HaloDialog("Add a model", detail: detail, symbol: "plus", action: "Test and add", width: 400)
         let rows = [("Name", "Shown in the menu", false), ("Address", "https://openrouter.ai/api/v1 or http://localhost:11434/v1", false), ("Model", "The service's name for the model", false), ("Key", "Optional", true)]
         let fields = rows.map { dialog.field($0.0, placeholder: $0.1, secret: $0.2) }

@@ -24,17 +24,15 @@ package struct DecisionModel: RawRepresentable, CaseIterable, Hashable, Sendable
         self.init(rawValue, rawValue, rawValue, .decision)
     }
 
-    /// What does the writing when there is a key and no ChatGPT login: the same model, reached through OpenRouter.
+    /// What does the writing once the owner has chosen to pay for it: the same model as the login gives, reached through OpenRouter.
     package static let writer = ModelChoice(name: "GPT", address: DecisionTransport.base.absoluteString, model: "openai/" + GPTBrain.model)
-    /// Who pays for the default writer, as the menu says it. Nil when it cannot be reached yet.
-    package static func payer(signedIn: Bool, hasKey: Bool) -> String? { signedIn ? "ChatGPT login" : hasKey ? "Paid through OpenRouter" : nil }
 
     /// `picker` is the picker switched on beside whichever model is selected. The older `pick` values `jev` and `clef-flash` still mean that picker with GPT.
     package static func selected(_ pick: String, picker: String? = nil, hasKey: Bool, signedIn: Bool) -> Self? {
         guard hasKey else { return nil }
         if let model = picker.flatMap(Self.init(rawValue:)) { return model }
         if pick.hasPrefix("model:") { return nil }
-        return Self(rawValue: pick) ?? (signedIn ? nil : .jev)
+        return Self(rawValue: pick) ?? (pick == ModelRoute.paid && !signedIn ? .jev : nil)
     }
 }
 

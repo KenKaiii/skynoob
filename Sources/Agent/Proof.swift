@@ -48,6 +48,21 @@ import Foundation
         let wanted = text.lowercased().filter { $0.isLetter || $0.isNumber }, found = reading.lowercased().filter { $0.isLetter || $0.isNumber }
         return found.hasPrefix(wanted) ? .same : wanted.hasPrefix(found) ? .arriving : .differs
     }
+    /// The first place where the two part, with the words around it: a long message looks right at its beginning.
+    nonisolated static func slip(_ text: String, _ reading: String) -> String {
+        func letters(_ text: String) -> [(place: String.Index, letter: String)] {
+            text.indices.filter { text[$0].isLetter || text[$0].isNumber }.map { ($0, text[$0].lowercased()) }
+        }
+        let wanted = letters(text), found = letters(reading)
+        let same = zip(wanted, found).prefix { $0.letter == $1.letter }.count
+        func around(_ text: String, _ letters: [(place: String.Index, letter: String)]) -> String {
+            let place = same < letters.count ? letters[same].place : text.endIndex
+            let start = text.index(place, offsetBy: -60, limitedBy: text.startIndex) ?? text.startIndex
+            let end = text.index(place, offsetBy: 60, limitedBy: text.endIndex) ?? text.endIndex
+            return (start > text.startIndex ? "…" : "") + text[start..<end] + (end < text.endIndex ? "…" : "")
+        }
+        return "the field now reads “\(around(reading, found))” where “\(around(text, wanted))” was typed"
+    }
     /// What the field reads instead of `text`, once it has rested on that. Nil when it is right or cannot be told.
     func differs(from text: String) async -> String? { await Self.settle(text) { reading } }
 

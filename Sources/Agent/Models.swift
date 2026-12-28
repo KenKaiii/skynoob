@@ -40,6 +40,8 @@ package struct ModelChoice: Codable, Sendable, Equatable {
     package var host: String { base?.host ?? "" }
     /// A model on this Mac needs no key and sends nothing off the machine.
     package var local: Bool { ["localhost", "127.0.0.1", "::1"].contains(host) }
+    /// Charged to the owner's OpenRouter credit.
+    package var throughOpenRouter: Bool { let host = host.lowercased(); return host == "openrouter.ai" || host.hasSuffix(".openrouter.ai") }
 }
 
 /// The owner's own list of models, and one Keychain key per service address.

@@ -110,6 +110,29 @@ private actor Writer: Brain {
         #expect(await brain.turns.last?.done.last?.contains("only its beginning is in the field, up to “two w”") == true)
     }
 
+    /// The slip was past the 300 letters the model was shown, so a message that looked right was sent.
+    @Test func aSlipLateInALongMessageIsTheWordsShown() async throws {
+        let start = String(repeating: "All of this is right. ", count: 20)
+        let text = start + "Then test a fix, and report the findings with a note.", reads = start + "Then test aix, and report th fe findings with a note."
+        let said = Proof.slip(text, reads)
+        #expect(said.contains("test aix, and report th fe findings") && said.contains("test a fix, and report the findings") && said.count < 320)
+        #expect(Proof.slip("a fix", "aix f") == "the field now reads “aix f” where “a fix” was typed")
+        let typed = Step(.type(text))
+        hands.field = { _ in reads }
+        let brain = Writer([[typed, end], [end]])
+        try await run(brain)
+        #expect(await brain.turns.last?.done.last?.contains("report th fe findings") == true)
+    }
+
+    /// A word of one letter goes in with the next one, so that it keeps its space, and nothing is lost at the end.
+    @Test func streamedWordsReachTheFieldWholeAndWithTheirSpaces() async throws {
+        let words = ["Please", " implement", " a", " safeguard", " so", " I", " a", " b"]
+        let steps = words.enumerated().map { Step.typed(Substring($1), more: $0 < words.count - 1) }
+        try await run(Writer([steps + [end], [end]]))
+        let typed = hands.moves.compactMap { if case .type(let text) = $0 { text } else { nil } }
+        #expect(typed == ["Please", " implement", " a safeguard", " so", " I a", " b"])
+    }
+
     /// Short text goes letter by letter, for boxes that take one each and lists that search as one types.
     @Test func longTextGoesAFewLettersAtATime() {
         let text = String(repeating: "Trains to York ", count: 12) + "\n" + "🙂 end", pieces = Hands.pieces(text)

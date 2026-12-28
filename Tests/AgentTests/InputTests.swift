@@ -131,11 +131,39 @@ extension InputTests {
 }
 
 @Test func spacesAreNeverTypedAlone() {
-    #expect(Hands.pieces("a big cat") == ["a", " b", "i", "g", " c", "a", "t"])
+    #expect(Hands.pieces("a big cat") == ["a ", "b", "i", "g ", "c", "a", "t"])
     #expect(Hands.pieces("end \nnext\t x ") == ["e", "n", "d ", "\n", "n", "e", "x", "t", "\t", " x "])
     #expect(Hands.pieces(" ") == [" "])
     for text in ["", "two  spaces", "  indented\n\n  again  ", "é 🙂 你好 ok"] {
         #expect(Hands.pieces(text).joined() == text)
         #expect(!Hands.pieces(text).contains(" "))
+    }
+}
+
+/// macOS holds back the second of two events in a row that begin with a space, and the letters after it overtake it. Both lines are messages that came out wrong.
+@Test func noTwoKeysInARowBeginWithASpace() {
+    for text in ["Please implement a safeguard so Skynoob never switches", "implement and test a fix, and report the findings", "a b c d e, or a 5 a 6?",
+                 " a b", "abcdefg hijklmn opqrstu a b", "end \n a\n b\t c", "two  spaces  a  b"] {
+        let letters = Array(text)
+        for width in 1...letters.count {
+            // As it streams in from a model, cut after every `width` letters.
+            var sent = [String](), kept = ""
+            for start in stride(from: 0, to: letters.count, by: width) {
+                let end = min(start + width, letters.count), part = Hands.ready(kept + String(letters[start..<end]))
+                kept = part.later
+                sent.append(part.now)
+                if end == letters.count { sent.append(kept) }
+            }
+            for typed in [0, 200] {
+                let events = sent.flatMap { Hands.bunches(Hands.pieces($0), typed: typed) }
+                #expect(events.joined() == text)
+                #expect(!zip(events, events.dropFirst()).contains { $0.hasPrefix(" ") && $1.hasPrefix(" ") })
+                if width == letters.count { #expect(!events.contains(" ")) }
+            }
+        }
+    }
+    // Only a word of one letter waits; everything else goes in as it comes.
+    for (text, now, later) in [(" a", "", " a"), ("one\n a", "one\n", " a"), (" ", "", " "), (" fix", " fix", ""), ("a ", "a ", ""), ("one\n", "one\n", ""), ("", "", "")] {
+        #expect(Hands.ready(text) == (now, later))
     }
 }

@@ -129,8 +129,5 @@ import Testing
         // The same model the login gives, at the one address the OpenRouter key is kept for.
         #expect(DecisionModel.writer.model == "openai/gpt-6.1-terra" && DecisionModel.writer.coordinates == .pixels)
         #expect(ModelStore.account(for: DecisionModel.writer) == "openrouter")
-        // The menu says who pays, and never a login that is not there.
-        #expect(DecisionModel.payer(signedIn: true, hasKey: true) == "ChatGPT login" && DecisionModel.payer(signedIn: false, hasKey: true) == "Paid through OpenRouter")
-        #expect(DecisionModel.payer(signedIn: false, hasKey: false) == nil)
     }
 }

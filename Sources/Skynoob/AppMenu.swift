@@ -48,7 +48,7 @@ extension App {
             if !ink.drawings.isEmpty { items.append(MicItem("Erase drawings", .link(.drawings))) }
             let signedIn = ChatGPTLogin.loggedIn
             let racing = decisionModel(signedIn: signedIn)
-            let writer = chosen?.name ?? (signedIn || racing != nil ? "GPT-6.1 Terra" : nil)
+            let writer = chosen?.name ?? (route(signedIn: signedIn).works ? "GPT-6.1 Terra" : nil)
             let model = writer.map { name in racing.map { $0.label + " + " + name } ?? name } ?? "Choose…"
             items.append(.divider)
             items.append(MicItem("Model", .link(.models), detail: model))
@@ -116,19 +116,22 @@ extension App {
         case .models:
             let custom = chosen, signedIn = ChatGPTLogin.loggedIn
             let picker = decisionModel(signedIn: signedIn)
-            // The models are one choice. With a key and no login the same model is reached through OpenRouter, behind a picker: the row says so,
-            // and logging in is a row of its own.
-            let payer = DecisionModel.payer(signedIn: signedIn, hasKey: openRouterKey != nil), logIn = loggingIn ? "Finish in your browser" : "Log in with ChatGPT"
-            items.append(MicItem("GPT-6.1 Terra", .check(custom == nil && payer != nil), detail: payer ?? logIn, stay: payer != nil) { owner in
-                if payer != nil { owner.useGPT() } else { owner.logInToUse() }
+            // The models are one choice. Without a login the same model can be had through OpenRouter, as a row of its own that asks before it charges.
+            let route = route(signedIn: signedIn), logIn = loggingIn ? "Finish in your browser" : "Log in with ChatGPT"
+            items.append(MicItem("GPT-6.1 Terra", .check(route == .login), detail: signedIn ? "ChatGPT login" : logIn, stay: signedIn) { owner in
+                if signedIn { owner.useGPT() } else { owner.logInToUse() }
             })
-            if !signedIn, payer != nil { items.append(MicItem(logIn, icon: "person.crop.circle") { $0.logInToUse() }) }
+            if !signedIn, openRouterKey != nil {
+                items.append(MicItem("GPT-6.1 Terra", .check(route == .openRouter), detail: "Paid through OpenRouter") { owner in
+                    if route != .openRouter { owner.useOpenRouter() }
+                })
+            }
             for choice in ModelStore.load() {
                 items.append(MicItem(choice.name, .check(choice == custom), detail: choice.local ? "On this Mac" : choice.host, stay: true) { $0.useModel(choice.name) })
             }
             items.append(.divider)
             // A picker is on or off beside whichever model is chosen. The one that stays on with nothing chosen cannot be switched off.
-            let kept = custom == nil ? DecisionModel.selected("gpt", hasKey: openRouterKey != nil, signedIn: signedIn) : nil
+            let kept = custom == nil ? DecisionModel.selected(route == .openRouter ? ModelRoute.paid : "gpt", hasKey: openRouterKey != nil, signedIn: signedIn) : nil
             var options = DecisionModel.allCases
             if let picker, !options.contains(picker) { options.append(picker) }
             for model in options {

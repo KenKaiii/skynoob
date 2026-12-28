@@ -217,7 +217,7 @@ import QuartzCore
             block.wantsLayer = true
             var y: CGFloat = 0
             for part in parts {
-                part.setFrameOrigin(CGPoint(x: 0, y: y))
+                part.setFrameOrigin(CGPoint(x: part is NSTextField ? 16 : 0, y: y))
                 block.addSubview(part)
                 y += part.frame.height + 8
             }
@@ -234,7 +234,10 @@ import QuartzCore
         models = ["gpt": gpt, "openrouter": router]
         for (name, row) in models { row.onPress = { [weak self] in self?.pick(name) } }
         lane(.list, "Connect an account", [gpt, router], error: loginError)
-        lane(.key, "OpenRouter key", [key], error: keyError)
+        // Entering a key here is agreeing to pay for its use, so it is said beside the field.
+        let cost = SetupInk.label("Every request is charged to your OpenRouter credit.", SetupInk.small, SetupInk.soft, centered: false)
+        cost.frame = CGRect(x: 0, y: 0, width: 408, height: 18)
+        lane(.key, "OpenRouter key", [key, cost], error: keyError)
         // What went wrong with a login can take two lines.
         loginError.frame.size.height = 36
         loginError.lineBreakMode = .byWordWrapping; loginError.maximumNumberOfLines = 2; loginError.cell?.wraps = true
@@ -471,8 +474,10 @@ import QuartzCore
     // MARK: Model
 
     private var signedIn: Bool { ChatGPTLogin.loggedIn }
+    /// A saved key counts only once the owner has agreed to pay: it is still there after a ChatGPT login has ended.
+    private var paying: Bool { owner?.pick == ModelRoute.paid && OpenRouterKey.load() != nil }
     /// Either way in is enough, and there is nothing to choose between: the app sets the models that go with each.
-    private var connected: Bool { signedIn || OpenRouterKey.load() != nil }
+    private var connected: Bool { signedIn || paying }
     private func paintModel() {
         let keyed = OpenRouterKey.load() != nil, waiting = owner?.loggingIn == true
         // A login sent to the browser shows as waiting for a few seconds, then offers to start again in case the tab was closed.
@@ -480,12 +485,13 @@ import QuartzCore
         let logged = owner?.fast == true && !mending ? "Fast replies use your plan 2.5 times as fast" : "Logged in"
         models["gpt"]?.describe(signedIn ? logged : waiting ? "Finish in your browser" : "Use your ChatGPT plan")
         models["gpt"]?.state = fresh ? .waiting : signedIn && !mending ? .done : .action(waiting ? "Try again" : signedIn ? "Log in again" : "Log in")
-        models["openrouter"]?.describe(keyed ? "Key saved" : "Faster, with your own key")
-        models["openrouter"]?.state = keyed && !mending ? .done : .action(keyed ? "Change key" : "Add key")
+        let unused = keyed && !connected
+        models["openrouter"]?.describe(unused ? "Key saved, not in use" : keyed ? "Key saved" : "Faster, charged to your own key")
+        models["openrouter"]?.state = unused ? .action("Use") : keyed && !mending ? .done : .action(keyed ? "Change key" : "Add key")
         guard let next = panels[.model]?.primary else { return }
         next.title = lane == .list ? "Continue" : checking == nil ? "Connect" : "Checking"
         next.busy = checking != nil
-        next.isEnabled = lane != .list || signedIn || keyed
+        next.isEnabled = lane != .list || connected
         back.isHidden = lane == .list
     }
     private func open(_ next: Lane) {
@@ -503,7 +509,11 @@ import QuartzCore
         }
     }
     private func pick(_ name: String) {
-        if name == "gpt" { logIn() } else { open(.key) }
+        if name == "gpt" { logIn(); return }
+        guard !connected, OpenRouterKey.load() != nil, let owner else { open(.key); return }
+        owner.modelChanged()
+        if owner.useOpenRouter() { mending = false }
+        paintModel()
     }
     /// ChatGPT's own login opens in the browser and comes back here. Pressing again starts it over.
     private func logIn() {
@@ -554,7 +564,7 @@ import QuartzCore
     private func keep(_ text: String) {
         guard OpenRouterKey.save(text) else { refuse(keyError, "That key could not be saved."); return }
         // With a key the fast picker is used; one the owner already chose is left as it is.
-        if DecisionModel(rawValue: defaults.string(forKey: "brain") ?? "") == nil { defaults.set(DecisionModel.jev.rawValue, forKey: "brain") }
+        ModelRoute.useKey(in: defaults, signedIn: signedIn)
         owner?.modelChanged()
         mending = false
         key.clear()

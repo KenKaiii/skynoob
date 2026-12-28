@@ -20,7 +20,10 @@ import Testing
 
     @Test func selectionPreservesTheDefaultAndExistingPicker() {
         #expect(DecisionModel.selected("gpt", hasKey: true, signedIn: true) == nil)
-        #expect(DecisionModel.selected("gpt", hasKey: true, signedIn: false) == .jev)
+        // A login that is gone switches nothing on; OpenRouter agreed to does.
+        #expect(DecisionModel.selected("gpt", hasKey: true, signedIn: false) == nil)
+        #expect(DecisionModel.selected(ModelRoute.paid, hasKey: true, signedIn: false) == .jev)
+        #expect(DecisionModel.selected(ModelRoute.paid, hasKey: true, signedIn: true) == nil)
         #expect(DecisionModel.selected("jev", hasKey: true, signedIn: true) == .jev)
         #expect(DecisionModel.selected("clef-flash", hasKey: false, signedIn: true) == nil)
         #expect(DecisionModel.selected("clef-flash", hasKey: true, signedIn: true) == .clefFlash)

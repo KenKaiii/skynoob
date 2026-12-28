@@ -3,30 +3,33 @@ import Network
 import WebKit
 
 /// Types a long message into a slow web message box in a disposable window, presses its Send button at once, and checks what was sent.
-/// `.build/TypingTrial --fixture [--slow MS] [--quiet] [--single] [--rich] [--brave]`. Nothing is posted to any process but the child.
+/// `.build/TypingTrial --fixture [--slow MS] [--quiet] [--single] [--rich] [--streamed] [--text WORDS] [--front | --brave]`. Nothing is posted to any process but the child.
+/// `--front` puts the window in front as an ordinary app: only there does macOS look for two spaces in a row, and mix up letters if they are sent badly.
 /// `--brave` starts a second Brave with an empty profile of its own in the background; `--rich` types into an editable page instead of a text box.
 @MainActor private final class Box: NSPanel {
     // The window only believes it has the keyboard: macOS is never asked for it, so the owner's own typing stays where it is.
-    override var canBecomeKey: Bool { false }
-    override var canBecomeMain: Bool { false }
-    override var isKeyWindow: Bool { true }
-    override var isMainWindow: Bool { true }
+    nonisolated static let front = CommandLine.arguments.contains("--front")
+    override var canBecomeKey: Bool { Self.front }
+    override var canBecomeMain: Bool { Self.front }
+    override var isKeyWindow: Bool { Self.front ? super.isKeyWindow : true }
+    override var isMainWindow: Bool { Self.front ? super.isMainWindow : true }
 }
 
 @MainActor private final class ChildApp: NSApplication {
     weak var box: Box?
-    override var keyWindow: NSWindow? { box }
-    override var mainWindow: NSWindow? { box }
-    override var isActive: Bool { true }
+    override var keyWindow: NSWindow? { Box.front ? super.keyWindow : box }
+    override var mainWindow: NSWindow? { Box.front ? super.mainWindow : box }
+    override var isActive: Bool { Box.front ? super.isActive : true }
     // An app in the background may not say what has its focus: `--quiet` is that case.
     nonisolated override var accessibilityFocusedUIElement: Any? {
+        if Box.front { return super.accessibilityFocusedUIElement }
         guard !CommandLine.arguments.contains("--quiet") else { return nil }
         nonisolated(unsafe) var found: Any?
         MainActor.assumeIsolated { found = box?.contentView?.accessibilityFocusedUIElement }
         return found
     }
     override func sendEvent(_ event: NSEvent) {
-        if [.keyDown, .keyUp, .flagsChanged].contains(event.type), let box { box.sendEvent(event) } else { super.sendEvent(event) }
+        if !Box.front, [.keyDown, .keyUp, .flagsChanged].contains(event.type), let box { box.sendEvent(event) } else { super.sendEvent(event) }
     }
 }
 
@@ -135,7 +138,10 @@ private func received(_ text: String) { print(text); fflush(stdout) }
 }
 
 @main @MainActor private enum TypingTrial {
-    static let message = "Please look into the slow start of the report page, keep the filters people have already chosen, show plainly what is still loading, "
+    private static func value(_ name: String) -> String? {
+        CommandLine.arguments.firstIndex(of: name).flatMap { CommandLine.arguments.indices.contains($0 + 1) ? CommandLine.arguments[$0 + 1] : nil }
+    }
+    static let message = value("--text") ?? "Please find a fix for a slow start of a report page, keep a copy of the filters people have already chosen, show plainly what is still loading, "
         + "and try again quietly when a request fails. The totals should never flash an old number, the export has to match what is on the screen, "
         + "and the notes under each row must survive a refresh. Write a test for every mistake you find, tell me which of them you could not reproduce, "
         + "and leave the release alone until I have read through all of it and said that it can go out."
@@ -144,7 +150,7 @@ private func received(_ text: String) { print(text); fflush(stdout) }
     static func main() {
         let child = CommandLine.arguments.contains("--child")
         let app = child ? ChildApp.shared : NSApplication.shared
-        app.setActivationPolicy(.prohibited)
+        app.setActivationPolicy(child && Box.front ? .regular : .prohibited)
         Task {
             do {
                 if child { try await fixture(app as? ChildApp) } else { try await run() }
@@ -181,7 +187,7 @@ private func received(_ text: String) { print(text); fflush(stdout) }
     private static func fixture(_ app: ChildApp?) async throws {
         guard let app, let area = NSScreen.main?.visibleFrame else { throw Issue("No display") }
         let rect = CGRect(x: NSEvent.mouseLocation.x > area.midX ? area.minX + 24 : area.maxX - 444, y: area.minY + 48, width: 420, height: 200)
-        let box = Box(contentRect: rect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        let box = Box(contentRect: rect, styleMask: Box.front ? [.borderless] : [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         box.title = "Skynoob disposable typing trial"; box.level = .floating; box.hidesOnDeactivate = false
         app.box = box
         let config = WKWebViewConfiguration()
@@ -192,6 +198,7 @@ private func received(_ text: String) { print(text); fflush(stdout) }
         // Each letter costs the page some work, as in a chat app that draws itself again, and sending empties the box a little later.
         web.loadHTMLString(page, baseURL: nil)
         box.orderFrontRegardless()
+        if Box.front { app.activate(ignoringOtherApps: true); box.makeKey() }
         box.makeFirstResponder(web)
         received("window-\(box.windowNumber)")
         try await Task.sleep(for: .seconds(20))
@@ -216,8 +223,8 @@ private func received(_ text: String) { print(text); fflush(stdout) }
     private static func run() async throws {
         guard CommandLine.arguments.contains("--fixture"), Permissions.canPost(), !WindowInput.userBusy else { throw Issue("Not available") }
         let owner = NSWorkspace.shared.frontmostApplication, focus = owner?.processIdentifier
-        let brave = CommandLine.arguments.contains("--brave")
-        let passed = CommandLine.arguments.filter { ["--quiet", "--rich"].contains($0) }
+        let brave = CommandLine.arguments.contains("--brave"), ahead = brave || Box.front
+        let passed = CommandLine.arguments.filter { ["--quiet", "--rich", "--front"].contains($0) }
         let surface = try await brave ? Surface.brave(page: page) : Surface.child(["--slow", "\(slow)"] + passed)
         defer { surface.close() }
         _ = try await surface.row("web-ready")
@@ -230,8 +237,9 @@ private func received(_ text: String) { print(text); fflush(stdout) }
         guard let window else { throw Issue("Missing disposable window") }
         // A browser comes to the front as it starts and stays there for the test; the app that was there gets its place back at the end.
         let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-        guard front == (brave ? pid : focus) else { throw Issue("Another app has the focus") }
-        defer { if brave, let home = owner?.bundleIdentifier { _ = try? Process.run(URL(filePath: "/usr/bin/open"), arguments: ["-b", home]) } }
+        guard front == (ahead ? pid : focus) else { throw Issue("Another app has the focus") }
+        defer { if ahead, let home = owner?.bundleIdentifier { _ = try? Process.run(URL(filePath: "/usr/bin/open"), arguments: ["-b", home]) } }
+        if Box.front { try await Task.sleep(for: .seconds(0.4)) }
         // A browser window has its own bar above the page.
         if brave { try await Task.sleep(for: .seconds(1.5)) }
         // Brave gives pages made-up window sizes, so the height of its title bar is written down here.
@@ -241,7 +249,7 @@ private func received(_ text: String) { print(text); fflush(stdout) }
             let shot = try Process.run(URL(filePath: "/usr/sbin/screencapture"), arguments: ["-x", "-o", "-l\(window.id)", ".build/trial.png"])
             shot.waitUntilExit()
         }
-        let hands = Hands(cursor: false, proofs: true, bunch: !CommandLine.arguments.contains("--single"))
+        let hands = Hands(cursor: false, keys: value("--keys").flatMap(Double.init) ?? Tuning().keys, proofs: true, bunch: !CommandLine.arguments.contains("--single"))
         let post: @MainActor @Sendable (CGEvent, pid_t) -> Bool = { event, target in
             guard target == pid, surface.running, event.getIntegerValueField(.eventSourceUserData) == Reach.eventTag else { print("Not the disposable window"); return false }
             guard !WindowInput.userBusy else { print("The Mac is in use"); return false }
@@ -256,7 +264,18 @@ private func received(_ text: String) { print(text); fflush(stdout) }
             _ = try await hands.perform(.key("cmd+a"))
             if CommandLine.arguments.contains("--where") { Self.look(pid, at(200, 60)) }
             let began = Marks.now
-            _ = try await hands.perform(.type(message))
+            if CommandLine.arguments.contains("--streamed") {
+                // A word at a time, as a model writes it.
+                let type = try hands.typist()
+                var kept = ""
+                for word in message.replacingOccurrences(of: " ", with: "\u{1} ").split(separator: "\u{1}") {
+                    let part = Hands.ready(kept + word)
+                    kept = part.later
+                    _ = try await type(part.now)
+                    try await Task.sleep(for: .milliseconds(Int.random(in: 0...6)))
+                }
+                _ = try await type(kept)
+            } else { _ = try await hands.perform(.type(message)) }
             let typed = Marks.now
             let reads = await hands.misread(message)
             if CommandLine.arguments.contains("--where") { try await Task.sleep(for: .seconds(1)); Self.look(pid, at(200, 60)) }

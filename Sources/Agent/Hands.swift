@@ -97,22 +97,26 @@ import ApplicationServices
         return NSRunningApplication(processIdentifier: aim.pid)?.activationPolicy != .regular
     }
 
-    /// One character at a time, with spaces joined to a neighbour: macOS can take a space sent alone for the second of two and type a full stop.
+    /// One character at a time, each with the spaces behind it. macOS can take a space sent alone for the second of two and type a full stop,
+    /// and of two events in a row that begin with a space it holds the second back while the letters after it go in: “a safeguard” came out as “aafeguard”.
     nonisolated static func pieces(_ text: String) -> [String] {
         var pieces = [String](), spaces = ""
-        func settle() {
-            if !spaces.isEmpty {
-                if let last = pieces.last, last != "\n", last != "\t" { pieces[pieces.count - 1] += spaces } else { pieces.append(spaces) }
-            }
-            spaces = ""
-        }
         for character in text {
-            if character == " " { spaces.append(character); continue }
-            if character == "\n" || character == "\t" { settle(); pieces.append(String(character)); continue }
+            let lone = character == "\n" || character == "\t"
+            if character == " " {
+                if let last = pieces.last, last != "\n", last != "\t" { pieces[pieces.count - 1] += " " } else { spaces += " " }
+                continue
+            }
+            if lone, !spaces.isEmpty { pieces.append(spaces); spaces = "" }
             pieces.append(spaces + String(character)); spaces = ""
         }
-        settle()
+        if !spaces.isEmpty { pieces.append(spaces) }
         return pieces
+    }
+    /// What of a fragment can go in now. One that ends on a space and a letter waits for the next, which may begin with a space too.
+    nonisolated static func ready(_ text: String) -> (now: String, later: String) {
+        guard let last = pieces(text).last, last.hasPrefix(" ") else { return (text, "") }
+        return (String(text.dropLast(last.count)), last)
     }
 
     /// From the 41st letter on, a few at a time: a web page works on every keystroke, so a long message took seconds to land.
@@ -120,7 +124,8 @@ import ApplicationServices
         var bunches = [String](), count = typed
         for piece in pieces {
             let lone = piece == "\n" || piece == "\t"
-            if !lone, count >= 40, let last = bunches.last, last != "\n", last != "\t", last.utf16.count + piece.utf16.count <= 16 {
+            // One that begins with a space stays short, so that the next to begin with one never comes straight after it.
+            if !lone, count >= 40, let last = bunches.last, last != "\n", last != "\t", !last.hasPrefix(" "), last.utf16.count + piece.utf16.count <= 16 {
                 bunches[bunches.count - 1] += piece
             } else { bunches.append(piece) }
             count += piece.count
