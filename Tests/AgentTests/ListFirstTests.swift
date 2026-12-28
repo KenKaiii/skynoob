@@ -64,6 +64,20 @@ private actor Writer: Brain {
         }
     }
 
+    @Test func aSecondClickElsewhereOnTheSameWideControlIsLeftToTheWriterToo() async throws {
+        var shot = frame
+        let window = WindowKey(pid: 4242, id: 7, bounds: shot.bounds)
+        shot.windows = [window]; shot.controls[0].window = window
+        let pair = DecisionBrain(.gemini, send: { _ in answer("click") }, fallback: Writer(after: 150, [Step(.wait(2))]), appNames: [], tuning: Tuning())
+        var turn = Turn(request: "press next", earlier: [], done: ["1. click → ATTEMPTED: clicked"], app: "")
+        turn.lastClick = .init(point: CGPoint(x: target.x + 40, y: target.y), label: "Next")
+        #expect(try await pair.next(turn, shot: shot).map(\.move) == [.wait(2)])
+        for other in [Turn.Click(point: CGPoint(x: 600, y: 100), label: "Next"), .init(point: CGPoint(x: target.x + 40, y: target.y), label: "Other")] {
+            turn.lastClick = other
+            #expect(try await pair.next(turn, shot: shot).map(\.move) == [click(target)])
+        }
+    }
+
     @Test func finishedIsNeverBelievedFromTheListAlone() async throws {
         let pair = DecisionBrain(.gemini, send: { body in
             guard pictured(body) else { return answer("done") }

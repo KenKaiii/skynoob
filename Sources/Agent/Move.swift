@@ -210,6 +210,8 @@ package typealias TypeText = @MainActor (String) async throws -> String
     var target: pid_t? { get }
     var heldState: String { get }
     func releaseInputs()
+    /// The request is over and what it did stays to be seen.
+    func finish()
     func rest()
     func typist() throws -> TypeText
     /// What the field reads where `text` was just typed, when that is certain and something else.
@@ -222,6 +224,7 @@ package extension Acting {
     var target: pid_t? { nil }
     var heldState: String { "" }
     func releaseInputs() {}
+    func finish() { releaseInputs() }
     func rest() { releaseInputs(); preview(nil) }
     func typist() throws -> TypeText { { try await self.perform(.type($0)) } }
     func misread(_ text: String) async -> String? { nil }

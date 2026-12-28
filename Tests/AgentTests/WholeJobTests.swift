@@ -245,6 +245,9 @@ private struct Drafter: Brain {
     @Test func aRowSaysWhetherItIsChosen() {
         #expect(Reach.change(from: false, to: true, row: true) == "; it is now selected" && Reach.change(from: true, to: true, row: true) == "; it was selected already")
         #expect(Reach.change(from: false, to: false, row: true) == "; it does not read as selected" && Reach.change(from: false, to: nil, row: true).isEmpty)
+        // A link in a web page's table: its row never reads as selected, however well the click went.
+        #expect(Reach.change(from: false, to: false, row: true, picks: false).isEmpty)
+        #expect(Reach.change(from: false, to: true, row: true, picks: false) == "; it is now selected")
     }
 
     @Test func shortRequestsAndPlainAnswersStillEndInOneReply() async throws {

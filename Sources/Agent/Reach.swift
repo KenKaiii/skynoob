@@ -127,6 +127,58 @@ struct Aim: Equatable {
         return deliver(event, aim.pid)
     }
 
+    private static let takesFirstClick: Set<String> = [kAXTextFieldRole, kAXTextAreaRole, kAXComboBoxRole, kAXSliderRole, kAXScrollBarRole, kAXSplitterRole]
+    /// Whether a click would be lost: macOS spends the first one on a window that is not in use on bringing it forward, unless what it lands on
+    /// asks for it, as native buttons do. Nothing in a web page asks.
+    private static func asleep(_ element: AXUIElement?) -> Bool {
+        var next = element, takes = false
+        for _ in 0..<60 {
+            guard let part = next else { break }
+            AXUIElementSetMessagingTimeout(part, 0.1)
+            let role = text(part, kAXRoleAttribute)
+            if role == "AXWebArea" { return true }
+            if role == kAXWindowRole { break }
+            takes = takes || takesFirstClick.contains(role) || actions(part).contains(kAXPressAction)
+            next = part.attr(kAXParentAttribute)
+        }
+        return !takes
+    }
+    /// Has the window take itself for the one in use where a click would otherwise be lost. Nothing comes forward and the app in front keeps
+    /// the keys. Nil when nothing had to be sent, true when the app has to be put to rest afterwards.
+    static func wake(_ aim: Aim, at point: CGPoint, hovering: Bool) -> Bool? {
+        let front = NSWorkspace.shared.frontmostApplication?.processIdentifier == aim.pid
+        guard NSRunningApplication(processIdentifier: aim.pid)?.activationPolicy == .regular else { return nil }
+        let app = AXUIElementCreateApplication(aim.pid), element = element(at: point)
+        AXUIElementSetMessagingTimeout(app, 0.1)
+        let active = app.attr(kAXFrontmostAttribute) ?? front
+        if active {
+            guard !attached(element, to: aim), let window: AXUIElement = app.attr(kAXFocusedWindowAttribute), let place = window.bounds, place != aim.bounds else { return nil }
+        }
+        // A window that is not in use shows nothing for a cursor over it, whatever is there.
+        guard hovering || asleep(element) else { return nil }
+        if !active { activation(.applicationActivated, aim) }
+        let outside = CGPoint(x: aim.bounds.minX - 100, y: aim.bounds.minY - 100)
+        _ = mouse(.leftMouseDown, outside, to: aim); _ = mouse(.leftMouseUp, outside, to: aim)
+        return !active
+    }
+    /// A menu, popover or list of suggestions, which a click beside it is meant to close. It is never the window in use: it names the one it hangs on.
+    private static func attached(_ element: AXUIElement?, to aim: Aim) -> Bool {
+        guard let top: AXUIElement = element?.attr(kAXTopLevelUIElementAttribute) else { return false }
+        AXUIElementSetMessagingTimeout(top, 0.1)
+        return top.bounds != aim.bounds || text(top, kAXSubroleAttribute) == kAXUnknownSubrole
+    }
+    static func rest(_ aim: Aim) {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier != aim.pid else { return }
+        activation(.applicationDeactivated, aim)
+    }
+    private static func activation(_ change: NSEvent.EventSubtype, _ aim: Aim) {
+        guard let event = NSEvent.otherEvent(with: .appKitDefined, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                             windowNumber: Int(aim.window), context: nil, subtype: change.rawValue, data1: 0, data2: 0)?.cgEvent else { return }
+        if let field = CGEventField(rawValue: 51) { event.setIntegerValueField(field, value: aim.window) }
+        event.setIntegerValueField(.eventSourceUserData, value: eventTag)
+        _ = deliver(event, aim.pid)
+    }
+
     /// What takes an accessibility press at a point: menus, the Dock and other system chrome answer that, not a posted click.
     static func taker(of action: String, at point: CGPoint, from element: AXUIElement) -> AXUIElement? {
         var current = element
@@ -142,22 +194,32 @@ struct Aim: Equatable {
         guard [kAXCheckBoxRole, kAXRadioButtonRole, "AXSwitch"].contains(text(element, kAXRoleAttribute)) else { return nil }
         return element.attr(kAXValueAttribute)
     }
+    static let ownControls: Set<String> = [kAXButtonRole, "AXLink", kAXPopUpButtonRole, kAXMenuButtonRole, kAXDisclosureTriangleRole]
     /// What a click can choose at a point: a switch, a tab or a row of a list, and whether it is chosen now. Nil for anything else.
-    static func choice(_ element: AXUIElement?) -> (part: AXUIElement, on: Bool, row: Bool)? {
+    static func choice(_ element: AXUIElement?) -> (part: AXUIElement, on: Bool, row: Bool, picks: Bool)? {
         var part = element
         for _ in 0..<5 {
             guard let current = part else { return nil }
             AXUIElementSetMessagingTimeout(current, 0.1)
-            if let on = isOn(current) { return (current, on, false) }
-            if text(current, kAXRoleAttribute) == kAXRowRole { return (current.attr(kAXSelectedAttribute) as Bool?).map { (current, $0, true) } }
+            if let on = isOn(current) { return (current, on, false, true) }
+            let role = text(current, kAXRoleAttribute)
+            // A button or link in a row does its own thing and leaves the row as it was.
+            if ownControls.contains(role) { return nil }
+            if role == kAXRowRole {
+                return (current.attr(kAXSelectedAttribute) as Bool?).map { (current, $0, true, HostedControl.writable(current, kAXSelectedAttribute)) }
+            }
             part = current.attr(kAXParentAttribute)
         }
         return nil
     }
     /// What pressing a switch did to it. One that joins or starts something can read off for a while, and a second press would call that off.
-    nonisolated static func change(from before: Bool?, to after: Bool?, row: Bool = false) -> String {
+    /// Browsers call every row of a plain table unselected, so without `picks` that is no sign that a click on a link in it missed.
+    nonisolated static func change(from before: Bool?, to after: Bool?, row: Bool = false, picks: Bool = true) -> String {
         guard let before, let after else { return "" }
-        if row { return after ? before ? "; it was selected already" : "; it is now selected" : before ? "; it is no longer selected" : "; it does not read as selected" }
+        if row {
+            if after { return before ? "; it was selected already" : "; it is now selected" }
+            return before ? "; it is no longer selected" : picks ? "; it does not read as selected" : ""
+        }
         let was = before ? "on" : "off", now = after ? "on" : "off"
         return before != after ? "; it was \(was) and now reads \(now)"
             : "; it was \(was) and still reads \(now): it may need a few seconds, and pressing it again may undo this press"

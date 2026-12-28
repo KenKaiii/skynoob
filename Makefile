@@ -6,8 +6,9 @@ lint:
 	swiftlint lint --strict
 	git ls-files -z -- '*.sh' '*.bash' | xargs -0 -r shellcheck
 
+# One at a time, as in CI: side by side, the tests slow each other past the times they check.
 package:
-	swift test
+	swift test --no-parallel
 	swift build -c release
 
 # These executables live outside SwiftPM and each has its own @main.

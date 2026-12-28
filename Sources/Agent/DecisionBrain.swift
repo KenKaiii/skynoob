@@ -741,6 +741,13 @@ package struct DecisionBrain: Brain {
                + Self.sizes(inquiry.questions, state, picture: (inquiry.shot.jpeg.count + 2) / 3 * 4)
     }
 
+    private func repeats(_ last: Turn.Click, at point: CGPoint, in shot: Shot) -> Bool {
+        let view = shot.controls.first { $0.window?.owns(point, in: shot.windows) == true }, label = view?.label(at: point)
+        guard label == last.label else { return false }
+        // The aim wanders within a wide row or link, so anywhere on the same named control is the same place.
+        return hypot(point.x - last.point.x, point.y - last.point.y) < 8 || (label != nil && view?.item(at: point)?.bounds?.contains(last.point) == true)
+    }
+
     /// The answers to one inquiry, read as often as needed: once at the usual mark, and once more to see what a weaker answer would have done.
     private struct Reading { let reply: Answers, inquiry: Inquiry, nextLook: Step.NextLook?, lasting: Bool }
     /// The step its answers add up to when each is at least as sure as asked, or why there is none, with the weakest answer it rests on.
@@ -824,8 +831,7 @@ package struct DecisionBrain: Brain {
             step = resolved
         }
         // The same click twice running either does the first one again or undoes it. The writer sees both the picture and what the first one did.
-        if tuning.again, case .click(let at, _, _) = step.move, let last = turn.lastClick, hypot(at.x - last.point.x, at.y - last.point.y) < 8,
-           shot.controls.first(where: { $0.window?.owns(at, in: shot.windows) == true })?.label(at: at) == last.label { return hand(.again) }
+        if tuning.again, case .click(let at, _, _) = step.move, let last = turn.lastClick, repeats(last, at: at, in: shot) { return hand(.again) }
         step.lasting = reading.lasting
         // What cannot be taken back waits until they have finished, and is then the writer's: it asks first when it reaches someone or costs something.
         if step.lasting { return turn.speaking ? Resolved(steps: [], why: nil, weakest: weakest, weak: nil) : hand(.think) }

@@ -9,6 +9,36 @@ import ApplicationServices
     private var lastAim: Aim?
     package var heldState: String { input.status }
     package func releaseInputs() { input.releaseAll() }
+    /// The app behind the front one that was woken for a click. It stays awake while it is worked in: a page closes its menus when put to rest.
+    private var woken: Aim?
+    private var sleeping: Task<Void, Never>?
+    private func wake(_ aim: Aim, at point: CGPoint, hovering: Bool = false) async throws {
+        let token = input.epoch
+        guard let activated = Reach.wake(aim, at: point, hovering: hovering) else { return }
+        if activated {
+            if let woken, woken.pid != aim.pid { Reach.rest(woken) }
+            woken = aim
+        }
+        // Waking redraws the window, and that must not pass for something the click did.
+        try await pause(0.1)
+        try input.check(token)
+        acted?(true)
+    }
+    private func sleep() {
+        sleeping?.cancel(); sleeping = nil
+        if let woken { Reach.rest(woken) }
+        woken = nil
+    }
+    /// The request is over. A menu it opened stays up for a while, to be read or for the next request to choose from.
+    package func finish() {
+        releaseInputs()
+        guard woken != nil else { return }
+        sleeping?.cancel()
+        sleeping = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(30))
+            if !Task.isCancelled { self?.sleep() }
+        }
+    }
     /// The app the agent last worked in; typing and keys go there.
     private var destinationPID: pid_t?
     private var opening: ((NSRunningApplication) -> Bool)?
@@ -51,7 +81,7 @@ import ApplicationServices
     private var resting: Task<Void, Never>?
     package func rest() {
         opening = nil
-        releaseInputs(); resting?.cancel(); resting = nil; previewing = false; pointer.hide()
+        releaseInputs(); sleep(); resting?.cancel(); resting = nil; previewing = false; pointer.hide()
     }
 
     package func preview(_ point: CGPoint?) {
@@ -135,7 +165,7 @@ import ApplicationServices
 
     package func typist() throws -> TypeText {
         guard let pid = keyboard, let app = NSRunningApplication(processIdentifier: pid) else { throw Issue("no app to type into") }
-        resting?.cancel(); resting = nil
+        resting?.cancel(); resting = nil; sleeping?.cancel()
         target = pid
         let receipt = "typed into \(name(pid))"
         let editor = input.aim == nil ? HostedControl.editor(in: pid) : nil
@@ -196,7 +226,7 @@ import ApplicationServices
         catch { if token == input.epoch { releaseInputs() }; throw error }
     }
     private func deliver(_ move: Move) async throws -> String {
-        if case .wait = move {} else { resting?.cancel(); resting = nil }
+        if case .wait = move {} else { resting?.cancel(); resting = nil; sleeping?.cancel() }
         if let aim = input.aim {
             target = aim.pid
             try input.begin(aim)
@@ -239,7 +269,7 @@ import ApplicationServices
         let point = raw.whole
         let (found, element, _) = try find(point)
         guard let aim = found else { throw Issue("its own cursor cannot hover there") }
-        if input.aim != nil { try input.begin(aim) }
+        if input.aim != nil { try input.begin(aim) } else if !pressable(element, aim: aim) { try await wake(aim, at: point, hovering: true) }
         // Arrive with a little movement: pages react to the cursor moving, not to where it sits.
         for offset in [6, 3, 1, 0] {
             guard Reach.mouse(.mouseMoved, CGPoint(x: point.x - CGFloat(offset), y: point.y), to: aim, flags: input.flags) else {
@@ -259,7 +289,10 @@ import ApplicationServices
                 nudge = -nudge
             }
         }
+        // macOS asks where the real cursor is before it tells anything that one is over it, and that cursor is never moved.
+        let real = CGEvent(source: nil).flatMap { WindowKey.hit(at: $0.location) }
         return "hovering\(what(element)) in \(name(aim.pid))"
+            + (real.map(Int64.init) == aim.window ? "" : "; the owner's own cursor is not on that window, so macOS may show nothing for this: if nothing new shows, click instead")
     }
 
     private func click(_ raw: CGPoint, right: Bool, count: Int) async throws -> String {
@@ -308,7 +341,7 @@ import ApplicationServices
             try await pause(0.03)
             after = before.row ? before.part.attr(kAXSelectedAttribute) as Bool? : Reach.isOn(before.part)
         }
-        return "clicked\(place) in \(name(aim.pid))" + shifted + Reach.change(from: before.on, to: after, row: before.row)
+        return "clicked\(place) in \(name(aim.pid))" + shifted + Reach.change(from: before.on, to: after, row: before.row, picks: before.picks)
     }
 
     private func press(_ keys: String) async throws -> String {
@@ -459,6 +492,7 @@ extension Hands {
             let aim = try destination(point)
             target = aim.pid
             let flags = input.flags.union(modifiers)
+            if input.aim == nil { try await wake(aim, at: point) }
             guard Reach.mouse(.otherMouseDown, point, to: aim, flags: flags) else { throw Issue("Middle button down failed") }
             pointer.press(); pointer.release()
             guard Reach.mouse(.otherMouseUp, point, to: aim, flags: flags) else { throw Issue("Middle button up failed") }
@@ -497,6 +531,7 @@ extension Hands {
                          duration: Int? = 30, target existing: Aim? = nil) async throws -> String {
         let point = path[0], token = input.epoch, aim = try existing ?? destination(point)
         target = aim.pid
+        if !right, input.aim == nil { try await wake(aim, at: point) }
         guard Reach.mouse(.mouseMoved, point, to: aim, flags: input.flags.union(modifiers)) else { throw Issue("Could not reach the window") }
         try await pause(path.count > 1 ? pointer.arrival : 0.02)
         for click in 1...count {

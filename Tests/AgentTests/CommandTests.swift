@@ -225,18 +225,20 @@ extension LiveCommandTests {
     @Test func stalledOverlayDraftCannotPreventTheOtherReplyFromWinning() async throws {
         let (stream, writer) = AsyncThrowingStream<String, any Error>.makeStream()
         defer { writer.finish() }
-        let calls = Mutex(0)
+        let calls = Mutex(0), screen = ScreenLog()
         let choice = ModelChoice(name: "Local", address: "http://localhost:11434/v1", model: "m")
         let chat = try #require(ChatBrain(choice, key: nil) { _ in
             if calls.withLock({ $0 += 1; return $0 == 1 }) {
                 writer.yield(#"data: {"choices":[{"delta":{"content":"done Draft"}}]}"#)
                 return (200, stream)
             }
+            // The other reply comes once the stalled one is on show.
+            await wait { await MainActor.run { screen.drafts.contains(.done("Draft")) } }
             return (200, lines([#"data: {"choices":[{"delta":{"content":"done Complete"}}]}"#, "data: [DONE]"]))
         })
         let hedged = HedgedBrain(chat, floor: 0.1)
         for _ in 0..<4 { hedged.learn(0.05) }
-        let hands = RecordingHands(), log = Log(), screen = ScreenLog()
+        let hands = RecordingHands(), log = Log()
         let agent = agent(hedged, hands, log)
         defer { agent.cancel() }
         agent.screen = screen

@@ -28,7 +28,7 @@ import Foundation
         return nil
     }
 
-    private static func writable(_ element: AXUIElement, _ attribute: String) -> Bool {
+    static func writable(_ element: AXUIElement, _ attribute: String) -> Bool {
         var canSet = DarwinBoolean(false)
         return AXUIElementIsAttributeSettable(element, attribute as CFString, &canSet) == .success && canSet.boolValue
     }

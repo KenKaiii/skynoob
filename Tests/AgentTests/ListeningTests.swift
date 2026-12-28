@@ -19,18 +19,15 @@ import Testing
     @Test func aPauseInSpeechIsAskedAboutAtOnceButOnlyBelievedOnceTheWordsHaveStopped() async throws {
         let brain = ScriptedBrain([[Step(.key("return")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log()
-        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(10), sure: .milliseconds(1500),
+        let agent = DirectAgent(brain: brain, hands: hands, eyes: { shot }, quiet: .milliseconds(5), lull: .milliseconds(10), sure: .seconds(4),
                                 status: { log.states.append($0) })
+        let began = ProcessInfo.processInfo.systemUptime
         agent.ingest(said("press return", final: false))
-        var asked = false
-        for _ in 0..<200 where !asked {
-            try await Task.sleep(for: .milliseconds(5))
-            asked = await brain.turns.contains { !$0.speaking }
-        }
-        try await Task.sleep(for: .milliseconds(60))
-        // The answer is back, but the words have not yet stood still long enough to be sure they are finished.
-        #expect(asked && hands.moves.isEmpty)
-        for _ in 0..<800 where !log.ended { try await Task.sleep(for: .milliseconds(5)) }
+        await wait(2_000) { log.ended }
+        // The answer is long back, but nothing is done until the words have stood still long enough to be sure they are finished.
+        // Both are measured where they happen: a busy Mac can make either late, and never makes the action early.
+        let asked = try #require(await brain.asked), acted = try #require(hands.acted)
+        #expect(asked - began < 4 && acted - began >= 4)
         #expect(hands.moves == [.key("return")])
     }
 }
@@ -216,19 +213,17 @@ private final class FakeMic: Sendable {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log(), mic = FakeMic()
         // A long lull, so the two moments stay apart however busy the machine running the tests is.
-        let agent = make(brain, hands, log, lull: 2_500, pause: 60)
+        let agent = make(brain, hands, log, lull: 4_000, pause: 60)
         agent.hearing = mic.hearing
         _ = await say("open notes", to: agent, mic: mic)
         let quiet = now
-        await wait { await brain.turns.contains { !$0.speaking } }
-        let asked = now - quiet
-        #expect(asked < 1.5, "asked \(Int(asked * 1000)) ms after the sound stopped, lull is 2500 ms")
-        // The plan is back at once, but nothing is done on the strength of a silence alone.
-        try? await Task.sleep(for: .milliseconds(120))
-        #expect(hands.moves.isEmpty)
-        for _ in 0..<1_600 where hands.moves.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+        await wait { await brain.asked != nil }
+        // Told by what ended the request, not by how soon: the lull would have given its own reason.
+        #expect(agent.endedBy == "silence at the microphone")
+        for _ in 0..<2_000 where hands.moves.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(hands.moves.first == .openApp("Notes"))
-        #expect(now - quiet >= 2.3)
+        // The plan was back at once, but nothing is done on the strength of a silence alone.
+        #expect((hands.acted ?? 0) - quiet >= 3.8)
     }
 
     @Test func carryingOnAfterASilenceDropsThatQuestionAndNothingFromItRuns() async {
@@ -309,7 +304,7 @@ private final class FakeMic: Sendable {
     @Test func silenceDoesNotEndARequestWhoseLastWordsAreStillOnTheirWay() async {
         let brain = ScriptedBrain([[Step(.openApp("Notes")), Step(.done(""))]])
         let hands = RecordingHands(), log = Log(), mic = FakeMic()
-        let agent = make(brain, hands, log, lull: 2_500, pause: 60)
+        let agent = make(brain, hands, log, lull: 4_000, pause: 60)
         agent.hearing = mic.hearing; agent.waitsForWords = true
         // "open" is reported while they are still saying "notes".
         let began = now
@@ -322,9 +317,8 @@ private final class FakeMic: Sendable {
         #expect(await brain.turns.allSatisfy(\.speaking))
         // The rest arrives after the voice has stopped: nothing more can be on its way, so it is asked at once.
         agent.ingest(heard("open notes", from: began))
-        let reported = now
-        await wait { await brain.turns.contains { !$0.speaking } }
-        #expect(now - reported < 1.0)
+        await wait { await brain.asked != nil }
+        #expect(agent.endedBy == "silence at the microphone")
         #expect(await brain.turns.first { !$0.speaking }?.request == "open notes")
         #expect(Tuning().caught && !Tuning.before.caught && !Tuning("caught=0").caught)
         #expect(!Tuning().ahead && Tuning.before.ahead && Tuning("ahead=1").ahead)

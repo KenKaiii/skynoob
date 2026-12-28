@@ -239,7 +239,7 @@ extension DirectAgent {
         guard run.generation == runner, !Task.isCancelled else { return }
         preview(nil, in: run)
         trouble = nil
-        hands.releaseInputs()
+        hands.finish()
         finishTiming(outcome)
         expireAnswer()
         current.outcome = outcome

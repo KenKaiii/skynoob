@@ -1737,6 +1737,25 @@ extension DirectTests {
     }
 }
 
+@MainActor private final class LeavingHands: Acting {
+    private(set) var left = [String]()
+    func finish() { left.append("finish") }
+    func rest() { left.append("rest") }
+    func perform(_ move: Move) async throws -> String { "sent" }
+}
+
+extension DirectTests {
+    @Test func aFinishedRequestLeavesTheMenuItOpenedUpAndAStoppedOneLetsGo() async {
+        let hands = LeavingHands()
+        let run = DirectAgent(brain: ScriptedBrain([[Step(.click(.zero, right: false, count: 1)), Step(.done("ok"))]]), hands: hands, eyes: { shot }, status: { _ in })
+        run.submit("open the menu")
+        await wait { !run.busy }
+        #expect(hands.left == ["finish"])
+        run.cancel()
+        #expect(hands.left == ["finish", "rest"])
+    }
+}
+
 @MainActor private final class DragHands: Acting {
     let target: pid_t? = 71
     private(set) var posts = [CGEventType]()

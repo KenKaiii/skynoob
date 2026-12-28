@@ -15,12 +15,14 @@ let shot = Shot(jpeg: Data(), width: 960, height: 600, bounds: CGRect(x: 100, y:
 @MainActor final class RecordingHands: Acting {
     var target: pid_t?
     var moves = [Move]()
+    private(set) var acted: Double?
     var previews = [CGPoint?]()
     func preview(_ point: CGPoint?) { previews.append(point) }
     var failing: Move?
     func perform(_ move: Move) async throws -> String {
         if move == failing { throw Issue("no app named “Nope”") }
         moves.append(move)
+        acted = acted ?? ProcessInfo.processInfo.systemUptime
         return "sent"
     }
 }
@@ -31,11 +33,14 @@ actor ScriptedBrain: Brain {
     private var early: [[Step]]
     private var held: Bool
     private(set) var turns = [Turn]()
+    /// When it was first asked about words taken as finished.
+    private(set) var asked: Double?
     init(_ replies: [[Step]], early: [[Step]] = [], hold: Bool = false) { self.replies = replies; self.early = early; held = hold }
     func hold() { held = true }
     func release() { held = false }
     func next(_ turn: Turn, shot: Shot) async throws -> [Step] {
         turns.append(turn)
+        if !turn.speaking { asked = asked ?? ProcessInfo.processInfo.systemUptime }
         let reply = turn.speaking ? (early.isEmpty ? [] : early.removeFirst()) : (replies.isEmpty ? [Step(.done(""))] : replies.removeFirst())
         while held && !Task.isCancelled { await Task.yield() }
         try Task.checkCancellation()
