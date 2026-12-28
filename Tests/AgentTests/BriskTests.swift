@@ -138,7 +138,7 @@ private struct Writer: Brain {
             guard pictured(body) else { return answer("think") }
             try await Task.sleep(for: .seconds(5))
             return answer("click")
-        }, fallback: Writer(after: 0.12), appNames: [], tuning: Tuning(on ? "" : "handed=0"))
+        }, fallback: Writer(after: 0.6), appNames: [], tuning: Tuning(on ? "" : "handed=0"))
         pair.waitForTie = { ties.withLock { $0 += 1 } }
         let began = Marks.now
         let steps = try await pair.next(turn, shot: frame)

@@ -35,6 +35,9 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7
+      # Python's first start on a fresh runner can outlast the 3 seconds an MCP server has to answer. The tests start it without DEVELOPER_DIR.
+      - name: Start Python once
+        run: env -i PATH=/usr/bin:/bin HOME="$HOME" /usr/bin/python3 -I -c 'import http.server, json, signal'
       # The runner has three cores: side by side, the tests slow each other past the times they check.
       - name: Test
         run: swift test --no-parallel
