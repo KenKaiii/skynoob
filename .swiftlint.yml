@@ -31,7 +31,6 @@ disabled_rules:
   # Keep state machines and their tests together; raw size isn't a correctness check.
   - cyclomatic_complexity
   - file_length
-  - function_body_length
   - type_body_length
   # Keep compact branches on separate lines and allow UTF-8 decoding of JSON and pipe fragments.
   - statement_position
@@ -44,6 +43,8 @@ type_name:
   min_length: 2
 large_tuple: 4
 function_parameter_count: 6
+# The longest is 255 lines. Lower this as the long ones are split; never raise it.
+function_body_length: 260
 nesting:
   type_level: 2
 empty_count:
