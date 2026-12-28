@@ -54,7 +54,7 @@ private struct Writer: Brain {
             late.append(Marks.now - began - 0.02)
         }
         // Never early, and usually within a couple of milliseconds even while other tests are running.
-        #expect(late.allSatisfy { $0 >= -0.0005 } && late.sorted()[7] < 0.004)
+        #expect(late.allSatisfy { $0 >= -0.0005 } && late.sorted()[7] < (virtualMac ? 0.1 : 0.004))
         for exact in [true, false] {
             let began = Marks.now, long = Task { try await Pause(exact: exact)(5) }
             try await Task.sleep(for: .milliseconds(5))
@@ -158,7 +158,7 @@ private struct Writer: Brain {
         #expect(steps.first?.move == .click(target, right: false, count: 1))
     }
 
-    /// Typing waits the set time after each character, and every character is sent, in order.
+    /// Typing waits the set time after each character, a space going in with the letter before it, and every character is sent, in order.
     @MainActor @Test(arguments: [0.6, 2]) func typingKeepsItsPaceAndEveryCharacter(keys: Double) async throws {
         let app = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first)
         let text = String(repeating: "Trains to York ", count: 8), sent = Mutex(""), hands = Hands(keys: keys)
@@ -172,7 +172,7 @@ private struct Writer: Brain {
         }, operation: {
             let type = try hands.typist(), began = Marks.now
             _ = try await type(text)
-            #expect(Marks.now - began >= Double(text.count) * keys / 1000)
+            #expect(Marks.now - began >= Double(Hands.pieces(text).count) * keys / 1000)
         })
         #expect(sent.withLock { $0 } == text)
     }

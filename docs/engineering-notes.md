@@ -67,7 +67,7 @@ Right-click Nimbus → **Tools**. Decision models can send input and copy region
 
 ### Code quality
 
-Run `make check` on the Mac before pushing. It runs `make lint` (SwiftLint 0.65.0 and ShellCheck), the Swift tests, a release build and `make trials`. Compiler warnings and lint findings fail the check. CI runs both linters on Linux, and the tests, release build and trial checks on GitHub's macOS 27 runner with Xcode 27.2.
+Run `make check` on the Mac before pushing. It runs `make lint` (SwiftLint 0.65.0 and ShellCheck), the Swift tests, a release build and `make trials`. Compiler warnings and lint findings fail the check. CI runs both linters on Linux, and the tests (one at a time), release build and trial checks on GitHub's macOS 27 runner with Xcode 27.2. That runner is a virtual Mac without on-device speech, so the test that needs it is skipped there and the exact lateness of a pause is only checked on a real Mac.
 
 Use `swiftlint lint --fix` for automatic style fixes, review the diff, then rerun `make check`. The Swift checks cover the package manifest, app, agent, tests and standalone trials. The trial checks type-check the separate Swift entry points and syntax-check the Node helper without launching any trials.
 

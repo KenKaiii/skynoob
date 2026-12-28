@@ -185,10 +185,11 @@ extension LiveCommandTests {
         let writer = try #require(ChatBrain(choice, key: nil) { _ in
             (200, lines([#"data: {"choices":[{"delta":{"content":"type never "}}]}"#, #"data: {"choices":[{"delta":{"content":"run\ndone"}}]}"#, "data: [DONE]"]))
         })
-        let picker = DecisionBrain(send: { _ in
+        var picker = DecisionBrain(send: { _ in
             try await Task.sleep(for: .milliseconds(20))
             return Data(#"{"answers":{"action":{"choice":"escape","confidence":1}}}"#.utf8)
         }, fallback: writer)
+        picker.waitForTie = { try await Task.sleep(for: .seconds(2)) }
         var turn = Turn(request: "escape", earlier: [], done: [], app: "")
         turn.liveTyping = true
         #expect(try await picker.next(turn, shot: shot) == [Step(.key("escape"))])
