@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="#get-started"><img src="https://img.shields.io/badge/Download_for_Mac-FFD152?style=for-the-badge&amp;logo=apple&amp;logoColor=211304" alt="Download for Mac"></a>
+  <a href="https://github.com/KenKaiii/skynoob/releases/latest/download/Skynoob.dmg"><img src="https://img.shields.io/badge/Download_for_Mac-FFD152?style=for-the-badge&amp;logo=apple&amp;logoColor=211304" alt="Download for Mac"></a>
   <a href="https://github.com/KenKaiii/skynoob/stargazers"><img src="https://img.shields.io/badge/Star_on_GitHub-24292F?style=for-the-badge&amp;logo=github&amp;logoColor=white" alt="Star Skynoob on GitHub"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg?style=for-the-badge" alt="AGPL-3.0 license"></a><br>
   <a href="https://youtube.com/@kenkaidoesai"><img src="https://img.shields.io/badge/YouTube-FF0000?style=for-the-badge&amp;logo=youtube&amp;logoColor=white" alt="Ken Kai on YouTube"></a>
@@ -55,7 +55,7 @@
 
 **Apple silicon · macOS 27 or later**
 
-[Build from source](#build-from-source) today or [download the source ZIP](https://github.com/KenKaiii/skynoob/archive/refs/heads/main.zip). The first **Skynoob.dmg** will appear in [Releases](https://github.com/KenKaiii/skynoob/releases).
+**[Download Skynoob.dmg](https://github.com/KenKaiii/skynoob/releases/latest/download/Skynoob.dmg)**, open it and drag Skynoob onto Applications. You can also [build it from source](#build-from-source).
 
 1. Open Skynoob and press **Allow** for **Device Control** and **Screen Recording**, then drag the Skynoob icon onto the list that opens. **Microphone** is optional: you can type instead.
 2. Sign in with **ChatGPT** or enter your **OpenRouter** key. OpenRouter charges your credit for each request. If your ChatGPT login ends, Skynoob stops instead of switching to OpenRouter.
