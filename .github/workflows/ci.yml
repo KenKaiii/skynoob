@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      # SwiftLint parses the sources on Linux; tests and builds need the macOS 27 SDK.
+      # SwiftLint parses the sources on Linux; the mac job has the macOS 27 SDK for the rest.
       - name: Lint Swift
         run: >-
           docker run --rm --network none -v "$PWD:/repo:ro" -w /repo
@@ -27,3 +27,15 @@ jobs:
           lint --strict --no-cache --reporter github-actions-logging
       - name: Lint shell scripts
         run: git ls-files -z -- '*.sh' '*.bash' | xargs -0 -r shellcheck
+
+  mac:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test and build release
+        run: make package
+      - name: Type-check the standalone trials
+        run: make trials
