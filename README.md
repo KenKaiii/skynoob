@@ -29,6 +29,13 @@
 - **No ChatGPT app required.** Even if you sign in with ChatGPT, you can close the desktop app.
 - **Make it yours.** Save a workflow as a skill, connect your own tools or change the Swift code.
 
+## What it can do
+
+- **Start while you’re still talking.** It begins with the steps you’ve already said and changes course when you do.
+- **Show you where.** Ask “Where do I turn on dark mode?” and it can circle or label the spot on your screen.
+- **Read the long stuff.** Ask it to go through a feed, thread or chat and tell you what matters.
+- **Pick up where it left off.** Unfinished tasks wait under **Sessions**, ready to resume.
+
 ## See it in action
 
 **“How much is the burgundy iPhone 18 Pro Max with 512 GB?”**
@@ -51,7 +58,7 @@
 [Build from source](#build-from-source) today or [download the source ZIP](https://github.com/KenKaiii/skynoob/archive/refs/heads/main.zip). The first **Skynoob.dmg** will appear in [Releases](https://github.com/KenKaiii/skynoob/releases).
 
 1. Open Skynoob and press **Allow** for **Device Control** and **Screen Recording**, then drag the Skynoob icon onto the list that opens. **Microphone** is optional: you can type instead.
-2. Sign in with **ChatGPT** or enter your **OpenRouter** key.
+2. Sign in with **ChatGPT** or enter your **OpenRouter** key. OpenRouter charges your credit for each request. If your ChatGPT login ends, Skynoob stops instead of switching to OpenRouter.
 3. Hover over the orb. Click the **mic** to speak or type a request and press **Return**. Press **Esc** to stop.
 
 Press **Control-Shift-Space** in any app to start or stop listening. Under **Settings** you can change that shortcut, open Skynoob at login, write custom instructions, save recordings of its tasks and let it hear what your Mac plays, so you can ask about a video or a call. On a call, ask the others first.
