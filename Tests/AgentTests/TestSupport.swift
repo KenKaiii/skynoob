@@ -4,6 +4,12 @@ import CoreGraphics
 import Testing
 @testable import Agent
 
+/// GitHub's Macs are virtual, and their timers run late.
+let virtualMac: Bool = {
+    var value: Int32 = 0, size = MemoryLayout<Int32>.size
+    return sysctlbyname("kern.hv_vmm_present", &value, &size, nil, 0) == 0 && value == 1
+}()
+
 let shot = Shot(jpeg: Data(), width: 960, height: 600, bounds: CGRect(x: 100, y: 50, width: 1920, height: 1200))
 
 @MainActor final class RecordingHands: Acting {

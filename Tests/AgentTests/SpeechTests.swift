@@ -77,7 +77,7 @@ extension SpeechTests {
         let mono = try #require(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true))
         for interleaved in [false, true] {
             let format = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 2, interleaved: interleaved))
-            let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
+            nonisolated(unsafe) let input = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 256))
             input.frameLength = 256
             let channels = try #require(input.floatChannelData)
             for index in 0..<256 {
@@ -87,7 +87,8 @@ extension SpeechTests {
             let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
             let hearing = Hearing()
             let tap = try #require(MicTap(source: format, target: mono, feed: feed, hearing: hearing))
-            tap.push(AVReadOnlyAudioPCMBuffer(copying: input))
+            // Not a copy: macOS 27.0 leaves out half of an interleaved one.
+            tap.push(AVReadOnlyAudioPCMBuffer(unsafeRetaining: input))
             tap.end()
             #expect(hearing.meter(at: ProcessInfo.processInfo.systemUptime) == 0.25)
             var results = stream.makeAsyncIterator()
@@ -249,7 +250,7 @@ extension SpeechTests {
 }
 
 /// A display that goes away takes the sound with it. The listening has to end then, or nothing starts it again.
-@Test(arguments: [0, 10]) func listeningToTheMacEndsWhenItsSoundDoes(buffers: Int) async throws {
+@Test(.enabled(if: SpeechTranscriber.isAvailable), arguments: [0, 10]) func listeningToTheMacEndsWhenItsSoundDoes(buffers: Int) async throws {
     let transcriber = try await SpeechInput.makeTranscriber(for: Locale(identifier: "en_US")), engine = try await SpeechInput.makeAnalyzer(for: [transcriber])
     let target = try #require(await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber]))
     let source = try #require(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false))

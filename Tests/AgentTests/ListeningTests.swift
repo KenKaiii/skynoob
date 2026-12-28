@@ -87,10 +87,13 @@ private final class FakeMic: Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         hearing.feed(level: 0.0005, audioEnd: now - 0.02, length: 0.01, now: now - 0.02)
         task.withLock { $0 = Task { [weak self] in
+            var last = now
             while !Task.isCancelled {
                 guard let self else { return }
                 let now = ProcessInfo.processInfo.systemUptime
-                self.hearing.feed(level: self.loud.withLock { $0 } ? 0.1 : 0.0005, audioEnd: now, length: 0.005, now: now)
+                // As from a real microphone, no time is left out, however late this wakes.
+                self.hearing.feed(level: self.loud.withLock { $0 } ? 0.1 : 0.0005, audioEnd: now, length: now - last, now: now)
+                last = now
                 try? await Task.sleep(for: .milliseconds(5))
             }
         } }

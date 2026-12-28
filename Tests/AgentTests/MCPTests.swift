@@ -4,6 +4,18 @@ import Testing
 
 @Suite @MainActor struct MCPTests {
     private let python = "/usr/bin/python3"
+    /// Python's first start on a fresh Mac can outlast the 3 seconds a server has to answer, so the first one is not a server.
+    private static let started = Task.detached {
+        let process = Process()
+        process.executableURL = URL(filePath: "/usr/bin/python3")
+        process.arguments = ["-I", "-c", "import sys,json,http.server,signal"]
+        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin", "HOME": NSHomeDirectory()]
+        await withCheckedContinuation { done in
+            process.terminationHandler = { _ in done.resume() }
+            do { try process.run() } catch { done.resume() }
+        }
+    }
+    init() async { await Self.started.value }
     private let fixture = #"""
     import sys,json,http.server,signal
     mode,log=sys.argv[1:]

@@ -79,13 +79,16 @@ private actor Writer: Brain {
         #expect(await Proof.settle(text) { after(0) } == nil)
         #expect(after(0) == text && Marks.now - began >= 0.5)
         // An app too busy to answer for a moment has not lost anything.
-        var asked = 0
-        #expect(await Proof.settle("two words") { asked += 1; return asked < 3 ? "two" : asked < 12 ? nil : "two words" } == nil)
-        #expect(asked == 12)
+        var asked = 0, whole = false, start = Marks.now
+        #expect(await Proof.settle("two words") {
+            asked += 1; whole = asked > 1 && Marks.now - start >= 0.12
+            return asked == 1 ? "two" : whole ? "two words" : nil
+        } == nil)
+        #expect(whole)
         // Several lines come in the same way; what a return did with them is not judged.
-        asked = 0
-        #expect(await Proof.settle("two\nlines") { asked += 1; return asked < 9 ? "two" : "two\nlines" } == nil)
-        #expect(asked == 9)
+        start = Marks.now
+        #expect(await Proof.settle("two\nlines") { whole = Marks.now - start >= 0.06; return whole ? "two\nlines" : "two" } == nil)
+        #expect(whole)
         #expect(await Proof.settle("two\nlines") { "something else" } == nil)
     }
 
