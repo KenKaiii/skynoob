@@ -39,71 +39,23 @@
 ## Open-source Skydive alternatives
 
 <table>
-  <thead>
-    <tr>
-      <th align="left">Mac agent</th>
-      <th>Skynoob<br><sub>Unreleased</sub></th>
-      <th>Dardo<br><sub>0.5.8</sub></th>
-      <th>Open Skydive<br><sub>0.1.5</sub></th>
-      <th>Freefall<br><sub>0.4.0</sub></th>
-    </tr>
-  </thead>
-  <tbody align="right">
-    <tr>
-      <th align="left">Tasks completed correctly</th>
-      <td><strong>100%</strong></td><td>75%</td><td>87.5%</td><td><strong>100%</strong></td>
-    </tr>
-    <tr>
-      <th align="left">Share of tasks won on speed</th>
-      <td><strong>75%</strong></td><td>25%</td><td>0%</td><td>0%</td>
-    </tr>
-    <tr><th colspan="5" align="left">Median times · Tasks all four completed</th></tr>
-    <tr>
-      <td align="left">First action</td>
-      <td><strong>0.963 s</strong></td><td>4.554 s</td><td>5.005 s</td><td>4.679 s</td>
-    </tr>
-    <tr>
-      <td align="left">Correct result</td>
-      <td><strong>1.880 s</strong></td><td>4.560 s</td><td>5.005 s</td><td>5.516 s</td>
-    </tr>
-    <tr>
-      <td align="left">Time to result vs. Skynoob</td>
-      <td><strong>1.00×</strong></td><td>2.43×</td><td>2.66×</td><td>2.93×</td>
-    </tr>
-    <tr><th colspan="5" align="left">Time to correct result · Fastest in bold</th></tr>
-    <tr>
-      <td align="left">Turn on email notifications</td>
-      <td><strong>50 ms</strong></td><td>Missed</td><td>4.761 s</td><td>3.686 s</td>
-    </tr>
-    <tr>
-      <td align="left">Choose a vegetarian meal</td>
-      <td><strong>950 ms</strong></td><td>4.301 s</td><td>5.501 s</td><td>5.516 s</td>
-    </tr>
-    <tr>
-      <td align="left">Fill in and save a form</td>
-      <td><strong>1.880 s</strong></td><td>5.100 s</td><td>4.473 s</td><td>7.126 s</td>
-    </tr>
-    <tr>
-      <td align="left">Add a green kettle to the cart</td>
-      <td><strong>2.001 s</strong></td><td>4.560 s</td><td>4.174 s</td><td>6.757 s</td>
-    </tr>
-    <tr>
-      <td align="left">Search for “climbing”</td>
-      <td><strong>2.220 s</strong></td><td>Missed</td><td>6.015 s</td><td>8.650 s</td>
-    </tr>
-    <tr>
-      <td align="left">Type a message</td>
-      <td><strong>2.234 s</strong></td><td>5.320 s</td><td>6.751 s</td><td>4.304 s</td>
-    </tr>
-    <tr>
-      <td align="left">Switch to the Deliveries tab</td>
-      <td>102 ms</td><td><strong>93 ms</strong></td><td>5.005 s</td><td>4.036 s</td>
-    </tr>
-    <tr>
-      <td align="left">Scroll down</td>
-      <td>57 ms</td><td><strong>17 ms</strong></td><td>Missed</td><td>39 ms</td>
-    </tr>
-  </tbody>
+<tr><th width="236" align="left">Mac app</th><th width="150"><img src="docs/art/icon.png" alt="" width="21" height="21" align="absmiddle"> Skynoob</th><th width="135">Dardo</th><th width="150">Open Skydive</th><th width="135">Freefall</th></tr>
+<tr><td>App price</td><td align="center"><b>Free</b></td><td align="center">Free</td><td align="center">Free</td><td align="center">Free</td></tr>
+<tr><td>ChatGPT sign-in</td><td align="center"><b>Built in</b></td><td align="center">Codex CLI</td><td align="center">Codex CLI</td><td align="center">Codex CLI</td></tr>
+<tr><td>Run a local model</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>OpenRouter in the app</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>Type a request</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>Talk without holding a key</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center">With Claude</td><td align="center">Live mode</td><td align="center">Live mode</td></tr>
+<tr><td>On-device speech recognition</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center">Opt-in</td><td align="center">Opt-in</td></tr>
+<tr><td>Keep using your mouse</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
+<tr><td>Hear audio from Mac apps</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td></tr>
+<tr><td>Stop shortcut</td><td align="center"><b>Esc</b></td><td align="center">Esc twice</td><td align="center">Esc twice</td><td align="center">Esc twice</td></tr>
+<tr><td>Notarized by Apple</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td></tr>
+<tr><td>Minimum macOS</td><td align="center"><b>27</b></td><td align="center">14</td><td align="center">14</td><td align="center">14</td></tr>
+<tr><th colspan="5" align="left">Head-to-head · Skynoob preview build · Times for tasks all four completed</th></tr>
+<tr><td>Correct results</td><td align="center"><b>100%</b></td><td align="center">75%</td><td align="center">87.5%</td><td align="center">100%</td></tr>
+<tr><td>Median first action</td><td align="center"><b>0.96 s</b></td><td align="center">4.55 s</td><td align="center">5.01 s</td><td align="center">4.68 s</td></tr>
+<tr><td>Median time to result</td><td align="center"><b>1.88 s</b></td><td align="center">4.56 s</td><td align="center">5.01 s</td><td align="center">5.52 s</td></tr>
 </table>
 
 ## See it in action
