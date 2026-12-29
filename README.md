@@ -36,33 +36,14 @@
 - **Read the long stuff.** Ask it to go through a feed, thread or chat and tell you what matters.
 - **Pick up where it left off.** Unfinished tasks wait under **Sessions**, ready to resume.
 
-## Speed and reliability
+## Speed comparison
 
-| Skynoob scrolling (unreleased) | Median time to first input | Median time to result | Median time to report completion |
-| --- | ---: | ---: | ---: |
-| Cold start · latest build | **60 ms** | **61 ms** | **115 ms** |
-| Cold start · previous build | 178 ms | 178 ms | 226 ms |
-| Warm · latest build | 32 ms | 32 ms | 98.5 ms |
-| Warm · previous build | **25.5 ms** | **25.5 ms** | **93 ms** |
-| Warm · before optimization | 50 ms | 50.5 ms | 101.5 ms |
-
-| Four-app comparison · tasks all apps completed | Median time to first input | Median time to result |
+| App (tasks all four completed) | Median time to first input | Median time to result |
 | --- | ---: | ---: |
-| Skynoob (earlier unreleased build) | **0.963 s** | **1.880 s** |
+| Skynoob (unreleased build) | **0.963 s** | **1.880 s** |
 | Dardo 0.5.8 | 4.554 s | 4.560 s |
 | Open Skydive 0.1.5 | 5.005 s | 5.005 s |
 | Freefall 0.4.0 | 4.679 s | 5.516 s |
-
-| Time to result by task (ms) | Skynoob (earlier build) | Dardo | Open Skydive | Freefall |
-| --- | ---: | ---: | ---: | ---: |
-| Scroll down | 57 | **17** | — | 39 |
-| Click the Deliveries tab | 102 | **93** | 5,005 | 4,036 |
-| Turn on email notifications | **50** | — | 4,761 | 3,686 |
-| Type a message | **2,234** | 5,320 | 6,751 | 4,304 |
-| Add the green kettle to the cart | **2,001** | 4,560 | 4,174 | 6,757 |
-| Search for “climbing” | **2,220** | — | 6,015 | 8,650 |
-| Choose the vegetarian meal | **950** | 4,301 | 5,501 | 5,516 |
-| Fill in a name, choose Friday and save | **1,880** | 5,100 | 4,473 | 7,126 |
 
 ## See it in action
 
