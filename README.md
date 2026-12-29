@@ -38,23 +38,22 @@
 
 ## Speed and reliability
 
-Skynoob and Freefall both completed **8 of 8** requests. Skynoob was fastest on six, while Dardo was fastest at scrolling and switching tabs. This was a small test of an **unreleased Skynoob build**, not a rating of the current download.
+| Skynoob scrolling (unreleased) | Median time to first input | Median time to result | Median time to report completion |
+| --- | ---: | ---: | ---: |
+| Cold start · latest build | **60 ms** | **61 ms** | **115 ms** |
+| Cold start · previous build | 178 ms | 178 ms | 226 ms |
+| Warm · latest build | 32 ms | 32 ms | 98.5 ms |
+| Warm · previous build | **25.5 ms** | **25.5 ms** | **93 ms** |
+| Warm · before optimization | 50 ms | 50.5 ms | 101.5 ms |
 
-| App | Correct results | Median time to first input | Median time to result | Timeouts |
-| --- | ---: | ---: | ---: | ---: |
-| Skynoob (test build) | 8/8 | 0.963 s | 1.880 s | 0 |
-| Dardo 0.5.8 | 6/8 | 4.554 s | 4.560 s | 2 |
-| Open Skydive 0.1.5 | 7/8 | 5.005 s | 5.005 s | 0 |
-| Freefall 0.4.0 | 8/8 | 4.679 s | 5.516 s | 1 |
+| Four-app comparison · tasks all apps completed | Median time to first input | Median time to result |
+| --- | ---: | ---: |
+| Skynoob (earlier unreleased build) | **0.963 s** | **1.880 s** |
+| Dardo 0.5.8 | 4.554 s | 4.560 s |
+| Open Skydive 0.1.5 | 5.005 s | 5.005 s |
+| Freefall 0.4.0 | 4.679 s | 5.516 s |
 
-Both medians use only the **five requests all four apps got right**. The page measured the first input it received and when it reached the requested state, not when the app said it was done.
-
-<details>
-<summary>Results by task and how we tested</summary>
-
-Time to the correct result, in milliseconds. Bold marks the fastest time in each row. A dash means the page did not end in the requested state.
-
-| Typed request | Skynoob | Dardo | Open Skydive | Freefall |
+| Time to result by task (ms) | Skynoob (earlier build) | Dardo | Open Skydive | Freefall |
 | --- | ---: | ---: | ---: | ---: |
 | Scroll down | 57 | **17** | — | 39 |
 | Click the Deliveries tab | 102 | **93** | 5,005 | 4,036 |
@@ -64,14 +63,6 @@ Time to the correct result, in milliseconds. Bold marks the fastest time in each
 | Search for “climbing” | **2,220** | — | 6,015 | 8,650 |
 | Choose the vegetarian meal | **950** | 4,301 | 5,501 | 5,516 |
 | Fill in a name, choose Friday and save | **1,880** | 5,100 | 4,473 | 7,126 |
-
-- **Setup:** December 29, 2026, Apple M4 Pro, macOS 27.2.1. One scored attempt per app per request after a warm-up. Each app saw the same local WebKit page, reset before each attempt, with controls shuffled identically for that task.
-- **Input:** Skynoob used its request box, Dardo used MCP, and Freefall and Open Skydive used their background clients with a typed-input adapter, GPT-6.1 Terra and local decision checks. Each app could use its own shortcuts. These are app timings, not a comparison of model speed.
-- **Scoring:** A timeout means no end signal within 20 seconds. Freefall finished typing and Dardo filled the form before timing out, so those results count. Dardo also timed out on search without reaching the goal. The page lost focus after that attempt; we resumed only the three remaining searches.
-
-This is one run on one Mac. Network latency, model settings and different apps or pages can change the results.
-
-</details>
 
 ## See it in action
 
