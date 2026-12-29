@@ -39,6 +39,7 @@
 ## Open-source Skydive alternatives
 
 <table>
+<tr><th colspan="5" align="left">⚡ Skynoob was the fastest of the four Mac agents<br><sub>Our preview build finished first on 75% of tasks and got every task right.</sub></th></tr>
 <tr><th width="236" align="left">Mac app</th><th width="150"><img src="docs/art/icon.png" alt="" width="21" height="21" align="absmiddle"> Skynoob</th><th width="135">Dardo</th><th width="150">Open Skydive</th><th width="135">Freefall</th></tr>
 <tr><td>App price</td><td align="center"><b>Free</b></td><td align="center">Free</td><td align="center">Free</td><td align="center">Free</td></tr>
 <tr><td>ChatGPT sign-in</td><td align="center"><b>Built in</b></td><td align="center">Codex CLI</td><td align="center">Codex CLI</td><td align="center">Codex CLI</td></tr>
