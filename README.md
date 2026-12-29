@@ -36,14 +36,75 @@
 - **Read the long stuff.** Ask it to go through a feed, thread or chat and tell you what matters.
 - **Pick up where it left off.** Unfinished tasks wait under **Sessions**, ready to resume.
 
-## Speed comparison
+## Open-source Skydive alternatives
 
-| App (tasks all four completed) | Median time to first input | Median time to result |
-| --- | ---: | ---: |
-| Skynoob (unreleased build) | **0.963 s** | **1.880 s** |
-| Dardo 0.5.8 | 4.554 s | 4.560 s |
-| Open Skydive 0.1.5 | 5.005 s | 5.005 s |
-| Freefall 0.4.0 | 4.679 s | 5.516 s |
+<table>
+  <thead>
+    <tr>
+      <th align="left">Mac agent</th>
+      <th>Skynoob<br><sub>Unreleased</sub></th>
+      <th>Dardo<br><sub>0.5.8</sub></th>
+      <th>Open Skydive<br><sub>0.1.5</sub></th>
+      <th>Freefall<br><sub>0.4.0</sub></th>
+    </tr>
+  </thead>
+  <tbody align="right">
+    <tr>
+      <th align="left">Tasks completed correctly</th>
+      <td><strong>100%</strong></td><td>75%</td><td>87.5%</td><td><strong>100%</strong></td>
+    </tr>
+    <tr>
+      <th align="left">Share of tasks won on speed</th>
+      <td><strong>75%</strong></td><td>25%</td><td>0%</td><td>0%</td>
+    </tr>
+    <tr><th colspan="5" align="left">Median times · Tasks all four completed</th></tr>
+    <tr>
+      <td align="left">First action</td>
+      <td><strong>0.963 s</strong></td><td>4.554 s</td><td>5.005 s</td><td>4.679 s</td>
+    </tr>
+    <tr>
+      <td align="left">Correct result</td>
+      <td><strong>1.880 s</strong></td><td>4.560 s</td><td>5.005 s</td><td>5.516 s</td>
+    </tr>
+    <tr>
+      <td align="left">Time to result vs. Skynoob</td>
+      <td><strong>1.00×</strong></td><td>2.43×</td><td>2.66×</td><td>2.93×</td>
+    </tr>
+    <tr><th colspan="5" align="left">Time to correct result · Fastest in bold</th></tr>
+    <tr>
+      <td align="left">Turn on email notifications</td>
+      <td><strong>50 ms</strong></td><td>Missed</td><td>4.761 s</td><td>3.686 s</td>
+    </tr>
+    <tr>
+      <td align="left">Choose a vegetarian meal</td>
+      <td><strong>950 ms</strong></td><td>4.301 s</td><td>5.501 s</td><td>5.516 s</td>
+    </tr>
+    <tr>
+      <td align="left">Fill in and save a form</td>
+      <td><strong>1.880 s</strong></td><td>5.100 s</td><td>4.473 s</td><td>7.126 s</td>
+    </tr>
+    <tr>
+      <td align="left">Add a green kettle to the cart</td>
+      <td><strong>2.001 s</strong></td><td>4.560 s</td><td>4.174 s</td><td>6.757 s</td>
+    </tr>
+    <tr>
+      <td align="left">Search for “climbing”</td>
+      <td><strong>2.220 s</strong></td><td>Missed</td><td>6.015 s</td><td>8.650 s</td>
+    </tr>
+    <tr>
+      <td align="left">Type a message</td>
+      <td><strong>2.234 s</strong></td><td>5.320 s</td><td>6.751 s</td><td>4.304 s</td>
+    </tr>
+    <tr>
+      <td align="left">Switch to the Deliveries tab</td>
+      <td>102 ms</td><td><strong>93 ms</strong></td><td>5.005 s</td><td>4.036 s</td>
+    </tr>
+    <tr>
+      <td align="left">Scroll down</td>
+      <td>57 ms</td><td><strong>17 ms</strong></td><td>Missed</td><td>39 ms</td>
+    </tr>
+  </tbody>
+</table>
 
 ## See it in action
 
