@@ -28,6 +28,21 @@ cp Practice.plist "$helper/Contents/Info.plist"
 cp "$bin" "$helper/Contents/MacOS/Skynoob Practice"
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist)"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$helper/Contents/Info.plist"
+# Only a release carries the installed app's ID. macOS ties permissions and Keychain items to the ID and the certificate together,
+# so two certificates on one ID take them from each other. Sources/Agent/Place.swift keeps the saved data apart by the same ID.
+named="$app/Contents/Resources/en.lproj"
+rm -rf "$named"
+case "$identity" in
+"Developer ID"*) ;;
+*)
+    # macOS lists an app under its file's name unless a translation of that same name says otherwise.
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier local.skynoob.dev" -c "Set :CFBundleName Skynoob Dev" \
+        -c "Add :CFBundleDisplayName string Skynoob" -c "Add :LSHasLocalizedDisplayName bool true" "$app/Contents/Info.plist"
+    mkdir -p "$named"
+    echo '"CFBundleDisplayName" = "Skynoob Dev";' >"$named/InfoPlist.strings"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier local.skynoob.dev.practice" "$helper/Contents/Info.plist"
+    ;;
+esac
 # The hardened runtime is on for every build, so the daily copy runs what is handed out; under it the microphone
 # needs the entitlement. Apple's timestamp is required for notarizing, so it is asked for with a Developer ID only.
 sign=(--force --options runtime --sign "$identity")

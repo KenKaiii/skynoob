@@ -17,8 +17,7 @@ package final class Trust: Sendable {
     private let tallies: Mutex<[String: [[Bool]]]>
     private let file: URL?
 
-    package static let shared = Trust(file: FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("Library/Application Support/Skynoob/trust.json"))
+    package static let shared = Trust(file: Place.folder.appending(path: "trust.json"))
 
     init(file: URL? = nil) {
         self.file = file

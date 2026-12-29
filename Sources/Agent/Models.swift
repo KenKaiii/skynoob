@@ -46,9 +46,7 @@ package struct ModelChoice: Codable, Sendable, Equatable {
 
 /// The owner's own list of models, and one Keychain key per service address.
 package enum ModelStore {
-    private static var file: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Skynoob/models.json")
-    }
+    private static var file: URL { Place.folder.appending(path: "models.json") }
     package static func load() -> [ModelChoice] {
         (try? Data(contentsOf: file)).flatMap { try? JSONDecoder().decode([ModelChoice].self, from: $0) } ?? []
     }

@@ -86,6 +86,8 @@ open Skynoob.app
 
 If you don’t see setup yet, right-click the orb and choose **Model → Add a model…**.
 
+Your build is called **Skynoob Dev**. It has its own permissions, login and sessions, apart from a downloaded Skynoob.
+
 Run `swift test` to check your changes. Quit Skynoob before rebuilding.
 
 [Engineering notes and benchmarks](docs/engineering-notes.md) · [AGPL-3.0 license](LICENSE) · [libwebp license](Licenses/libwebp.txt) · © 2026 KenKaiii

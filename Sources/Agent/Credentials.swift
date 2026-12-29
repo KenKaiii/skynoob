@@ -3,7 +3,7 @@ import Security
 import LocalAuthentication
 
 package enum Keychain {
-    private static let service = "local.skynoob.mac"
+    private static let service = Place.id
     private static func item(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
     }
@@ -35,9 +35,7 @@ package enum Keychain {
 
 /// The OpenRouter key lives in the login Keychain so it survives restarts.
 package enum OpenRouterKey {
-    private static var handoff: URL {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Skynoob/openrouter.key")
-    }
+    private static var handoff: URL { Place.folder.appending(path: "openrouter.key") }
     package static func valid(_ key: String) -> Bool { key.wholeMatch(of: /sk-or-v1-[a-fA-F0-9]{64}/) != nil }
     package static func load() -> String? {
         // A key left in the handoff file moves into the Keychain the first time it is seen.

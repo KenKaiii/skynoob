@@ -77,9 +77,7 @@ package struct LookRecord: Codable, Sendable {
 
 /// Keeps the numbers of finished and interrupted requests on this Mac and sums them up: median and tail, live speech apart from typed and simulated.
 package enum RunLog {
-    private static var file: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Skynoob/runs.jsonl")
-    }
+    private static var file: URL { Place.folder.appending(path: "runs.jsonl") }
     package static func append(_ record: RunRecord) {
         guard var line = try? JSONEncoder().encode(record) else { return }
         line.append(0x0A)

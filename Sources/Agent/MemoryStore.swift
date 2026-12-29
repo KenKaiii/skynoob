@@ -10,7 +10,7 @@ final class MemoryStore {
     static var failure: Issue { Issue("Saved sessions unavailable. Check the Keychain and free disk space.") }
 
     static func local() throws -> MemoryStore {
-        let folder = URL.applicationSupportDirectory.appending(path: "Skynoob/Memory", directoryHint: .isDirectory)
+        let folder = Place.folder.appending(path: "Memory", directoryHint: .isDirectory)
         let file = folder.appending(path: "sessions.sqlite")
         let account = "session-memory-v1"
         let previous = folder.appending(path: "previous.sqlite")

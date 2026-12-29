@@ -60,9 +60,7 @@ package enum ChatGPTLogin {
     private static let account = "chatgpt"
     private static let kept = Mutex<(loaded: Bool, saved: Saved?)>((false, nil))
     private static let renewal = Renewal()
-    private static var file: URL {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Skynoob/chatgpt.json")
-    }
+    private static var file: URL { Place.folder.appending(path: "chatgpt.json") }
     /// Read from the Keychain once and remembered. A program that is not the signed app gets nothing rather than a password prompt.
     static func saved() -> Saved? {
         kept.withLock { box in

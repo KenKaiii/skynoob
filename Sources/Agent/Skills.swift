@@ -90,7 +90,7 @@ package struct Skill: Codable, Sendable, Identifiable {
     private static let key = "desktopTools.v1"
     package var skills: [Skill] { settings.skills }
     package var servers: [MCPServer] { settings.servers }
-    package init(defaults: UserDefaults? = nil, temporary: Bool = false, folder: URL = .applicationSupportDirectory.appending(path: "Skynoob/Skills")) {
+    package init(defaults: UserDefaults? = nil, temporary: Bool = false, folder: URL = Place.folder.appending(path: "Skills")) {
         self.defaults = defaults
         self.folder = temporary || defaults == nil ? nil : folder
         let data = defaults?.data(forKey: Self.key)

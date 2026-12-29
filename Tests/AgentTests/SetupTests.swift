@@ -15,11 +15,16 @@ import Testing
         #expect(PracticeNews("event\t4\t1\tLunch\twith Sam")?.done == true)
     }
     @Test func aMissingPermissionBringsBackThatOneStepAndNothingElse() {
-        #expect(SetupStep.opening(onboarded: true, allowed: true, saved: "access") == nil)
-        #expect(SetupStep.opening(onboarded: true, allowed: false, saved: nil) == .access)
-        #expect(SetupStep.opening(onboarded: true, allowed: false, saved: "ready") == .access)
-        #expect(SetupStep.opening(onboarded: false, allowed: true, saved: nil) == .welcome)
-        #expect(SetupStep.opening(onboarded: false, allowed: false, saved: "practice") == .model)
+        #expect(SetupStep.opening(onboarded: true, allowed: true, returning: false, saved: "access") == nil)
+        #expect(SetupStep.opening(onboarded: true, allowed: false, returning: false, saved: nil) == .access)
+        #expect(SetupStep.opening(onboarded: true, allowed: false, returning: false, saved: "ready") == .access)
+        #expect(SetupStep.opening(onboarded: false, allowed: true, returning: false, saved: nil) == .welcome)
+        #expect(SetupStep.opening(onboarded: false, allowed: false, returning: false, saved: "practice") == .model)
+    }
+    @Test func theRestartAPermissionNeedsComesBackToTheAccessStepUntilItIsLeft() {
+        #expect(SetupStep.opening(onboarded: true, allowed: false, returning: true, saved: "access") == .access)
+        #expect(SetupStep.opening(onboarded: true, allowed: true, returning: true, saved: "access") == .access)
+        #expect(SetupStep.opening(onboarded: false, allowed: true, returning: false, saved: "access") == .access)
     }
     @Test func interruptedSetupResumesNoFurtherThanTheModel() {
         #expect(SetupStep.resuming(nil) == .welcome)

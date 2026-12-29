@@ -43,7 +43,8 @@ open Skynoob.app
 ```
 
 - `SIGN_IDENTITY` picks the certificate (default `Apple Development`) and `SKYNOOB_OUT` the folder.
-- Keep the bundle ID, path and certificate the same between builds, or macOS forgets the permissions.
+- A build not signed with a Developer ID is its own app, **Skynoob Dev** (`local.skynoob.dev`), with its own permissions, logins and sessions. It never touches those of an installed release.
+- Keep the path and certificate the same between builds, or macOS forgets the permissions.
 - Quit Skynoob before rebuilding.
 - `bash dmg.sh` makes a disk image for looking at the installer. It is not notarized.
 

@@ -5,6 +5,8 @@ import QuartzCore
 /// Gets Skynoob a permission without the Mac's own request: opens its list in System Settings with the app's icon under it, to drop on the list.
 /// It notices the permission arriving, and opens the app again when the Mac will not tell one that is already running.
 @MainActor final class DropGuide {
+    /// As the list in Settings has it: a copy built on this Mac is called Skynoob Dev there.
+    static let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Skynoob"
     private static let settings = "com.apple.systempreferences"
     private let busy: () -> Bool
     private let reopen: () -> Void
@@ -120,7 +122,7 @@ import QuartzCore
         back.layer?.backgroundColor = Nimbus.night.cgColor
         back.layer?.cornerRadius = 24; back.layer?.cornerCurve = .continuous
         back.layer?.borderColor = SetupInk.rim.cgColor; back.layer?.borderWidth = 0.5
-        let words = SetupInk.label("Drag Skynoob into the list above", SetupInk.strongBody)
+        let words = SetupInk.label("Drag \(DropGuide.name) into the list above", SetupInk.strongBody)
         words.sizeToFit()
         let start = (Self.size.width - words.frame.width - 24) / 2
         words.setFrameOrigin(CGPoint(x: start + 24, y: 16))
@@ -165,13 +167,13 @@ import QuartzCore
         layer?.backgroundColor = SetupInk.glass.cgColor
         icon.image = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
         icon.imageScaling = .scaleProportionallyUpOrDown
-        let name = SetupInk.label("Skynoob", SetupInk.strongBody, centered: false)
+        let name = SetupInk.label(DropGuide.name, SetupInk.strongBody, centered: false)
         name.frame = CGRect(x: 66, y: 20, width: 240, height: 20)
         let grip = NSImageView(frame: CGRect(x: bounds.width - 38, y: 20, width: 20, height: 20))
         grip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)
         grip.symbolConfiguration = .init(pointSize: 14, weight: .medium); grip.contentTintColor = SetupInk.dim
         for view in [icon, name, grip] { view.setAccessibilityElement(false); addSubview(view) }
-        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("Skynoob. Drag it into the list above.")
+        setAccessibilityElement(true); setAccessibilityRole(.image); setAccessibilityLabel("\(DropGuide.name). Drag it into the list above.")
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
     required init?(coder: NSCoder) { nil }

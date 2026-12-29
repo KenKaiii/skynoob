@@ -64,7 +64,7 @@ You can take any of them back in System Settings → Privacy & Security.
 - Press Escape, or say “stop”, to halt a request.
 - **Model → Log out of ChatGPT** removes that login from the Mac.
 - Task recordings are ordinary files: delete them from `Movies/Skynoob`.
-- To erase the rest of what Skynoob keeps, quit it, delete `~/Library/Application Support/Skynoob/` and run `defaults delete local.skynoob.mac`; its Keychain items are listed under `local.skynoob.mac` in Keychain Access.
+- To erase the rest of what Skynoob keeps, quit it, delete `~/Library/Application Support/Skynoob/` and run `defaults delete local.skynoob.mac`; its Keychain items are listed under `local.skynoob.mac` in Keychain Access. A copy you built yourself uses `Skynoob Dev` and `local.skynoob.dev` instead.
 - To see, export or delete what a model service holds, use that service's own tools: the publisher of Skynoob never receives it and cannot do that for you.
 
 ## Children

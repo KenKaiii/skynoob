@@ -52,8 +52,7 @@ enum Seal {
     static let running = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String).flatMap { AppVersion($0) }
     private static let home = Bundle.main.bundleURL
     /// Downloads are unpacked and checked here. Only this one folder is ever emptied.
-    private static let workshop = (FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first ?? FileManager.default.temporaryDirectory)
-        .appendingPathComponent("local.skynoob.mac/Update", isDirectory: true)
+    private static let workshop = Place.updates(for: Place.id)
     private static let web: URLSession = {
         let plain = URLSessionConfiguration.ephemeral
         plain.requestCachePolicy = .reloadIgnoringLocalCacheData

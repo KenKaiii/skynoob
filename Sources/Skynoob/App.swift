@@ -122,7 +122,8 @@ import ServiceManagement
             // First launch, a permission it cannot work without gone missing, or `--setup [step]` to see it again.
             // Nothing is read from the Keychain until the setup reaches its model step.
             let scripts = ["--say", "--do", "--speak", "--listen"].contains { CommandLine.words.contains($0) }
-            let opening = SetupStep.opening(onboarded: defaults.bool(forKey: "onboarded"), allowed: Setup.allowed, saved: defaults.string(forKey: "setupStep"))
+            let opening = SetupStep.opening(onboarded: defaults.bool(forKey: "onboarded"), allowed: Setup.allowed,
+                                            returning: defaults.bool(forKey: "setupReturning"), saved: defaults.string(forKey: "setupStep"))
             if !scripts, CommandLine.words.contains("--setup") || opening != nil { beginSetup(at: opening); return }
             openRouterKey = OpenRouterKey.load()
             // `--say "open Notes"` runs one typed request and quits; used to check the whole path without a microphone.
@@ -186,14 +187,17 @@ import ServiceManagement
         NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = Setup.menu()
         let again = CommandLine.words.contains("--setup"), asked = CommandLine.value("--setup").flatMap(SetupStep.init)
-        let setup = Setup(owner: self, start: asked ?? (again ? nil : opening) ?? SetupStep.resuming(defaults.string(forKey: "setupStep")),
-                          returning: !again && defaults.bool(forKey: "onboarded"))
+        let returning = !again && defaults.bool(forKey: "onboarded")
+        if returning { defaults.set(true, forKey: "setupReturning") }
+        let setup = Setup(owner: self, start: asked ?? (again ? nil : opening) ?? SetupStep.resuming(defaults.string(forKey: "setupStep")), returning: returning)
         self.setup = setup
         setup.show()
     }
     /// Quits and opens again where it was. The setup keeps its own place, except one opened to look at, which is asked for again.
     private func reopen() {
         let look = CommandLine.words.contains("--setup") ? setup.map { ["--args", "--setup", $0.step.rawValue] } : nil
+        // Given from a notice, with no setup open: the Mac's second question is still to come, and belongs on the access step.
+        if setup == nil { defaults.set(true, forKey: "setupReturning") }
         // Always a new copy: for a moment after this one has gone the Mac still counts it as running, and would only bring it to the front.
         if Updater.reopen(["-n", Bundle.main.bundlePath] + (look ?? [])) { NSApp.terminate(nil) }
     }
@@ -244,7 +248,7 @@ import ServiceManagement
     }
     func finishSetup(after mark: OrbitMark? = nil) {
         defaults.set(true, forKey: "onboarded")
-        defaults.removeObject(forKey: "setupStep")
+        for key in ["setupStep", "setupReturning"] { defaults.removeObject(forKey: key) }
         openRouterKey = OpenRouterKey.load()
         mic?.rest(at: nil)
         mic?.arrive(after: mark)
