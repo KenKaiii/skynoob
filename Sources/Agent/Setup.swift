@@ -17,6 +17,30 @@ package enum SetupStep: String, Sendable, CaseIterable {
     }
 }
 
+package enum SetupAccounts: Sendable {
+    case none, chatGPT, openRouter, both
+
+    package init(signedIn: Bool, hasKey: Bool, pick: String, picker: String?) {
+        // A saved key alone is not permission to use a paid decision model.
+        if signedIn {
+            let decision = DecisionModel.selected(pick, picker: picker, hasKey: hasKey, signedIn: true)
+            self = decision == nil ? .chatGPT : .both
+        } else {
+            self = ModelRoute.to(pick, added: false, signedIn: false, hasKey: hasKey) == .openRouter ? .openRouter : .none
+        }
+    }
+
+    package var usesKey: Bool { self == .openRouter || self == .both }
+    package var action: String {
+        switch self {
+        case .none: "Continue"
+        case .chatGPT: "Use ChatGPT only"
+        case .openRouter: "Use OpenRouter only"
+        case .both: "Continue with both"
+        }
+    }
+}
+
 /// The one request a new owner tries during setup, by the owner's instruction: one button sends it, and there is nothing to type or say there,
 /// so it cannot become a different request. It is carried out by the real agent in the setup's own practice window.
 package enum PracticePhrase {

@@ -81,10 +81,16 @@
 **[Download Skynoob.dmg](https://github.com/KenKaiii/skynoob/releases/latest/download/Skynoob.dmg)**, open it and drag Skynoob onto Applications. You can also [build it from source](#build-from-source).
 
 1. Open Skynoob and press **Allow** for **Device Control** and **Screen Recording**, then drag the Skynoob icon onto the list that opens. **Microphone** is optional: you can type instead.
-2. Sign in with **ChatGPT** or enter your **OpenRouter** key. OpenRouter charges your credit for each request. If your ChatGPT login ends, Skynoob stops instead of switching to OpenRouter.
+2. **We recommend connecting both ChatGPT and OpenRouter.** ChatGPT handles writing and reasoning on your plan. An OpenRouter decision model helps pick what to click faster. Both services receive your request and a screenshot, and OpenRouter charges per request.
+   - **ChatGPT only:** ChatGPT handles every model request without a separate decision model.
+   - **OpenRouter only:** Your OpenRouter credit pays for both decisions and replies. If you use ChatGPT and your login ends, Skynoob stops rather than switching replies to OpenRouter.
 3. Hover over the orb. Click the **mic** to speak or type a request and press **Return**. Press **Esc** to stop.
 
 Press **Control-Shift-Space** in any app to start or stop listening. Under **Settings** you can change that shortcut, open Skynoob at login, write custom instructions, save recordings of its tasks and let it hear what your Mac plays, so you can ask about a video or a call. On a call, ask the others first.
+
+**Recording your screen?** With the Mac’s built-in mic and speakers, open Skynoob before you start recording. Leave **Voice → Share mic with recorder** off. Skynoob sets up echo cancellation while the mic is idle, so you can start and stop listening without rebuilding it. Keep Skynoob open until the recording ends.
+
+If your recorder still loses your voice, stop listening and turn on **Voice → Share mic with recorder** before recording. This fallback turns off echo cancellation until you switch it back or quit Skynoob. Use headphones so speaker audio isn’t mistaken for commands.
 
 With a ChatGPT login, **Settings → Fast ChatGPT replies** is on: actions start about 0.3 seconds sooner and use [2.5 times as much](https://developers.openai.com/codex/pricing) of your plan. Turn it off to save your allowance.
 

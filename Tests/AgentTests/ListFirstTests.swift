@@ -105,6 +105,7 @@ private actor Writer: Brain {
             return Data(#"{"answers":{"action":{"choice":"click","confidence":1},"source":\#(other),"control":\#(other),"last":{"noul":0}}}"#.utf8)
         }, fallback: Writer(after: 3_000, []), appNames: [], tuning: Tuning("listfirst=1"))
         pair.onTop = { place, point, pid in
+            #expect(Thread.isMainThread)
             asked.withLock { $0.append(point) }
             return !covered && pid == 4242 && place.contains(point)
         }

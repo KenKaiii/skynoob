@@ -316,7 +316,8 @@ extension WindowControls {
     }
 
     // A floating dialog may cover a control without appearing in the list of normal windows.
-    static func onTop(_ place: CGRect, at point: CGPoint, pid: pid_t) -> Bool {
+    // A system-wide hit can synchronously enter our own AppKit views, even for another app’s control.
+    @MainActor static func onTop(_ place: CGRect, at point: CGPoint, pid: pid_t) -> Bool {
         var top: AXUIElement?, owner: pid_t = 0
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.05)
@@ -400,7 +401,7 @@ extension Shot {
     }
     package var listBytes: Int { controlText(in: self).utf8.count }
     /// How many listed controls are what lies at their own point in their window (`WindowControls.onTop`), of how many that have a place.
-    package var onTop: (held: Int, of: Int) {
+    @MainActor package var onTop: (held: Int, of: Int) {
         var held = 0, all = 0
         for group in controls {
             guard let pid = group.window?.pid else { continue }
@@ -433,7 +434,7 @@ extension Shot {
 
     /// The same count, and for the controls that do not pass, their kinds and the kind of thing their app says is at their point instead
     /// (around the control, or somewhere else). For finding out why a window's controls do not pass; kinds only, never a label.
-    package var onTopDetail: (held: Int, of: Int, kinds: [String: Int], found: [String: Int]) {
+    @MainActor package var onTopDetail: (held: Int, of: Int, kinds: [String: Int], found: [String: Int]) {
         var held = 0, all = 0, kinds = [String: Int](), over = [String: Int]()
         for group in controls {
             guard let pid = group.window?.pid else { continue }

@@ -137,7 +137,7 @@ package struct DecisionBrain: Brain {
     var waitForTie: @Sendable () async throws -> Void = { try await Task.sleep(for: .milliseconds(ModelPace.tieMs)) }
     /// Asked before a step from the list alone goes ahead: is the control it names what lies at that point in its own window? Something drawn
     /// over a control is not on the list. Nil where there is no window to ask (a drawn screen), and the step then goes ahead.
-    var onTop: (@Sendable (CGRect, CGPoint, pid_t) -> Bool)?
+    var onTop: (@MainActor @Sendable (CGRect, CGPoint, pid_t) -> Bool)?
     /// The listed control a step points at, when it points at one.
     static func control(under step: Step?, in shot: Shot) -> (place: CGRect, point: CGPoint, pid: pid_t)? {
         let point: CGPoint
@@ -482,7 +482,7 @@ package struct DecisionBrain: Brain {
                 switch answer {
                 case .list(var early?) where early.steps != nil:
                     // What is drawn over a control is not on the list: the answer that saw the picture decides then.
-                    if let onTop, let named = Self.control(under: early.steps?.first, in: shot), !onTop(named.place, named.point, named.pid) {
+                    if let onTop, let named = Self.control(under: early.steps?.first, in: shot), !(await onTop(named.place, named.point, named.pid)) {
                         Marks.remark("covered, left to the picture")
                         listed?.update { $0.covered = true }
                         continue

@@ -1,4 +1,5 @@
 @preconcurrency import AVFoundation
+import CoreAudio
 import Speech
 import Synchronization
 
@@ -79,7 +80,7 @@ package final class Hearing: Sendable {
     }
 }
 
-/// Turns voice-processed microphone buffers into what the recogniser wants. Voice processing hands over several channels; the first carries the cleaned voice.
+// With voice processing, the first channel carries the cleaned voice.
 final class MicTap: @unchecked Sendable {
     private let source: AVAudioFormat, mono: AVAudioFormat, target: AVAudioFormat
     private let converter: AVAudioConverter
@@ -132,10 +133,76 @@ final class MicTap: @unchecked Sendable {
     func end() { feed.finish() }
 }
 
+// Creating or releasing the voice processor can interrupt another recorder. A stopped engine has no active mic.
+final class EchoStandby: Sendable {
+    struct Route: Equatable, Sendable {
+        let input: AudioDeviceID, output: AudioDeviceID
+        let inputRate: Double, outputRate: Double
+
+        static func current(ifIdle: Bool = false) -> Route? {
+            let system = AudioHardwareSystem.shared
+            do {
+                guard let mic = try system.defaultInputDevice, let speakers = try system.defaultOutputDevice,
+                      try mic.transportType == kAudioDeviceTransportTypeBuiltIn, try speakers.transportType == kAudioDeviceTransportTypeBuiltIn,
+                      try !ifIdle || !mic.isRunningInAProcess else { return nil }
+                return try Route(input: mic.id, output: speakers.id, inputRate: mic.nominalSampleRate, outputRate: speakers.nominalSampleRate)
+            } catch { return nil }
+        }
+    }
+
+    private let idle = Mutex<(route: Route, engine: AVAudioEngine)?>(nil)
+
+    func prepare() {
+        guard AVCaptureDevice.authorizationStatus(for: .audio) == .authorized else { return }
+        idle.withLock { slot in
+            guard slot == nil, let route = Route.current(ifIdle: true), let engine = try? Self.make() else { return }
+            slot = (route, engine)
+        }
+    }
+
+    private static func make() throws -> AVAudioEngine {
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        try input.setVoiceProcessingEnabled(true)
+        input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        return engine
+    }
+
+    func take(for route: Route?) -> AVAudioEngine? {
+        idle.withLock { slot in
+            defer { slot = nil }
+            guard let slot, slot.route == route else { return nil }
+            return slot.engine
+        }
+    }
+
+    func startEngine(for route: Route?) throws -> AVAudioEngine {
+        try take(for: route) ?? Self.make()
+    }
+
+    func keep(_ engine: AVAudioEngine, for route: Route) {
+        guard !engine.isRunning else { return }
+        idle.withLock { $0 = (route, engine) }
+    }
+}
+
 package actor SpeechInput {
+    private static let standby = EchoStandby()
+    package static func prepareVoice() { standby.prepare() }
+    private var route: EchoStandby.Route?
     private var engine: AVAudioEngine?
     private var tap: MicTap?
-    private let wantsEchoCancel: Bool
+    package enum Microphone: Sendable {
+        case echoCancelled, shared, raw
+
+        package init(sharing: Bool, switches: [String]) {
+            if switches.contains("--raw-mic") { self = .raw }
+            else if sharing || switches.contains("--open-mic") { self = .shared }
+            else { self = .echoCancelled }
+        }
+    }
+    private let microphone: Microphone
+    private var processing: Bool { microphone == .echoCancelled }
     /// True once the microphone is running with the Mac's own sound cancelled out of it.
     package nonisolated let cancelsEcho = Mutex(false)
     private var provider: CaptureInputSequenceProvider?
@@ -149,15 +216,11 @@ package actor SpeechInput {
     private let fast: Bool
     private let settings: DictationSettings?
     private var dictating = false, hinted = [String](), language = "en"
-    /// `fast` listens with the Mac's dictation engine, which hands words over about three times as often.
-    /// Measuring only: the same microphone path with voice processing left off, so sound from the Mac's own speaker is heard.
-    private let processing: Bool
-    /// Told whether anyone is making sound, buffer by buffer. Only the voice-processing microphone path reports it.
     private let hearing: Hearing?
-    package init(echoCancel: Bool = true, fast: Bool = true, processing: Bool = true, hearing: Hearing? = nil,
+    package init(microphone: Microphone = .echoCancelled, fast: Bool = true, hearing: Hearing? = nil,
                  settings: DictationSettings? = DictationSettings()) {
         self.settings = settings
-        wantsEchoCancel = echoCancel; self.fast = fast; self.processing = processing; self.hearing = hearing
+        self.microphone = microphone; self.fast = fast; self.hearing = hearing
     }
 
     /// Sound to listen to in place of the microphone, for `Tests/VoiceTrial.swift`.
@@ -167,24 +230,20 @@ package actor SpeechInput {
     func microphoneStream(target: AVAudioFormat?) throws -> AsyncStream<AnalyzerInput>? {
         if let recording, let target { return try recording(target, hearing) }
         // Only an explicit --raw-mic may select the unprocessed capture provider.
-        guard wantsEchoCancel else { return nil }
+        guard microphone != .raw else { return nil }
         do {
             guard let target else { throw Issue("No audio format for on-device speech.") }
-            return try cleanVoice(target: target)
+            return try tappedVoice(target: target)
         } catch {
             guard processing else { throw error }
             throw Issue("Echo cancellation couldn’t start. Mic off. Try again or choose another audio device.")
         }
     }
 
-    private func cleanVoice(target: AVAudioFormat) throws -> AsyncStream<AnalyzerInput> {
-        let engine = AVAudioEngine()
+    private func tappedVoice(target: AVAudioFormat) throws -> AsyncStream<AnalyzerInput> {
+        let path = processing ? EchoStandby.Route.current() : nil
+        let engine = try processing ? Self.standby.startEngine(for: path) : AVAudioEngine()
         let input = engine.inputNode
-        if processing {
-            try input.setVoiceProcessingEnabled(true)
-            // Leave the user's music at its own volume while listening.
-            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
-        }
         let format = input.outputFormat(forBus: 0)
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream()
         guard let tap = MicTap(source: format, target: target, feed: feed, hearing: hearing) else { throw Issue("Microphone format is not usable.") }
@@ -196,6 +255,7 @@ package actor SpeechInput {
             if processing, !input.isVoiceProcessingEnabled || input.isVoiceProcessingBypassed || !engine.outputNode.isVoiceProcessingEnabled {
                 throw Issue("Voice processing unavailable.")
             }
+            route = path
             return stream
         } catch {
             stopVoice()
@@ -368,7 +428,7 @@ package actor SpeechInput {
             do { try await settings.apply(to: engine, screen: hints) }
             catch { await notice("Dictation couldn’t use the vocabulary. Listening without hints.") }
         }
-        let target = wantsEchoCancel ? await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules) : nil
+        let target = microphone == .raw ? nil : await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: modules)
         try Task.checkCancellation()
         guard !stopped else { return }
         analyzer = engine
@@ -469,10 +529,11 @@ package actor SpeechInput {
     private func stopVoice() {
         cancelsEcho.withLock { $0 = false }
         if let engine {
-            engine.inputNode.removeTap(onBus: 0)
             engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
             tap?.end()
-            self.engine = nil; tap = nil
+            if let route { Self.standby.keep(engine, for: route) }
+            self.engine = nil; tap = nil; route = nil
         }
     }
 

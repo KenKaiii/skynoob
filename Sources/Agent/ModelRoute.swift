@@ -35,6 +35,14 @@ package enum ModelRoute: Equatable, Sendable {
         separate(in: store)
         store.set(pick, forKey: key)
     }
+    package static func confirmSetup(_ displayed: SetupAccounts, current: SetupAccounts, in store: UserDefaults) -> Bool {
+        guard displayed == current, current != .none else { return false }
+        if current == .openRouter { return true }
+        choose("gpt", in: store)
+        // A temporarily unreadable key must not reactivate a paid picker after “Use ChatGPT only”.
+        if current == .chatGPT { store.removeObject(forKey: pickerKey) }
+        return true
+    }
     /// A key entered in the setup, where it is said to cost money: the decision model is on, and OpenRouter writes too when there is no login.
     package static func useKey(in store: UserDefaults, signedIn: Bool) {
         choose(signedIn ? "gpt" : paid, in: store)

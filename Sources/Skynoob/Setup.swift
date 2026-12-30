@@ -59,6 +59,10 @@ import QuartzCore
     /// Set at the first look at the screen: Continue waits for that look, and no longer than this.
     private var looking: Date?
     // Model
+    private static let accountTitle = "Connect your accounts"
+    private let summary = SetupInk.label("", SetupInk.strongBody)
+    private let explanation = SetupInk.label("", SetupInk.small, SetupInk.soft)
+    private var displayedAccounts = SetupAccounts.none
     private var lane = Lane.list
     private var lanes = [Lane: Canvas]()
     private var models = [String: SetupRow]()
@@ -219,8 +223,14 @@ import QuartzCore
         func lane(_ which: Lane, _ heading: String, _ parts: [NSView], error: NSTextField? = nil) {
             let box = Canvas(frame: CGRect(origin: .zero, size: Self.size))
             let head = title(heading)
-            head.frame = line(144, 32); head.wantsLayer = true
-            let block = Canvas(frame: CGRect(x: 260, y: 204, width: 440, height: 240))
+            head.frame = line(136, 32); head.wantsLayer = true
+            box.addSubview(head)
+            if which == .list {
+                let suggestion = SetupInk.label("We recommend both. Either works on its own.", SetupInk.body, Nimbus.accent)
+                suggestion.frame = line(176, 21); suggestion.wantsLayer = true
+                box.addSubview(suggestion)
+            }
+            let block = Canvas(frame: CGRect(x: 260, y: 222, width: 440, height: 186))
             block.wantsLayer = true
             var y: CGFloat = 0
             for part in parts {
@@ -233,17 +243,23 @@ import QuartzCore
                 error.setAccessibilityRole(.staticText)
                 block.addSubview(error)
             }
-            box.addSubview(head); box.addSubview(block)
+            box.addSubview(block)
+            if which == .list {
+                summary.frame = line(407, 21); explanation.frame = line(432, 19)
+                box.addSubview(summary); box.addSubview(explanation)
+            }
             box.isHidden = which != .list
             panel.addSubview(box); lanes[which] = box
         }
-        let gpt = SetupRow("ChatGPT", symbol: "person.crop.circle"), router = SetupRow("OpenRouter", symbol: "key", badge: "Recommended")
+        let gpt = SetupRow("ChatGPT", symbol: "person.crop.circle"), router = SetupRow("OpenRouter", symbol: "key")
         models = ["gpt": gpt, "openrouter": router]
         for (name, row) in models { row.onPress = { [weak self] in self?.pick(name) } }
-        lane(.list, "Connect an account", [gpt, router], error: loginError)
+        lane(.list, Self.accountTitle, [gpt, router], error: loginError)
         // Entering a key here is agreeing to pay for its use, so it is said beside the field.
-        let cost = SetupInk.label("Every request is charged to your OpenRouter credit.", SetupInk.small, SetupInk.soft, centered: false)
-        cost.frame = CGRect(x: 0, y: 0, width: 408, height: 18)
+        let cost = SetupInk.label("OpenRouter bills you for each decision model request.\nWithout ChatGPT, it also bills you for writing and reasoning.",
+                                  SetupInk.small, SetupInk.soft, centered: false)
+        cost.frame = CGRect(x: 0, y: 0, width: 408, height: 38)
+        cost.lineBreakMode = .byWordWrapping; cost.maximumNumberOfLines = 2; cost.cell?.wraps = true
         lane(.key, "OpenRouter key", [key, cost], error: keyError)
         // What went wrong with a login can take two lines.
         loginError.frame.size.height = 36
@@ -255,7 +271,7 @@ import QuartzCore
         if let list = lanes[.list] { panel.parts.append(list) }
         panel.add(primary("Continue", in: panel) { [weak self] in self?.submitModel() }, foot)
         // Said before anything is connected: this is where a new owner learns what leaves the Mac.
-        panel.add(SetupInk.label("What you ask, and a picture of your screen, go to the service you connect here.", SetupInk.small, SetupInk.soft), line(580, 18))
+        panel.add(SetupInk.label("Your request and a screenshot go to each service you use.", SetupInk.small, SetupInk.soft), line(580, 18))
         back.onPress = { [weak self] in self?.open(.list) }
         back.isHidden = true
         back.frame = under(back)
@@ -360,7 +376,7 @@ import QuartzCore
         sound.music?.scene(scene(next), calm: next == .access && had.count == Access.allCases.count)
         if !first { sound.music?.cue(.step) }
         if next != .practice, let button = panel.primary, button.isEnabled { window.makeFirstResponder(button) }
-        say(["Welcome to Skynoob", "Allow access", "Connect an account", "Try it: " + PracticePhrase.request, "Ready"][SetupStep.allCases.firstIndex(of: next) ?? 0])
+        say(["Welcome to Skynoob", "Allow access", Self.accountTitle, "Try it: " + PracticePhrase.request, "Ready"][SetupStep.allCases.firstIndex(of: next) ?? 0])
     }
     private func scene(_ step: SetupStep) -> Ambience.Scene {
         switch step {
@@ -517,24 +533,38 @@ import QuartzCore
     // MARK: Model
 
     private var signedIn: Bool { ChatGPTLogin.loggedIn }
-    /// A saved key counts only once the owner has agreed to pay: it is still there after a ChatGPT login has ended.
-    private var paying: Bool { owner?.pick == ModelRoute.paid && OpenRouterKey.load() != nil }
-    /// Either way in is enough, and there is nothing to choose between: the app sets the models that go with each.
-    private var connected: Bool { signedIn || paying }
+    private func accounts(signedIn: Bool, keyed: Bool) -> SetupAccounts {
+        SetupAccounts(signedIn: signedIn, hasKey: keyed, pick: owner?.pick ?? "gpt", picker: owner?.picker)
+    }
     private func paintModel() {
-        let keyed = OpenRouterKey.load() != nil, waiting = owner?.loggingIn == true
+        let keyed = OpenRouterKey.load() != nil, waiting = owner?.loggingIn == true, loggedIn = signedIn
+        let active = accounts(signedIn: loggedIn, keyed: keyed)
         // A login sent to the browser shows as waiting for a few seconds, then offers to start again in case the tab was closed.
         let fresh = waiting && Date().timeIntervalSince(asked ?? .distantPast) < 6
-        let logged = owner?.fast == true && !mending ? "Fast replies use your plan 2.5 times as fast" : "Logged in"
-        models["gpt"]?.describe(signedIn ? logged : waiting ? "Finish in your browser" : "Use your ChatGPT plan")
-        models["gpt"]?.state = fresh ? .waiting : signedIn && !mending ? .done : .action(waiting ? "Try again" : signedIn ? "Log in again" : "Log in")
-        let unused = keyed && !connected
-        models["openrouter"]?.describe(unused ? "Key saved, not in use" : keyed ? "Key saved" : "Faster, charged to your own key")
+        let fast = loggedIn && owner?.fast == true && !mending
+        let plan = fast ? "Fast replies use 2.5× as much of your plan" : "Writing and reasoning on your plan"
+        models["gpt"]?.describe(waiting ? "Finish in your browser" : plan)
+        models["gpt"]?.state = fresh ? .waiting : loggedIn && !mending ? .done : .action(waiting ? "Try again" : loggedIn ? "Log in again" : "Log in")
+        let unused = keyed && !active.usesKey
+        models["openrouter"]?.describe(unused ? "Key saved, not in use" : "Faster Mac controls · Pay per request")
         models["openrouter"]?.state = unused ? .action("Use") : keyed && !mending ? .done : .action(keyed ? "Change key" : "Add key")
+        switch active {
+        case .none, .both:
+            summary.stringValue = "ChatGPT handles writing and reasoning."
+            explanation.stringValue = "OpenRouter’s decision model helps Skynoob choose what to click."
+        case .chatGPT:
+            summary.stringValue = "ChatGPT will handle every request."
+            explanation.stringValue = "Without OpenRouter, there’s no separate decision model to pick what to click."
+        case .openRouter:
+            summary.stringValue = "OpenRouter will handle both decisions and replies."
+            explanation.stringValue = "Connect ChatGPT to use your plan for writing and reasoning."
+        }
         guard let next = panels[.model]?.primary else { return }
-        next.title = lane == .list ? "Continue" : checking == nil ? "Connect" : "Checking"
+        displayedAccounts = active
+        next.title = lane == .list ? active.action : checking == nil ? "Connect" : "Checking"
+        next.setAccessibilityLabel(next.title)
         next.busy = checking != nil
-        next.isEnabled = lane != .list || connected
+        next.isEnabled = lane != .list || active != .none
         back.isHidden = lane == .list
     }
     private func open(_ next: Lane) {
@@ -553,9 +583,14 @@ import QuartzCore
     }
     private func pick(_ name: String) {
         if name == "gpt" { logIn(); return }
-        guard !connected, OpenRouterKey.load() != nil, let owner else { open(.key); return }
+        guard let owner, OpenRouterKey.load() != nil else { open(.key); return }
+        let active = accounts(signedIn: signedIn, keyed: true)
+        guard !active.usesKey else { open(.key); return }
         owner.modelChanged()
-        if owner.useOpenRouter() { mending = false }
+        if active == .chatGPT {
+            owner.usePicker(.jev)
+            if owner.decisionModel(signedIn: true) != nil { mending = false }
+        } else if owner.useOpenRouter() { mending = false }
         paintModel()
     }
     /// ChatGPT's own login opens in the browser and comes back here. Pressing again starts it over.
@@ -588,7 +623,10 @@ import QuartzCore
     }
     private func submitModel() {
         switch lane {
-        case .list: if connected { go(.practice) }
+        case .list:
+            let current = accounts(signedIn: signedIn, keyed: OpenRouterKey.load() != nil)
+            guard ModelRoute.confirmSetup(displayedAccounts, current: current, in: defaults) else { paintModel(); return }
+            go(.practice)
         case .key:
             guard checking == nil else { return }
             let text = key.text

@@ -83,6 +83,58 @@ import Testing
         #expect(older.route() == .openRouter && older.picker == "clef-flash")
     }
 
+    @Test func setupReflectsTheActiveServicesInEitherConnectionOrder() {
+        let saved = Saved()
+        func accounts(login: Bool, key: Bool) -> SetupAccounts {
+            SetupAccounts(signedIn: login, hasKey: key, pick: saved.pick, picker: saved.picker)
+        }
+        #expect(accounts(login: false, key: false) == .none)
+        #expect(accounts(login: true, key: false) == .chatGPT)
+        #expect(accounts(login: true, key: true) == .chatGPT)
+        #expect(!accounts(login: true, key: true).usesKey)
+        ModelRoute.useKey(in: saved.store, signedIn: false)
+        #expect(accounts(login: false, key: true) == .openRouter)
+        ModelRoute.loggedIn(in: saved.store)
+        #expect(accounts(login: true, key: true) == .both)
+        #expect(accounts(login: false, key: true) == .none)
+        #expect(accounts(login: true, key: false) == .chatGPT)
+        let other = Saved()
+        ModelRoute.useKey(in: other.store, signedIn: true)
+        let paired = SetupAccounts(signedIn: true, hasKey: true, pick: other.pick, picker: other.picker)
+        #expect(paired == .both && paired.usesKey)
+    }
+
+    @Test func confirmingChatGPTReplacesAnAddedWriterAndKeepsOnlyAnAgreedPicker() {
+        let saved = Saved()
+        for key in [false, true] {
+            ModelRoute.choose("model:Haiku", in: saved.store)
+            saved.store.set("clef-flash", forKey: "picker")
+            let current = SetupAccounts(signedIn: true, hasKey: key, pick: saved.pick, picker: saved.picker)
+            #expect(ModelRoute.confirmSetup(key ? .both : .chatGPT, current: current, in: saved.store))
+            #expect(saved.pick == "gpt")
+            #expect(saved.route(signedIn: true) == .login)
+            let decision = DecisionModel.selected(saved.pick, picker: saved.picker, hasKey: true, signedIn: true)
+            #expect(decision == (key ? .clefFlash : nil))
+        }
+    }
+
+    @Test func aChangedSetupSelectionNeedsConfirmationBeforePractice() {
+        let saved = Saved()
+        ModelRoute.useKey(in: saved.store, signedIn: true)
+        let shown = SetupAccounts(signedIn: true, hasKey: false, pick: saved.pick, picker: saved.picker)
+        let fresh = SetupAccounts(signedIn: true, hasKey: true, pick: saved.pick, picker: saved.picker)
+        #expect(shown == .chatGPT && fresh == .both)
+        #expect(!ModelRoute.confirmSetup(shown, current: fresh, in: saved.store))
+        #expect(!ModelRoute.confirmSetup(fresh, current: shown, in: saved.store))
+        #expect(!ModelRoute.confirmSetup(.none, current: .none, in: saved.store))
+        #expect(saved.picker == "jev")
+        #expect(ModelRoute.confirmSetup(fresh, current: fresh, in: saved.store))
+        #expect(saved.picker == "jev")
+        ModelRoute.useKey(in: saved.store, signedIn: false)
+        #expect(ModelRoute.confirmSetup(.openRouter, current: .openRouter, in: saved.store))
+        #expect(saved.route() == .openRouter)
+    }
+
     @Test func choosingAModelKeepsAnOlderPicker() {
         let saved = Saved()
         saved.store.set("clef-flash", forKey: "brain")

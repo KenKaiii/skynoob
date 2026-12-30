@@ -49,6 +49,8 @@ extension App {
             Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.models) }
         } else if CommandLine.words.contains("--tools-menu") {
             Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.tools) }
+        } else if CommandLine.words.contains("--voice-menu") {
+            Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.voice) }
         } else if CommandLine.words.contains("--settings-menu") {
             Task { try? await Task.sleep(for: .milliseconds(350)); openMenu(.settings) }
         }

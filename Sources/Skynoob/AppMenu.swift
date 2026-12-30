@@ -241,6 +241,8 @@ extension App {
         items.append(.divider)
         items.append(MicItem("Dictation…") { $0.editDictation() })
         items.append(MicItem("Microphone mode…") { $0.micMode() })
+        items.append(MicItem("Share mic with recorder", .toggle(shareMic), enabled: speech == nil) { $0.toggleMicSharing() })
+        if speech != nil { items.append(MicItem("Stop listening to change mic sharing.", .text)) }
         return items
     }
 

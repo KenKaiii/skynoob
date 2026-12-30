@@ -10,7 +10,6 @@ import QuartzCore
     static let display = NSFont.systemFont(ofSize: 40, weight: .semibold), title = NSFont.systemFont(ofSize: 26, weight: .semibold)
     static let body = NSFont.systemFont(ofSize: 15), strongBody = NSFont.systemFont(ofSize: 15, weight: .semibold)
     static let small = NSFont.systemFont(ofSize: 13), strongSmall = NSFont.systemFont(ofSize: 13, weight: .semibold)
-    static let tiny = NSFont.systemFont(ofSize: 11, weight: .semibold)
     static let ease = CAMediaTimingFunction(controlPoints: 0.22, 1, 0.3, 1)
     static let calm = CAMediaTimingFunction(controlPoints: 0.45, 0.05, 0.25, 1)
 
@@ -190,7 +189,7 @@ final class SetupLabel: NSTextField {
     var state = State.action("") { didSet { if state != oldValue { show(popping: state == .done) } } }
     override var isFlipped: Bool { true }
 
-    init(_ name: String, symbol: String, detail text: String = "", badge: String? = nil) {
+    init(_ name: String, symbol: String, detail text: String = "") {
         self.name = name
         super.init(frame: CGRect(x: 0, y: 0, width: 440, height: 64))
         wantsLayer = true
@@ -214,18 +213,7 @@ final class SetupLabel: NSTextField {
         check.addSubview(tick)
         spinner.setFrameOrigin(CGPoint(x: 402, y: 24))
         for view in [glyph, title, detail, chip, spinner, check] { addSubview(view) }
-        if let badge {
-            // A small mark beside the name, for the way in the app suggests.
-            let words = SetupInk.label(badge, SetupInk.tiny, Nimbus.accent)
-            words.setAccessibilityElement(false)
-            words.sizeToFit()
-            let pill = NSView(frame: CGRect(x: 62 + ceil(title.intrinsicContentSize.width) + 8, y: 13, width: ceil(words.frame.width) + 14, height: 18))
-            pill.wantsLayer = true; pill.layer?.cornerRadius = 9; pill.layer?.backgroundColor = Nimbus.accent.withAlphaComponent(0.16).cgColor
-            words.setFrameOrigin(CGPoint(x: 7, y: (18 - words.frame.height) / 2))
-            pill.addSubview(words)
-            addSubview(pill)
-        }
-        setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel(badge.map { "\(name), \($0)" } ?? name)
+        setAccessibilityElement(true); setAccessibilityRole(.group); setAccessibilityLabel(name)
         show(popping: false)
     }
     required init?(coder: NSCoder) { nil }

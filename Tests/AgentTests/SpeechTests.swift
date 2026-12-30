@@ -15,9 +15,48 @@ struct SpeechTests {
             #expect(error.errorDescription?.contains("Echo cancellation") == true)
         }
         #expect(!mic.cancelsEcho.withLock { $0 })
-        let raw = SpeechInput(echoCancel: false)
+        let raw = SpeechInput(microphone: .raw)
         let stream = try await raw.microphoneStream(target: nil)
         #expect(stream == nil)
+    }
+
+    @Test func echoStandbyLendsTheStoppedEngineToOneListenerAtATime() {
+        let standby = EchoStandby(), engine = AVAudioEngine()
+        let route = EchoStandby.Route(input: 1, output: 2, inputRate: 48_000, outputRate: 48_000)
+        for _ in 0..<2 {
+            standby.keep(engine, for: route)
+            #expect(standby.take(for: route) === engine)
+            #expect(standby.take(for: route) == nil)
+            #expect(!engine.isRunning)
+        }
+    }
+
+    @Test func echoStandbyDiscardsTheOldGraphWhenTheDeviceOrFormatChanges() {
+        let standby = EchoStandby(), engine = AVAudioEngine()
+        let route = EchoStandby.Route(input: 1, output: 2, inputRate: 48_000, outputRate: 48_000)
+        let devices = EchoStandby.Route(input: 3, output: 2, inputRate: 48_000, outputRate: 48_000)
+        let rate = EchoStandby.Route(input: 1, output: 2, inputRate: 48_000, outputRate: 44_100)
+        for current in [devices, rate, nil] {
+            standby.keep(engine, for: route)
+            #expect(standby.take(for: current) == nil)
+            #expect(standby.take(for: route) == nil)
+        }
+    }
+
+    @Test func sharingKeepsTheMeteredInputInsteadOfTheRawCaptureProvider() async throws {
+        typealias Mic = SpeechInput.Microphone
+        #expect(Mic(sharing: false, switches: []) == .echoCancelled)
+        #expect(Mic(sharing: false, switches: ["--open-mic"]) == .shared)
+        #expect(Mic(sharing: true, switches: ["--raw-mic"]) == .raw)
+        let shared = Mic(sharing: true, switches: [])
+        #expect(shared == .shared)
+        let mic = SpeechInput(microphone: shared)
+        do {
+            _ = try await mic.microphoneStream(target: nil)
+            Testing.Issue.record("Shared input needs the tap's speech format, not raw capture")
+        } catch let error as Agent.Issue {
+            #expect(error.title == "No audio format for on-device speech.")
+        }
     }
 
     @Test func bothListenersShareAnInstalledAccentAndReuseReservations() async throws {

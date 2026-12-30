@@ -62,6 +62,7 @@ import ServiceManagement
     /// ChatGPT's faster speed, which uses more of the plan.
     var fast: Bool { defaults.object(forKey: "fastReplies") as? Bool ?? true }
     var talkKey: Bool { tuning.talk || defaults.bool(forKey: "talkKey") }
+    private(set) var shareMic = false
     var speech: SpeechInput?
     var session: Task<Void, Never>?
     private var monitor: Any?
@@ -172,8 +173,12 @@ import ServiceManagement
                 // Start listening at launch and log each status with a wall-clock millisecond stamp.
                 logging = true
                 start(listening: true)
-            } else { updater.start(); holdShortcut() }
+            } else { readyForRequests() }
         }
+    }
+    private func readyForRequests() {
+        updater.start(); holdShortcut()
+        if microphone == .echoCancelled { Task.detached(priority: .utility) { SpeechInput.prepareVoice() } }
     }
     func holdShortcut() {
         let shortcut = StartShortcut.chosen(defaults)
@@ -252,16 +257,16 @@ import ServiceManagement
         openRouterKey = OpenRouterKey.load()
         mic?.rest(at: nil)
         mic?.arrive(after: mark)
-        if !CommandLine.words.contains("--setup") { updater.start(); holdShortcut() }
+        if !CommandLine.words.contains("--setup") { readyForRequests() }
     }
     func setupClosed() {
         setup = nil
         NSApp.setActivationPolicy(.accessory)
     }
 
+    private var microphone: SpeechInput.Microphone { .init(sharing: shareMic, switches: CommandLine.words) }
     func speechSource(_ hearing: Hearing?) -> SpeechInput {
-        SpeechInput(echoCancel: !CommandLine.words.contains("--raw-mic"), fast: tuning.speech,
-                    processing: !CommandLine.words.contains("--open-mic"), hearing: hearing,
+        SpeechInput(microphone: microphone, fast: tuning.speech, hearing: hearing,
                     settings: tuning.accurate ? DictationSettings(defaults: defaults) : nil)
     }
 
@@ -494,7 +499,6 @@ import ServiceManagement
         }
     }
     private func startVoice(for agent: DirectAgent) {
-        // `--open-mic` is for measuring only: voice processing off, so a test voice played from the Mac's own speaker is heard.
         let source = speechSource(hearing)
         speech = source
         mic?.render(.starting, hearing: hearing)
@@ -556,6 +560,14 @@ import ServiceManagement
             if let local = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged, handler: { handle($0); return $0 }) { talkKeys.append(local) }
         }
         return monitor != nil && localMonitor != nil
+    }
+    func toggleMicSharing() {
+        guard speech == nil else { return }
+        if !shareMic {
+            let words = "Use this if your screen recorder loses your voice when Skynoob starts listening.\n\nEcho cancellation will be off until you turn sharing off or quit Skynoob. Use headphones so Skynoob doesn’t mistake speaker audio for commands."
+            guard HaloDialog("Share mic with recorder", detail: words, symbol: "mic", action: "Turn on").run(), speech == nil else { return }
+        }
+        shareMic.toggle()
     }
     @objc func toggleTalkKey() {
         defaults.set(!defaults.bool(forKey: "talkKey"), forKey: "talkKey")
