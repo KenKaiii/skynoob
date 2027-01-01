@@ -5,6 +5,9 @@ package enum SetupStep: String, Sendable, CaseIterable {
     case welcome, access, model, practice, ready
 
     package var next: Self? { Self.allCases.firstIndex(of: self).flatMap { Self.allCases.indices.contains($0 + 1) ? Self.allCases[$0 + 1] : nil } }
+    // Dev opens the menu bar directly unless permissions need attention. The tour is available via --setup.
+    package static func accessOnly(bundle: String?, onboarded: Bool) -> Bool { bundle == Place.built || onboarded }
+
     /// Where an ordinary launch opens the setup; nil when there is nothing left to ask. Someone who finished it before comes back to one step only.
     /// `returning` holds from that step's opening until its Continue: Screen Recording restarts the app, with the Mac's second question and the microphone still to come.
     package static func opening(onboarded: Bool, allowed: Bool, returning: Bool, saved: String?) -> Self? {
@@ -18,13 +21,13 @@ package enum SetupStep: String, Sendable, CaseIterable {
 }
 
 package enum SetupAccounts: Sendable {
-    case none, chatGPT, openRouter, both
+    case none, plan, openRouter, both
 
     package init(signedIn: Bool, hasKey: Bool, pick: String, picker: String?) {
         // A saved key alone is not permission to use a paid decision model.
         if signedIn {
             let decision = DecisionModel.selected(pick, picker: picker, hasKey: hasKey, signedIn: true)
-            self = decision == nil ? .chatGPT : .both
+            self = decision == nil ? .plan : .both
         } else {
             self = ModelRoute.to(pick, added: false, signedIn: false, hasKey: hasKey) == .openRouter ? .openRouter : .none
         }
@@ -34,7 +37,7 @@ package enum SetupAccounts: Sendable {
     package var action: String {
         switch self {
         case .none: "Continue"
-        case .chatGPT: "Use ChatGPT only"
+        case .plan: "Use my plan only"
         case .openRouter: "Use OpenRouter only"
         case .both: "Continue with both"
         }

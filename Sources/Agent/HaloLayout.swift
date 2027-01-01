@@ -1,18 +1,7 @@
 import AppKit
 
-package enum MicMenuGesture {
-    package static func opens(_ type: NSEvent.EventType, modifiers: NSEvent.ModifierFlags, menuVisible: Bool) -> Bool {
-        switch type {
-        case .rightMouseDown: true
-        case .rightMouseUp: !menuVisible
-        case .leftMouseDown: modifiers.contains(.control)
-        default: false
-        }
-    }
-}
-
 package enum MicMode {
-    case idle, starting, listening, working, typing, typedWork, reply, alert, menu
+    case idle, starting, listening, working, typing, typedWork, reply, alert
 
     package var composer: Bool { self == .typing || self == .typedWork || self == .reply }
     package var canStop: Bool { self == .typedWork || self == .reply }
@@ -68,8 +57,29 @@ package enum HaloLayout {
         return Control(frame: frame, orb: mode.composer ? .zero : top, field: mode.composer ? top : .zero, pill: pill.width == 0 ? .null : centered(pill, y: 0))
     }
 
-    /// A dropdown page of rows stops growing at one height and scrolls inside it, however long its lists get. A form keeps its own size.
-    package static func pageHeight(_ rows: CGFloat, form: Bool = false) -> CGFloat { form ? rows : min(rows, 600) }
+    // Reserve the same space for every tab. Long lists scroll below the fixed header.
+    package static let menuSize = CGSize(width: 380, height: 428)
+    package static func menuFrame(below item: CGRect, in visible: CGRect) -> CGRect {
+        let area = visible.insetBy(dx: 8, dy: 6)
+        let top = min(item.minY - 6, area.maxY)
+        let width = min(menuSize.width, area.width), height = min(menuSize.height, max(0, top - area.minY))
+        return clamp(CGRect(x: item.midX - width / 2, y: top - height, width: width, height: height), to: area)
+    }
+
+    package static func menuTab(_ index: Int, count: Int, in bounds: CGRect) -> CGRect {
+        let track = bounds.insetBy(dx: 4, dy: 4)
+        let gap: CGFloat = 6
+        let step = (track.width + gap) / CGFloat(count)
+        return CGRect(x: track.minX + CGFloat(index) * step, y: track.minY, width: step - gap, height: track.height)
+    }
+
+    package static func sessionRow(in bounds: CGRect, stampWidth: CGFloat) -> (title: CGRect, stamp: CGRect) {
+        let line = bounds.insetBy(dx: 12, dy: (bounds.height - 18) / 2)
+        let width = min(line.width, ceil(stampWidth))
+        let stamp = CGRect(x: line.maxX - width, y: line.minY, width: width, height: line.height)
+        let title = CGRect(x: line.minX, y: line.minY, width: max(0, stamp.minX - 12 - line.minX), height: line.height)
+        return (title, stamp)
+    }
 
     /// A list that grows by use shows its first few on a page it shares with other things, and the whole of it one row away.
     /// One over the limit is shown rather than hidden behind a row of its own.

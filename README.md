@@ -24,9 +24,9 @@
 
 ## Why Skynoob?
 
-- **Spend less.** Use your existing ChatGPT plan, choose a low-cost model on OpenRouter or run a vision model locally.
+- **Spend less.** Use your existing plan, choose a low-cost model on OpenRouter or run a vision model locally.
 - **No Skynoob subscription or usage cap.** Your model provider’s rates and limits still apply.
-- **No ChatGPT app required.** Even if you sign in with ChatGPT, you can close the desktop app.
+- **Built-in login.** Connect your plan in a browser. No other desktop app needs to stay open.
 - **Make it yours.** Save a workflow as a skill, connect your own tools or change the Swift code.
 
 ## What it can do
@@ -42,7 +42,7 @@
 <tr><th colspan="5" align="left">⚡ Skynoob was the fastest of the four Mac agents<br><sub>Our preview build finished first on 75% of tasks and got every task right.</sub></th></tr>
 <tr><th width="236" align="left">Mac app</th><th width="150"><img src="docs/art/icon.png" alt="" width="21" height="21" align="absmiddle"> Skynoob</th><th width="135">Dardo</th><th width="150">Open Skydive</th><th width="135">Freefall</th></tr>
 <tr><td>App price</td><td align="center"><b>Free</b></td><td align="center">Free</td><td align="center">Free</td><td align="center">Free</td></tr>
-<tr><td>ChatGPT sign-in</td><td align="center"><b>Built in</b></td><td align="center">Codex CLI</td><td align="center">Codex CLI</td><td align="center">Codex CLI</td></tr>
+<tr><td>Plan sign-in</td><td align="center"><b>Built in</b></td><td align="center">External CLI</td><td align="center">External CLI</td><td align="center">External CLI</td></tr>
 <tr><td>Run a local model</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
 <tr><td>OpenRouter in the app</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
 <tr><td>Type a request</td><td align="center"><img src="docs/art/skynoob-check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/dash.svg" width="20" height="20" alt="No"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td><td align="center"><img src="docs/art/check.svg" width="20" height="20" alt="Yes"></td></tr>
@@ -81,18 +81,20 @@
 **[Download Skynoob.dmg](https://github.com/KenKaiii/skynoob/releases/latest/download/Skynoob.dmg)**, open it and drag Skynoob onto Applications. You can also [build it from source](#build-from-source).
 
 1. Open Skynoob and press **Allow** for **Device Control** and **Screen Recording**, then drag the Skynoob icon onto the list that opens. **Microphone** is optional: you can type instead.
-2. **We recommend connecting both ChatGPT and OpenRouter.** ChatGPT handles writing and reasoning on your plan. An OpenRouter decision model helps pick what to click faster. Both services receive your request and a screenshot, and OpenRouter charges per request.
-   - **ChatGPT only:** ChatGPT handles every model request without a separate decision model.
-   - **OpenRouter only:** Your OpenRouter credit pays for both decisions and replies. If you use ChatGPT and your login ends, Skynoob stops rather than switching replies to OpenRouter.
-3. Hover over the orb. Click the **mic** to speak or type a request and press **Return**. Press **Esc** to stop.
+2. **We recommend connecting your plan and OpenRouter.** Log in to use your existing plan for writing and reasoning. An OpenRouter decision model helps pick what to click faster. Both services receive your request and a screenshot, and OpenRouter charges per request.
+   - **Your plan only:** All requests use your plan, without a separate decision model.
+   - **OpenRouter only:** Your OpenRouter credit pays for both decisions and replies. If your plan login expires, Skynoob stops rather than switching replies to OpenRouter.
+3. Click the planet in the menu bar to open Skynoob. Choose **Start listening** or **Type a request**. You can also hover over the orb to speak or type. Press **Esc** to stop.
 
-Press **Control-Shift-Space** in any app to start or stop listening. Under **Settings** you can change that shortcut, open Skynoob at login, write custom instructions, save recordings of its tasks and let it hear what your Mac plays, so you can ask about a video or a call. On a call, ask the others first.
+Press **Control-Shift-Space** in any app to start or stop listening. Change it under **Home → Start shortcut**. Under **Settings** you can open Skynoob at login. In **Settings → Requests**, write custom instructions, save recordings of its tasks and let it hear what your Mac plays, so you can ask about a video or a call. On a call, ask the others first.
+
+Under **Home → Model**, choose a **Main model** for replies and an optional **Decision model** for Mac controls. Logging in uses your plan; OpenRouter bills separately. Opening Model refreshes the lists without switching your choices. The main list matches OpenRouter vision models to official OSWorld 2 desktop results (best full-suite accuracy at 500 steps). The decision list ranks up to ten image-capable models by Artificial Analysis Decision Index, not desktop scores. New main models must pass a pointing test.
 
 **Recording your screen?** With the Mac’s built-in mic and speakers, open Skynoob before you start recording. Leave **Voice → Share mic with recorder** off. Skynoob sets up echo cancellation while the mic is idle, so you can start and stop listening without rebuilding it. Keep Skynoob open until the recording ends.
 
 If your recorder still loses your voice, stop listening and turn on **Voice → Share mic with recorder** before recording. This fallback turns off echo cancellation until you switch it back or quit Skynoob. Use headphones so speaker audio isn’t mistaken for commands.
 
-With a ChatGPT login, **Settings → Fast ChatGPT replies** is on: actions start about 0.3 seconds sooner and use [2.5 times as much](https://developers.openai.com/codex/pricing) of your plan. Turn it off to save your allowance.
+When you log in, **Settings → Requests → Fast replies** is on: actions start about 0.3 seconds sooner and use [2.5 times as much](https://developers.openai.com/codex/pricing) of your plan. Turn it off to save your allowance.
 
 **Skynoob can make mistakes.** Watch it when it buys, sends or deletes something, and on pages you don’t trust: words on a page can try to steer it. **Esc** stops it.
 
@@ -113,7 +115,7 @@ bash build.sh
 open Skynoob.app
 ```
 
-If you don’t see setup yet, right-click the orb and choose **Model → Add a model…**.
+Skynoob Dev opens in the menu bar after the required permissions are granted. Click the planet and choose **Home → Model** to connect an account or add a model. To run the full onboarding tour, quit Dev and run `open Skynoob.app --args --setup`.
 
 Your build is called **Skynoob Dev**. It has its own permissions, login and sessions, apart from a downloaded Skynoob.
 

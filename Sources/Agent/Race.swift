@@ -375,7 +375,7 @@ package enum Race {
         }
     }
 
-    static func verify(_ token: ChatGPTLogin.Token) throws {
+    static func verify(_ token: PlanLogin.Token) throws {
         guard token.planScope, !token.access.hasPrefix("sk-"), token.base.absoluteString == "https://api.openai.com/v1" else { throw Stop.route }
     }
 
@@ -425,7 +425,7 @@ package enum Race {
         init(_ model: DecisionModel, key: String, ledger: Ledger) async throws {
             self.model = model; self.ledger = ledger; self.key = key
             // The sign-in is renewed the way a live request renews it, never here.
-            let login = try await ChatGPTLogin.token()
+            let login = try await PlanLogin.token()
             try Race.verify(login); base = login.base
             let transport = try DecisionTransport(key); self.transport = transport
             catalog = await transport.catalog()

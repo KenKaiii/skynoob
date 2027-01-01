@@ -29,13 +29,13 @@ package struct Tuning: Sendable, Equatable {
     /// Reasoning effort after they finish talking, and while they are still talking. `low` since 22 December 2026: sums and long jobs
     /// go wrong far less often, and no slower reply could be measured. While they talk too since 23 December: those answers are used now.
     package var effort = "low", early = "low"
-    /// The speed the ChatGPT writer is asked for: a tier the service lists for the model (`priority`, `ultrafast`), or empty for standard.
+    /// The speed the plan writer is asked for: a tier the service lists for the model (`priority`, `ultrafast`), or empty for standard.
     /// `priority` since 22 December 2026 by the owner's choice: the first action about 0.3 s sooner, for 2.5 times the plan's allowance.
     package var tier = "priority"
     package var priority: Bool { tier == "priority" }
     /// The dictation engine is told the names on the screen (`Vocabulary`).
     package var hints = true
-    /// Which of the ChatGPT plan's models writes.
+    /// Which of the plan's models writes.
     package var writer = GPTBrain.model
     /// For the race's `api` arms alone: which of OpenRouter's hosts for the model is asked, such as `openai/fast`.
     package var host = ""

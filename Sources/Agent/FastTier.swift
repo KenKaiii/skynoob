@@ -1,6 +1,6 @@
 import Synchronization
 
-/// The ChatGPT plan's faster speed. An account that is refused it is asked again at the standard speed, and only so from then on.
+/// The plan's faster speed. An account that is refused it is asked again at the standard speed, and only so from then on.
 final class FastTier: Sendable {
     struct Refused: Error {}
     static let shared = FastTier()

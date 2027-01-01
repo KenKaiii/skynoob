@@ -87,12 +87,12 @@ December 2026, on drawn screens with real models. These are **not** live use, an
 | --- | --- | --- | --- |
 | Decide from the list of controls first: first action, typed | 1409 ms | 628 ms | 28 (27 right in both) |
 | The same, simulated speech | 1785 ms | 789 ms | 16 (all right) |
-| ChatGPT's fast tier: first action | 1823 ms | 1522 ms | 90 (all right) |
+| Fast replies on a plan: first action | 1823 ms | 1522 ms | 90 (all right) |
 | WebP instead of JPEG: upload | 116–161 ms | 29 ms | 33 (all right) |
 | 24 clicks asked for in one reply: whole job | 6.6–14.6 s | 2.5–2.6 s | 3 (all right) |
 | Keep what earlier pages showed: finding facts in a feed | 1 of 4 right | 4 of 4 right | 4 |
 
-- The fast tier uses 2.5 times as much of a ChatGPT plan. It can be turned off in **Settings**.
+- The fast tier uses 2.5 times as much of your plan. It can be turned off in **Settings**.
 - WebP shortened the upload but showed no gain in the whole request.
 - On 53 controls in six real apps, the decision model chose wrongly 0 times from the list and 16 times from the picture. The list was asked about 42 of them.
 

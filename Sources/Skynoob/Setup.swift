@@ -66,7 +66,7 @@ import QuartzCore
     private var lane = Lane.list
     private var lanes = [Lane: Canvas]()
     private var models = [String: SetupRow]()
-    /// When the ChatGPT login was last sent to the browser.
+    /// When the plan login was last sent to the browser.
     private var asked: Date?
     private let back = SetupButton("Back", look: .quiet)
     private let getKey = SetupButton("Get a key", look: .chip)
@@ -251,12 +251,12 @@ import QuartzCore
             box.isHidden = which != .list
             panel.addSubview(box); lanes[which] = box
         }
-        let gpt = SetupRow("ChatGPT", symbol: "person.crop.circle"), router = SetupRow("OpenRouter", symbol: "key")
+        let gpt = SetupRow("Your plan", symbol: "person.crop.circle"), router = SetupRow("OpenRouter", symbol: "key")
         models = ["gpt": gpt, "openrouter": router]
         for (name, row) in models { row.onPress = { [weak self] in self?.pick(name) } }
         lane(.list, Self.accountTitle, [gpt, router], error: loginError)
         // Entering a key here is agreeing to pay for its use, so it is said beside the field.
-        let cost = SetupInk.label("OpenRouter bills you for each decision model request.\nWithout ChatGPT, it also bills you for writing and reasoning.",
+        let cost = SetupInk.label("OpenRouter bills you for each decision model request.\nWithout a plan login, it also bills you for replies.",
                                   SetupInk.small, SetupInk.soft, centered: false)
         cost.frame = CGRect(x: 0, y: 0, width: 408, height: 38)
         cost.lineBreakMode = .byWordWrapping; cost.maximumNumberOfLines = 2; cost.cell?.wraps = true
@@ -370,7 +370,7 @@ import QuartzCore
         case .practice: beginPractice()
         case .ready:
             resting.stringValue = SpeechAssets.shared.fetching ? "Speech is still downloading. You can type until it’s here."
-                : "Skynoob rests at the top of your screen." + (has(.microphone) ? "" : " Click it to type.")
+                : "Click the orb to type or open Skynoob in the menu bar."
         default: break
         }
         sound.music?.scene(scene(next), calm: next == .access && had.count == Access.allCases.count)
@@ -532,7 +532,7 @@ import QuartzCore
 
     // MARK: Model
 
-    private var signedIn: Bool { ChatGPTLogin.loggedIn }
+    private var signedIn: Bool { PlanLogin.loggedIn }
     private func accounts(signedIn: Bool, keyed: Bool) -> SetupAccounts {
         SetupAccounts(signedIn: signedIn, hasKey: keyed, pick: owner?.pick ?? "gpt", picker: owner?.picker)
     }
@@ -550,14 +550,14 @@ import QuartzCore
         models["openrouter"]?.state = unused ? .action("Use") : keyed && !mending ? .done : .action(keyed ? "Change key" : "Add key")
         switch active {
         case .none, .both:
-            summary.stringValue = "ChatGPT handles writing and reasoning."
+            summary.stringValue = "Use your plan for writing and reasoning."
             explanation.stringValue = "OpenRouter’s decision model helps Skynoob choose what to click."
-        case .chatGPT:
-            summary.stringValue = "ChatGPT will handle every request."
+        case .plan:
+            summary.stringValue = "All requests use your plan."
             explanation.stringValue = "Without OpenRouter, there’s no separate decision model to pick what to click."
         case .openRouter:
             summary.stringValue = "OpenRouter will handle both decisions and replies."
-            explanation.stringValue = "Connect ChatGPT to use your plan for writing and reasoning."
+            explanation.stringValue = "Log in to use your plan for writing and reasoning."
         }
         guard let next = panels[.model]?.primary else { return }
         displayedAccounts = active
@@ -587,13 +587,13 @@ import QuartzCore
         let active = accounts(signedIn: signedIn, keyed: true)
         guard !active.usesKey else { open(.key); return }
         owner.modelChanged()
-        if active == .chatGPT {
+        if active == .plan {
             owner.usePicker(.jev)
             if owner.decisionModel(signedIn: true) != nil { mending = false }
         } else if owner.useOpenRouter() { mending = false }
         paintModel()
     }
-    /// ChatGPT's own login opens in the browser and comes back here. Pressing again starts it over.
+    /// The plan login opens in the browser and comes back here. Pressing again starts it over.
     private func logIn() {
         guard let owner else { return }
         loginError.stringValue = ""
@@ -613,7 +613,7 @@ import QuartzCore
         paintModel()
         if let trouble { refuse(loginError, trouble); return }
         sound.music?.cue(.grant(3)); sound.music?.settle()
-        say("ChatGPT connected")
+        say("Plan connected")
         if lane == .list, let button = panels[.model]?.primary { window.makeFirstResponder(button) }
     }
     private func refuse(_ label: NSTextField, _ text: String) {

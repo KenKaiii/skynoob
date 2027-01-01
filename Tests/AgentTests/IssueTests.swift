@@ -18,18 +18,24 @@ import Testing
         #expect(long.count <= 81 && long.hasSuffix("word…"))
     }
 
-    @Test func chatGPTRefusalsSayWhatToDoAndWhere() {
+    @Test func accountNoticeNamesKeepOlderDiagnosticCommandsWorking() {
+        #expect(Issue.sample(named: "account-login") == PlanLogin.ended)
+        #expect(Issue.sample(named: "chatgpt-login") == PlanLogin.ended)
+        #expect(Issue.samples.filter { $0.name.hasPrefix("account-") }.count == 5)
+    }
+
+    @Test func planRefusalsSayWhatToDoAndWhere() {
         let usage = Fix.open("Manage usage", "https://chatgpt.com/settings/usage")
         let limit = GPTBrain.refusal(Fault(#"{"error":{"code":"subscription_sharing_usage_limit_exceeded","message":"limit"}}"#), status: 429)
-        #expect(limit == Issue("ChatGPT limit reached", advice: "Raise your limit to keep going.", fix: usage))
+        #expect(limit == Issue("Plan limit reached", advice: "Raise your limit to keep going.", fix: usage))
         // A limit the service does not name is still a usage limit; only one it calls a rate limit is a matter of waiting.
         #expect(GPTBrain.refusal(Fault(), status: 429) == limit)
-        #expect(GPTBrain.refusal(Fault(#"{"error":{"code":"rate_limit_exceeded"}}"#), status: 429) == Issue("ChatGPT is busy", advice: "Wait a moment and try again."))
+        #expect(GPTBrain.refusal(Fault(#"{"error":{"code":"rate_limit_exceeded"}}"#), status: 429) == Issue("The model is busy", advice: "Wait a moment and try again."))
         let plan = GPTBrain.refusal(Fault(#"{"error":{"code":"subscription_sharing_user_not_eligible"}}"#), status: 403)
-        #expect(plan == Issue("ChatGPT plan use is off", advice: "Turn it on for this app.", fix: usage))
+        #expect(plan == Issue("Plan access is off", advice: "Turn it on for this app.", fix: usage))
         #expect(GPTBrain.refusal(Fault(#"{"error":{"code":"model_not_found"}}"#), status: 400).fix == .models)
         #expect(GPTBrain.refusal(Fault(), status: 503).transient && GPTBrain.refusal(Fault(#"{"error":{"code":"subscription_sharing_usage_unavailable"}}"#), status: nil).transient)
-        #expect(GPTBrain.refusal(Fault(#"{"error":{"message":"{\"raw\":1}"}}"#), status: 400).errorDescription == "ChatGPT couldn’t do that. Try again.")
+        #expect(GPTBrain.refusal(Fault(#"{"error":{"message":"{\"raw\":1}"}}"#), status: 400).errorDescription == "The model couldn’t do that. Try again.")
     }
 
     @Test func anAddedModelsRefusalsAreReadFromTheStatusAndItsOwnWords() throws {
@@ -53,8 +59,8 @@ import Testing
     }
 
     @Test func anOlderOneLineMessageStillShowsAsATitleAndWhatToDo() {
-        let old = Issue("ChatGPT login expired · log in again")
-        #expect(old.title == "ChatGPT login expired" && old.detail == "Log in again." && old.message == "ChatGPT login expired · log in again")
+        let old = Issue("Login expired · log in again")
+        #expect(old.title == "Login expired" && old.detail == "Log in again." && old.message == "Login expired · log in again")
         let plain = Issue("Stopped")
         #expect(plain.title == "Stopped" && plain.detail.isEmpty && plain.errorDescription == "Stopped")
         // Every notice stays short enough to take in at a glance.

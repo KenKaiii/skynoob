@@ -6,20 +6,50 @@ import Testing
     private let menu = CGSize(width: 280, height: 240)
     private let screen = CGRect(x: -1440, y: -310, width: 1440, height: 808)
 
-    @Test func secondaryClickCanOpenOnReleaseWithoutReopeningAnExistingMenu() {
-        #expect(MicMenuGesture.opens(.rightMouseDown, modifiers: [], menuVisible: false))
-        #expect(MicMenuGesture.opens(.rightMouseUp, modifiers: [], menuVisible: false))
-        #expect(!MicMenuGesture.opens(.rightMouseUp, modifiers: [], menuVisible: true))
-        #expect(MicMenuGesture.opens(.leftMouseDown, modifiers: .control, menuVisible: false))
-        #expect(!MicMenuGesture.opens(.leftMouseDown, modifiers: [], menuVisible: false))
-        #expect(!MicMenuGesture.opens(.leftMouseUp, modifiers: .control, menuVisible: false))
+    @Test func menuBarPagesStayBelowTheIconAcrossDisplaysAndPageChanges() {
+        for display in [screen, CGRect(x: 50, y: 0, width: 390, height: 450)] {
+            for x in [display.minX, display.midX - 12, display.maxX - 24] {
+                let icon = CGRect(x: x, y: display.maxY - 24, width: 24, height: 24)
+                let frame = HaloLayout.menuFrame(below: icon, in: display)
+                #expect(frame.maxY == icon.minY - 6)
+                #expect(frame.width == min(380, display.width - 16))
+                #expect(display.insetBy(dx: 8, dy: 6).contains(frame))
+                #expect(frame.height == min(428, display.height - 36))
+                if icon.midX == display.midX { #expect(frame.midX == icon.midX) }
+            }
+        }
+    }
+
+    @Test func tabHighlightKeepsItsGapsAndCentresAtEveryStop() {
+        for width: CGFloat in [348, 342, 319] {
+            let track = CGRect(x: 0, y: 0, width: width, height: 38)
+            let tabs = (0..<4).map { HaloLayout.menuTab($0, count: 4, in: track) }
+            #expect(tabs[0].minX == 4 && tabs[3].maxX == width - 4)
+            for (left, right) in zip(tabs, tabs.dropFirst()) {
+                #expect(left.size == right.size && left.midY == track.midY)
+                #expect(left.height == 30 && right.minX - left.maxX == 6)
+            }
+        }
+    }
+
+    @Test func sessionDatesShareOneTrailingEdgeWithoutCoveringTheTitle() {
+        for width: CGFloat in [348, 302, 192] {
+            let bounds = CGRect(x: 0, y: 0, width: width, height: 36)
+            for size: CGFloat in [34, 62.5, 110] {
+                let row = HaloLayout.sessionRow(in: bounds, stampWidth: size)
+                #expect(row.title.minX == 12 && row.stamp.maxX == width - 12)
+                #expect(row.title.midY == bounds.midY && row.stamp.midY == bounds.midY)
+                #expect(row.stamp.width >= size && row.title.maxX + 12 == row.stamp.minX)
+                #expect(row.title.width > 0)
+            }
+        }
     }
 
     @Test func nimbusSharesOneTopCenterAcrossStates() {
         for display in [screen, CGRect(x: 0, y: 64, width: 1800, height: 1066)] {
             let home = HaloLayout.home(in: display)
             #expect(home == CGPoint(x: display.midX, y: display.maxY - 30))
-            for mode in [MicMode.idle, .starting, .listening, .working, .alert, .menu] {
+            for mode in [MicMode.idle, .starting, .listening, .working, .alert] {
                 let mic = HaloLayout.control(mode, at: home, in: display)
                 #expect(mic.frame.maxY == display.maxY && mic.frame.midX == display.midX)
                 #expect(mic.orb.size == CGSize(width: 60, height: 60) && mic.field.isEmpty)
@@ -56,7 +86,7 @@ import Testing
     @Test func compactControlsStayOnTheirScreenAfterDragging() {
         for display in [screen, CGRect(x: -240, y: -700, width: 240, height: 640)] {
             for point in [display.origin, CGPoint(x: display.maxX, y: display.maxY), CGPoint(x: display.midX, y: display.midY)] {
-                for mode in [MicMode.idle, .listening, .working, .typing, .typedWork, .reply, .menu] {
+                for mode in [MicMode.idle, .listening, .working, .typing, .typedWork, .reply] {
                     let layout = HaloLayout.control(mode, at: point, in: display)
                     #expect(display.contains(layout.frame))
                     #expect(!HaloLayout.place(menu, near: layout.frame, in: display).frame.intersects(layout.frame))
@@ -72,12 +102,12 @@ import Testing
 
     @Test func aPageOfManyRowsStopsGrowingAndAListShowsItsFirstFew() {
         let display = CGRect(x: 0, y: 0, width: 1512, height: 944)
-        let mic = HaloLayout.control(.menu, at: HaloLayout.home(in: display), in: display).frame
+        let icon = CGRect(x: 1300, y: display.maxY, width: 22, height: 24)
         let rows: CGFloat = 47 + 70 * 52
-        let page = HaloLayout.place(CGSize(width: 276, height: HaloLayout.pageHeight(rows)), near: mic, in: display).frame
-        #expect(page.height == 600 && display.contains(page))
-        #expect(HaloLayout.pageHeight(434) == 434)
-        #expect(HaloLayout.pageHeight(rows, form: true) == rows)
+        let page = HaloLayout.menuFrame(below: icon, in: display)
+        #expect(page.size == HaloLayout.menuSize && display.contains(page))
+        #expect(page.height < rows && page.height - 140 == 56 + 4 * 58)
+        #expect(page.maxY == display.maxY - 6 && page.midX == icon.midX)
         let many = HaloLayout.first(Array(1...70)), few = HaloLayout.first(Array(1...4))
         #expect(many.shown == [1, 2, 3] && many.more)
         #expect(few.shown == [1, 2, 3, 4] && !few.more)

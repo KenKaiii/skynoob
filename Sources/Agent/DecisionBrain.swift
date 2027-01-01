@@ -3,7 +3,7 @@ import Synchronization
 
 package struct DecisionModel: RawRepresentable, CaseIterable, Hashable, Sendable {
     package let rawValue: String
-    let id: String
+    package let id: String
     package let label: String
     package let title: String
     let route: ModelAttempt.Route
@@ -20,7 +20,7 @@ package struct DecisionModel: RawRepresentable, CaseIterable, Hashable, Sendable
     package init?(rawValue: String) {
         if let known = Self.allCases.first(where: { $0.rawValue == rawValue || $0.id == rawValue }) { self = known; return }
         if rawValue == "gemini-decision" { self = .gemini; return }
-        guard rawValue.utf8.count <= 160, rawValue.wholeMatch(of: /[a-zA-Z0-9_~.-]+\/[a-zA-Z0-9_.-]+/) != nil else { return nil }
+        guard rawValue.utf8.count <= 160, rawValue.wholeMatch(of: /[a-zA-Z0-9_~.-]+\/[a-zA-Z0-9_.-]+(?::free)?/) != nil else { return nil }
         self.init(rawValue, rawValue, rawValue, .decision)
     }
 
@@ -29,7 +29,11 @@ package struct DecisionModel: RawRepresentable, CaseIterable, Hashable, Sendable
 
     /// `picker` is the picker switched on beside whichever model is selected. The older `pick` values `jev` and `clef-flash` still mean that picker with GPT.
     package static func selected(_ pick: String, picker: String? = nil, hasKey: Bool, signedIn: Bool) -> Self? {
-        guard hasKey else { return nil }
+        hasKey ? configured(pick, picker: picker, signedIn: signedIn) : nil
+    }
+
+    // The menu must let the owner clear a saved picker even when its key can't be read.
+    package static func configured(_ pick: String, picker: String?, signedIn: Bool) -> Self? {
         if let model = picker.flatMap(Self.init(rawValue:)) { return model }
         if pick.hasPrefix("model:") { return nil }
         return Self(rawValue: pick) ?? (pick == ModelRoute.paid && !signedIn ? .jev : nil)

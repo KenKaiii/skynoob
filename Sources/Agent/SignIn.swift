@@ -3,21 +3,21 @@ import Foundation
 import Network
 import Synchronization
 
-/// Skynoob's own ChatGPT login. The owner approves it once in the browser; ChatGPT sends the browser back to this Mac with a code,
+/// The owner approves plan access once in the browser. The service redirects back to this Mac with a code,
 /// and the code is traded for tokens that stay in the login Keychain and are renewed here. Nothing held here is ever printed.
-package enum ChatGPTLogin {
+package enum PlanLogin {
     static let issuer = "https://auth.openai.com"
     static let tokens = issuer + "/api/accounts/oauth/token", revoking = issuer + "/api/accounts/oauth/revoke"
     static let resource = "https://api.openai.com/v1"
     static let planScope = "chatgpt.tokens.use.direct"
     static let scopes = "openid profile email offline_access resource.invoke " + planScope
-    /// The name an app goes by until ChatGPT has registered it and given it one of its own.
+    /// The name an app goes by until the service has registered it and given it one of its own.
     static let newcomer = "dynamic_agent_client"
     static let path = "/auth/callback"
     /// A first registration has to come back on this port; later logins may use any.
     static let port: UInt16 = 1455
-    static let notAllowed = "ChatGPT plan use is off for Skynoob · allow “Use your ChatGPT plan” and log in again"
-    static let expired = "ChatGPT login expired · log in again"
+    static let notAllowed = "Plan access is off for Skynoob · allow plan access and log in again"
+    static let expired = "Login expired · log in again"
     static let ended = Issue(expired, fix: .models)
     /// The name requests go out under.
     static let agent = "Skynoob"
@@ -29,7 +29,7 @@ package enum ChatGPTLogin {
         var scopes: [String]
         var identity: String?
     }
-    /// The registration ChatGPT gave this Mac and the account it was for. Neither is secret.
+    /// The registration the service gave this Mac and the account it was for. Neither is secret.
     struct Registration: Codable, Sendable, Equatable {
         var host: String
         var client, subject: String?
@@ -47,7 +47,7 @@ package enum ChatGPTLogin {
         let life: Double
         let scopes: [String]?
     }
-    /// ChatGPT said no; `reason` is its own short word for why.
+    /// The service said no; `reason` is its own short word for why.
     struct Refusal: Error {
         let reason: String
         let status: Int
@@ -114,17 +114,17 @@ package enum ChatGPTLogin {
 
     // MARK: Logging in
 
-    /// Opens ChatGPT's login in the browser and keeps what comes back. `show` is handed the address to open.
+    /// Opens the plan login in the browser and keeps what comes back. `show` is handed the address to open.
     package static func logIn(show: @escaping @Sendable (URL) -> Void) async throws {
         // One more try in the browser when a fresh code is turned down.
         for last in [false, true] {
             do { return try await attempt(show, post: network) }
             catch let refusal as Refusal {
-                if last || refusal.reason != "invalid_grant" { throw Issue("ChatGPT turned the login down · \(refusal.reason)") }
+                if last || refusal.reason != "invalid_grant" { throw Issue("Login declined · \(refusal.reason)") }
             }
         }
     }
-    /// Forgets the login here and tells ChatGPT to end it.
+    /// Forgets the login here and asks the service to end it.
     package static func logOut() async {
         guard let saved = saved() else { return }
         keep(nil)
@@ -142,27 +142,27 @@ package enum ChatGPTLogin {
         let redirect = "http://127.0.0.1:\(door.port)\(path)"
         let hint = known == nil ? nil : saved()?.identity
         guard let address = address(registration, redirect: redirect, state: state, nonce: nonce, challenge: challenge(verifier), hint: hint) else {
-            throw Issue("The ChatGPT login could not be opened")
+            throw Issue("Couldn’t open the login page")
         }
         show(address)
         var answer: [String: String]?
         for await fields in door.answers { answer = fields; break }
         try Task.checkCancellation()
-        guard let answer else { throw Issue("The ChatGPT login was not finished in time · try again") }
+        guard let answer else { throw Issue("Login timed out · try again") }
         if let trouble = answer["error"] {
-            throw Issue(trouble == "access_denied" ? notAllowed : "ChatGPT login failed · \(answer["error_description"] ?? trouble)")
+            throw Issue(trouble == "access_denied" ? notAllowed : "Login failed · \(answer["error_description"] ?? trouble)")
         }
-        guard let code = answer["code"], !code.isEmpty else { throw Issue("ChatGPT sent no login code · try again") }
+        guard let code = answer["code"], !code.isEmpty else { throw Issue("No login code received · try again") }
         let issued = answer["client_id"]
-        if let known, let issued, issued != known { throw Issue("ChatGPT answered for a different app · log in again") }
-        guard let client = known ?? issued, client != newcomer else { throw Issue("ChatGPT did not finish registering Skynoob · log in again") }
+        if let known, let issued, issued != known { throw Issue("Login was for a different app · log in again") }
+        guard let client = known ?? issued, client != newcomer else { throw Issue("Skynoob registration didn’t finish · log in again") }
         let granted = try await exchange(code: code, verifier: verifier, client: client, redirect: redirect, post: post)
         let subject = try subject(of: granted.identity ?? "", client: client, nonce: nonce)
         if let expected = registration.subject, expected != subject {
             registration.client = nil; registration.subject = nil
             remember(registration)
             await revoke(granted.refresh, client: client, post: post)
-            throw Issue("That is a different ChatGPT account · log in again to use it")
+            throw Issue("That is a different account · log in again to use it")
         }
         guard granted.scopes?.contains(planScope) == true else {
             await revoke(granted.refresh, client: client, post: post)
@@ -210,7 +210,7 @@ package enum ChatGPTLogin {
             throw Refusal(reason: said.wholeMatch(of: /[\w.-]{1,60}/) == nil ? "unknown_error" : said, status: reply.status)
         }
         guard let access = root["access_token"] as? String, let refresh = root["refresh_token"] as? String, !access.isEmpty, !refresh.isEmpty else {
-            throw Issue("ChatGPT sent an incomplete login · try again")
+            throw Issue("The login response was incomplete · try again")
         }
         let scopes = (root["scope"] as? String)?.split(separator: " ").map(String.init)
         return Granted(access: access, refresh: refresh, identity: root["id_token"] as? String,
@@ -228,18 +228,18 @@ package enum ChatGPTLogin {
         if let scopes = granted.scopes { next.scopes = scopes }
         return next
     }
-    /// Who the login is for. The token came straight from ChatGPT over a checked connection, which OpenID Connect accepts in place of
+    /// Who the login is for. The token came straight from the service over a checked connection, which OpenID Connect accepts in place of
     /// checking its signature; what it says about this app, this request and its own age is still checked.
     static func subject(of identity: String, client: String, nonce: String, now: Double = Date().timeIntervalSince1970) throws -> String {
         let parts = identity.split(separator: ".")
         guard parts.count == 3, let data = unweb(String(parts[1])), let claims = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            throw Issue("ChatGPT sent a login that cannot be read · try again")
+            throw Issue("Couldn’t read the login response · try again")
         }
         let audience = claims["aud"] as? [String] ?? (claims["aud"] as? String).map { [$0] } ?? []
         guard claims["iss"] as? String == issuer, audience.contains(client), claims["nonce"] as? String == nonce,
               let ends = (claims["exp"] as? NSNumber)?.doubleValue, ends + 60 >= now,
               let subject = claims["sub"] as? String, !subject.isEmpty else {
-            throw Issue("ChatGPT sent a login meant for something else · try again")
+            throw Issue("The login response didn’t match · try again")
         }
         return subject
     }
@@ -253,10 +253,10 @@ package enum ChatGPTLogin {
     }()
     /// A refusal that is only the service being busy or down says nothing about the login itself.
     static func trouble(_ refusal: Refusal) -> Issue {
-        Link.temporary(refusal.status) || refusal.status == 429 ? Issue("ChatGPT is down right now", transient: true, advice: "Try again in a moment.") : ended
+        Link.temporary(refusal.status) || refusal.status == 429 ? Issue("The service is unavailable", transient: true, advice: "Try again in a moment.") : ended
     }
     private static let network: Post = { address, fields in
-        guard let url = URL(string: address) else { throw Issue("The ChatGPT login address is not usable") }
+        guard let url = URL(string: address) else { throw Issue("Invalid login address") }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
         request.httpMethod = "POST"
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -266,7 +266,7 @@ package enum ChatGPTLogin {
             return ((response as? HTTPURLResponse)?.statusCode ?? 0, data)
         }
         catch is CancellationError { throw CancellationError() }
-        catch { throw Issue("ChatGPT unreachable", transient: true) }
+        catch { throw Issue("Can’t reach the login service", transient: true) }
     }
 
     /// One renewal at a time: each one replaces the token the next would need.
@@ -274,7 +274,7 @@ package enum ChatGPTLogin {
         private var running: Task<Saved, any Error>?
         func fresh(force: Bool) async throws -> Saved {
             if let running { return try await running.value }
-            guard let saved = ChatGPTLogin.saved() else { throw ended }
+            guard let saved = PlanLogin.saved() else { throw ended }
             if !force, saved.expires - Date().timeIntervalSince1970 > 90 { return saved }
             let task = Task {
                 do {
@@ -339,7 +339,7 @@ package enum ChatGPTLogin {
             queue.asyncAfter(deadline: .now() + patience) { pipe.finish() }
             return (opened, answers, { listener.cancel(); pipe.finish() })
         }
-        throw Issue("The ChatGPT login could not start · another login may be open, close it and try again")
+        throw Issue("Couldn’t start login · another login may be open, close it and try again")
     }
     private static func serve(_ connection: NWConnection, on queue: DispatchQueue, state: String, answer: @escaping @Sendable ([String: String]) -> Void) {
         connection.start(queue: queue)

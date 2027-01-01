@@ -6,7 +6,6 @@ import QuartzCore
     private let button = NimbusOrb()
     private let bar = NimbusBar()
     private let status = NimbusStatus()
-    private let menuPanel = MicMenu()
     private var alerts = [HaloNotice]()
     private var held: HaloNotice?
     weak var owner: App?
@@ -48,16 +47,13 @@ import QuartzCore
         for control in [bar, status, button] { view.addSubview(control) }
         view.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
         button.target = self; button.action = #selector(typeRequest)
-        menuPanel.didHide = { [weak self] in self?.refresh() }
         refresh()
         NotificationCenter.default.addObserver(self, selector: #selector(reposition), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
 
     private var area: CGRect { (screen ?? NSScreen.main)?.visibleFrame ?? frame }
 
-    @objc private func reposition() {
-        if menuPanel.isVisible { showMenu(menuPanel.page) } else { refresh() }
-    }
+    @objc private func reposition() { refresh() }
 
     override func mouseEntered(with event: NSEvent) { previewOnHover() }
     override func mouseMoved(with event: NSEvent) { previewOnHover() }
@@ -82,9 +78,6 @@ import QuartzCore
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if MicMenuGesture.opens(event.type, modifiers: event.modifierFlags, menuVisible: menuPanel.isVisible) {
-            showMenu(); return
-        }
         if event.type == .leftMouseDown {
             cancelHover()
             if let hit = contentView?.hitTest(event.locationInWindow), !(hit is NSButton), !typing {
@@ -119,16 +112,6 @@ import QuartzCore
         positionNotices(animated: false)
     }
 
-    func showMenu(_ page: MicPage = .main) {
-        guard let owner else { return }
-        cancelHover(); hovering = false
-        blur()
-        display(.menu)
-        menuPanel.show(page, for: owner, near: frame, in: area, avoiding: alerts.map(\.frame))
-    }
-
-    func dismissMenu() { menuPanel.hide() }
-
     /// Rests the control somewhere other than under the menu bar; nil puts it back. The setup uses this for its practice step.
     func rest(at center: CGPoint?) {
         dragged = center
@@ -161,7 +144,7 @@ import QuartzCore
     private func refresh() {
         guard !submittingScroll else { return }
         let mode = activity.presented(editing: typing, hovering: hovering, warning: alerts.contains { $0.warning })
-        display(menuPanel.isVisible ? .menu : mode)
+        display(mode)
     }
 
     private func display(_ mode: MicMode) {
@@ -175,7 +158,7 @@ import QuartzCore
         finishTransition()
         shown = mode; target = layout
         if mode.composer { bar.configure(mode, size: layout.field.size) }
-        if let previous, let old, previous.composer != mode.composer, mode != .menu, previous != .menu, HaloInk.animate, isVisible {
+        if let previous, let old, previous.composer != mode.composer, HaloInk.animate, isVisible {
             morph(from: old, to: layout, mode: mode)
         } else {
             settle(mode, layout, reveal: old?.pill.isEmpty == true)
@@ -323,7 +306,6 @@ import QuartzCore
         alerts.append(pill)
         refresh()
         pill.appear()
-        if menuPanel.isVisible { showMenu(menuPanel.page) }
         return pill
     }
 
@@ -338,7 +320,8 @@ import QuartzCore
         let sizes = alerts.map { $0.measure(maxWidth: min(area.width - 24, 392)) }
         let stack = CGSize(width: sizes.map(\.width).max() ?? 0, height: sizes.reduce(0) { $0 + $1.height } + CGFloat(alerts.count - 1) * 8)
         let anchor = target?.frame ?? frame
-        let place = HaloLayout.place(stack, near: anchor, in: area, prefer: .above)
+        let obstacles = owner?.menu.map { $0.isVisible ? [$0.frame] : [] } ?? []
+        let place = HaloLayout.place(stack, near: anchor, in: area, prefer: .above, avoiding: obstacles)
         var y = place.frame.minY
         for i in alerts.indices.reversed() {
             let size = sizes[i]

@@ -517,7 +517,7 @@ import QuartzCore
 
     func updateLabel() {
         let name = (window as? MicPanel)?.typeLabel ?? "Type a request"
-        let help = "Drag to move. Right-click for options."
+        let help = "Drag to move. Find options in the menu bar."
         setAccessibilityLabel(name); setAccessibilityHelp(help)
         toolTip = name + " · " + help
     }
@@ -546,7 +546,7 @@ import QuartzCore
     @objc private func motion() {
         link?.invalidate(); link = nil
         guard window != nil, !mode.composer else { return }
-        let dots = mode == .working || mode == .menu || mode == .alert || mode == .starting
+        let dots = mode == .working || mode == .alert || mode == .starting
         mark.show(mode == .working ? .working : mode == .listening ? .hearing : .rest, dots: dots, sparse: mode == .working,
                   muted: mode == .alert || mode == .starting, animate: HaloInk.animate)
         guard HaloInk.animate, mode == .listening else { return }
@@ -559,12 +559,6 @@ import QuartzCore
         guard window?.occlusionState.contains(.visible) == true else { return }
         let input = Double(hearing?.meter(at: ProcessInfo.processInfo.systemUptime) ?? 0)
         mark.hear(min(1, sqrt(max(0, input - 0.0005)) * 4), at: link.timestamp)
-    }
-
-    override func accessibilityPerformShowMenu() -> Bool {
-        guard let panel = window as? MicPanel else { return false }
-        panel.showMenu()
-        return true
     }
 
     override func mouseDown(with event: NSEvent) { (window as? MicPanel)?.trackPress() }

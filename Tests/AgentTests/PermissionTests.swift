@@ -90,7 +90,7 @@ extension PermissionTests {
         }
         #expect(Need.read("screenshot nothing").isEmpty)
         #expect(Need(pane: Doors.screen) == .screen && Need(pane: Doors.control) == .control)
-        #expect(Need(pane: Doors.microphone) == nil && Need(pane: Doors.chatGPTUsage) == nil)
+        #expect(Need(pane: Doors.microphone) == nil && Need(pane: Doors.planUsage) == nil)
     }
     @Test func theIconWaitsUnderTheListAndNeverLeavesTheScreen() {
         let screen = CGRect(x: 0, y: 64, width: 1800, height: 1066), size = CGSize(width: 400, height: 120)

@@ -159,7 +159,6 @@ import QuartzCore
 @MainActor final class NimbusBar: NimbusGlass, NSTextFieldDelegate {
     let field = NSTextField()
     private let stop = BarButton("Stop", stop: true)
-    private let options = BarButton("Skynoob menu", symbol: "ellipsis.circle")
     private let voice = BarButton("Start listening", symbol: "mic")
     private let send = BarButton("Send request", symbol: "arrow.up.circle.fill")
     private var panel: MicPanel? { window as? MicPanel }
@@ -173,9 +172,8 @@ import QuartzCore
         field.font = HaloInk.request; field.textColor = .labelColor; field.usesSingleLineMode = true
         field.setAccessibilityLabel("Ask Skynoob")
         field.delegate = self
-        for view in [field, options, voice, send, stop] { root.addSubview(view) }
-        for button in [options, voice, send, stop] { button.target = self }
-        options.action = #selector(showOptions)
+        for view in [field, voice, send, stop] { root.addSubview(view) }
+        for button in [voice, send, stop] { button.target = self }
         stop.action = #selector(halt); voice.action = #selector(switchToVoice); send.action = #selector(submit)
     }
     required init?(coder: NSCoder) { nil }
@@ -205,11 +203,9 @@ import QuartzCore
         place(stop, visible: mode.canStop, side: 34)
         place(send, visible: !request.isEmpty, side: 30)
         place(voice, visible: true, side: 30)
-        place(options, visible: true, side: 30)
         field.frame = CGRect(x: 15, y: floor((root.bounds.height - field.intrinsicContentSize.height) / 2), width: max(0, right - 19), height: field.intrinsicContentSize.height)
     }
 
-    @objc private func showOptions() { panel?.showMenu() }
     @objc private func halt() { panel?.halt() }
     @objc private func switchToVoice() { panel?.switchToVoice() }
     @objc private func submit() { if !request.isEmpty { panel?.submit(request) } }

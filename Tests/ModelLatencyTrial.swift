@@ -213,14 +213,14 @@ private struct Result: Codable {
 private struct Live {
     let ledger: Ledger, plan: Data, catalog: Data?, transport: DecisionTransport?
     var bounds = [DecisionModel: Int]()
-    static func verify(_ token: ChatGPTLogin.Token) throws {
+    static func verify(_ token: PlanLogin.Token) throws {
         guard token.planScope, !token.access.hasPrefix("sk-"), token.base.absoluteString == "https://api.openai.com/v1" else { throw Stop.route }
     }
     static func get(_ url: URL, token: String? = nil) async throws -> Data {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
         if let token {
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-            request.setValue(ChatGPTLogin.agent, forHTTPHeaderField: "User-Agent")
+            request.setValue(PlanLogin.agent, forHTTPHeaderField: "User-Agent")
         }
         let session = URLSession(configuration: .ephemeral)
         defer { session.finishTasksAndInvalidate() }
@@ -230,7 +230,7 @@ private struct Live {
     }
     init(_ ledger: Ledger) async throws {
         self.ledger = ledger
-        let token = try await ChatGPTLogin.token()
+        let token = try await PlanLogin.token()
         try Self.verify(token)
         try ledger.add("plan")
         plan = try await Self.get(token.base.appendingPathComponent("models"), token: token.access)
@@ -742,7 +742,7 @@ private func projectRoutes() throws {
                 }
                 defer {
                     let used = ledger.counts
-                    print("Mixed: ChatGPT \(used.gpt)/14, OpenRouter writers \(used.writers)/12, Jev \(used.decisions)/24; reserved \(used.reserved) microdollars; pending \(used.pending)")
+                    print("Mixed: plan \(used.gpt)/14, OpenRouter writers \(used.writers)/12, Jev \(used.decisions)/24; reserved \(used.reserved) microdollars; pending \(used.pending)")
                 }
                 try await Live(ledger).mixed(after: after)
                 return
@@ -751,7 +751,7 @@ private func projectRoutes() throws {
                 let ledger = try Ledger(spot: true)
                 defer {
                     let used = ledger.counts
-                    print("Spot: ChatGPT \(used.gpt)/14, OpenRouter writers \(used.writers)/12, Jev \(used.decisions)/24; reserved \(used.reserved) microdollars; pending \(used.pending)")
+                    print("Spot: plan \(used.gpt)/14, OpenRouter writers \(used.writers)/12, Jev \(used.decisions)/24; reserved \(used.reserved) microdollars; pending \(used.pending)")
                 }
                 let recheck = args.last == "recheck", used = ledger.counts
                 if recheck {

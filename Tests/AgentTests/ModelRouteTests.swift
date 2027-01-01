@@ -34,9 +34,45 @@ import Testing
         #expect(saved.route(signedIn: true) == .login && !saved.route().works)
     }
 
+    @Test func turningOffWithoutAKeyClearsBothCurrentAndLegacyPickers() {
+        for writer in ["gpt", "model:Local", "clef-flash"] {
+            let saved = Saved()
+            saved.store.set(writer, forKey: "brain")
+            if writer != "clef-flash" { ModelRoute.setPicker(.clefFlash, in: saved.store) }
+            #expect(DecisionModel.selected(saved.pick, picker: saved.picker, hasKey: false, signedIn: true) == nil)
+            #expect(DecisionModel.configured(saved.pick, picker: saved.picker, signedIn: true) == .clefFlash)
+            ModelRoute.setPicker(nil, in: saved.store)
+            #expect(saved.pick == (writer == "clef-flash" ? "gpt" : writer))
+            #expect(saved.picker == nil)
+            #expect(DecisionModel.selected(saved.pick, picker: saved.picker, hasKey: true, signedIn: true) == nil)
+        }
+    }
+
+    @Test(arguments: [true, false]) func onlyTheLatestCalibrationCanSelectAModel(olderFinishesFirst: Bool) {
+        let saved = Saved()
+        var selection = ModelRoute.Selection()
+        let first = selection.beginTest(), last = selection.beginTest()
+        if olderFinishesFirst {
+            selection.choose("model:First", after: first, in: saved.store)
+            #expect(saved.pick == "gpt")
+        }
+        selection.choose("model:Last", after: last, in: saved.store)
+        if !olderFinishesFirst { selection.choose("model:First", after: first, in: saved.store) }
+        #expect(saved.pick == "model:Last")
+    }
+
+    @Test func reselectingTheCurrentWriterOverridesPendingCalibration() {
+        let saved = Saved()
+        var selection = ModelRoute.Selection()
+        let test = selection.beginTest()
+        selection.keepCurrent()
+        selection.choose("model:Late", after: test, in: saved.store)
+        #expect(saved.pick == "gpt")
+    }
+
     @Test func stoppingSaysWhyAndWhatToDo() throws {
         let ended = try #require(stopped(.to("gpt", added: false, signedIn: false, hasKey: true)))
-        #expect(ended.title == "Not logged in to ChatGPT" && ended.detail.contains("OpenRouter costs money"))
+        #expect(ended.title == "Not logged in" && ended.detail.contains("OpenRouter costs money"))
         #expect(stopped(.to("gpt", added: false, signedIn: false, hasKey: false))?.title == "No model is connected")
         #expect(stopped(.to("model:Haiku", added: false, signedIn: false, hasKey: true))?.title == "Haiku can’t be used")
         #expect(stopped(.to(ModelRoute.paid, added: false, signedIn: false, hasKey: false))?.title == "The OpenRouter key is missing")
@@ -89,28 +125,28 @@ import Testing
             SetupAccounts(signedIn: login, hasKey: key, pick: saved.pick, picker: saved.picker)
         }
         #expect(accounts(login: false, key: false) == .none)
-        #expect(accounts(login: true, key: false) == .chatGPT)
-        #expect(accounts(login: true, key: true) == .chatGPT)
+        #expect(accounts(login: true, key: false) == .plan)
+        #expect(accounts(login: true, key: true) == .plan)
         #expect(!accounts(login: true, key: true).usesKey)
         ModelRoute.useKey(in: saved.store, signedIn: false)
         #expect(accounts(login: false, key: true) == .openRouter)
         ModelRoute.loggedIn(in: saved.store)
         #expect(accounts(login: true, key: true) == .both)
         #expect(accounts(login: false, key: true) == .none)
-        #expect(accounts(login: true, key: false) == .chatGPT)
+        #expect(accounts(login: true, key: false) == .plan)
         let other = Saved()
         ModelRoute.useKey(in: other.store, signedIn: true)
         let paired = SetupAccounts(signedIn: true, hasKey: true, pick: other.pick, picker: other.picker)
         #expect(paired == .both && paired.usesKey)
     }
 
-    @Test func confirmingChatGPTReplacesAnAddedWriterAndKeepsOnlyAnAgreedPicker() {
+    @Test func confirmingThePlanReplacesAnAddedWriterAndKeepsOnlyAnAgreedPicker() {
         let saved = Saved()
         for key in [false, true] {
             ModelRoute.choose("model:Haiku", in: saved.store)
             saved.store.set("clef-flash", forKey: "picker")
             let current = SetupAccounts(signedIn: true, hasKey: key, pick: saved.pick, picker: saved.picker)
-            #expect(ModelRoute.confirmSetup(key ? .both : .chatGPT, current: current, in: saved.store))
+            #expect(ModelRoute.confirmSetup(key ? .both : .plan, current: current, in: saved.store))
             #expect(saved.pick == "gpt")
             #expect(saved.route(signedIn: true) == .login)
             let decision = DecisionModel.selected(saved.pick, picker: saved.picker, hasKey: true, signedIn: true)
@@ -123,7 +159,7 @@ import Testing
         ModelRoute.useKey(in: saved.store, signedIn: true)
         let shown = SetupAccounts(signedIn: true, hasKey: false, pick: saved.pick, picker: saved.picker)
         let fresh = SetupAccounts(signedIn: true, hasKey: true, pick: saved.pick, picker: saved.picker)
-        #expect(shown == .chatGPT && fresh == .both)
+        #expect(shown == .plan && fresh == .both)
         #expect(!ModelRoute.confirmSetup(shown, current: fresh, in: saved.store))
         #expect(!ModelRoute.confirmSetup(fresh, current: shown, in: saved.store))
         #expect(!ModelRoute.confirmSetup(.none, current: .none, in: saved.store))

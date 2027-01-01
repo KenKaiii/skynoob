@@ -2,29 +2,38 @@ import Agent
 import AppKit
 import ServiceManagement
 
-/// What each page of the dropdown offers.
+/// What each tab and its menus offer.
 extension App {
+    // Diagnostics runs outside the signed app and must not prompt for Keychain access.
+    var menuSignedIn: Bool { !diagnostics && PlanLogin.loggedIn }
+
     private func taskRows(_ shown: [SessionMemory.WorkItem], of tasks: [SessionMemory.WorkItem]) -> [MicItem] {
         var items = [MicItem](), groups = Set<String>()
         for task in shown {
             let time = task.nextCheck.map { " · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? ""
             if task.state == .paused {
                 if groups.insert(task.group).inserted, tasks.count(where: { $0.group == task.group && $0.state == .paused }) > 1 {
-                    items.append(MicItem("Resume queue", .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id, group: true) })
+                    items.append(MicItem("Resume queue", icon: "play", detail: task.title) { $0.resumeTask(task.id, group: true) })
                 }
-                items.append(MicItem("Resume task" + time, .check(false), icon: "play", detail: task.title) { $0.resumeTask(task.id) })
+                items.append(MicItem("Resume task" + time, icon: "play", detail: task.title) { $0.resumeTask(task.id) })
             } else if task.id != agent?.currentID && task.state == .queued {
-                items.append(MicItem("Prioritize", .check(false), icon: "arrow.up", detail: task.title) { $0.agent?.prioritize(task.id) })
+                items.append(MicItem("Prioritize", icon: "arrow.up", detail: task.title) { $0.agent?.prioritize(task.id) })
             } else {
-                items.append(MicItem(task.state.rawValue.capitalized + time, .check(false), detail: task.title, enabled: false))
+                items.append(MicItem(task.state.rawValue.capitalized + time, detail: task.title, enabled: false))
             }
         }
         return items
     }
     private func sessionRows(_ entries: [SessionMemory.Entry]) -> [MicItem] {
-        let current = memory.selected
+        let current = memory.selected, calendar = Calendar.current
+        let lastYear = calendar.date(byAdding: .year, value: -1, to: .now) ?? .distantPast
         return entries.map { entry in
-            MicItem(entry.title, .check(entry.id == current), detail: entry.updated.formatted(date: .abbreviated, time: .shortened), stay: true) { owner in
+            let date = entry.updated
+            let stamp = if calendar.isDateInToday(date) { date.formatted(date: .omitted, time: .shortened) }
+            else if date > lastYear { date.formatted(.dateTime.month(.abbreviated).day()) }
+            else { date.formatted(date: .numeric, time: .omitted) }
+            let row = MicItem.Kind.session(id: entry.id, stamp: stamp, current: entry.id == current)
+            return MicItem(entry.title, row, detail: date.formatted(date: .abbreviated, time: .shortened), stay: true) { owner in
                 if entry.id != current { owner.chooseSession(entry.id) }
             }
         }
@@ -39,69 +48,78 @@ extension App {
         case .skills: skillsPage()
         case .servers: serversPage()
         case .models: modelsPage()
+        case .account: accountPage()
         case .sessions: sessionsPage()
         case .tasks: tasksPage()
         case .allSessions: allSessionsPage()
         case .voice: voicePage()
         case .shortcut: shortcutPage()
         case .settings: settingsPage()
+        case .requests: requestsPage()
+        case .updates: updatesPage()
         case .drawings: drawingsPage()
         case .timings: timingsPage()
         }
     }
 
+    func quickActions() -> [MicItem] {
+        let active = speech != nil || agent?.busy == true
+        let action = speech != nil ? "Stop listening" : active ? "Stop task" : "Start listening"
+        return [MicItem(action, icon: active ? "stop.fill" : "mic.fill") { $0.toggleListening() },
+                MicItem(typeLabel, icon: "keyboard") { $0.typeRequest() }]
+    }
+
     private func mainPage() -> [MicItem] {
         var items = [MicItem]()
-        let action = speech != nil ? "Stop listening" : agent?.busy == true ? "Stop" : "Start listening"
-        items.append(MicItem(action) { $0.toggleListening() })
-        items.append(MicItem(typeLabel) { $0.typeRequest() })
+        let signedIn = menuSignedIn
+        let racing = decisionModel(signedIn: signedIn)
+        let writer = chosen?.name ?? (route(signedIn: signedIn).works ? "GPT-6.1 Terra" : nil)
+        let model = writer.map { name in racing.map { name + " + " + modelMenu.title($0) } ?? name } ?? "Choose a model"
+        items.append(MicItem("Model", .link(.models), icon: "cpu", detail: model))
+        items.append(MicItem("Voice", .link(.voice), icon: "waveform", detail: talkKey ? "Hold right Option" : "Hands-free"))
+        items.append(MicItem("Start shortcut", .link(.shortcut), icon: "command", detail: StartShortcut.chosen(defaults).title))
         if agent?.busy == true {
             items.append(MicItem("Replace task", icon: "arrow.triangle.2.circlepath") { $0.typeRequest(.replace) })
         }
         if ink.hasReply {
-            items.append(.divider)
-            if ink.previous { items.append(MicItem("Previous page of reply") { $0.ink.page(-1) }) }
-            if ink.next { items.append(MicItem("Next page of reply") { $0.ink.page(1) }) }
-            items.append(MicItem("Dismiss reply") { $0.ink.dismissReply() })
+            if ink.previous { items.append(MicItem("Previous reply page", icon: "arrow.left") { $0.ink.page(-1) }) }
+            if ink.next { items.append(MicItem("Next reply page", icon: "arrow.right") { $0.ink.page(1) }) }
+            items.append(MicItem("Dismiss reply", icon: "xmark") { $0.ink.dismissReply() })
         }
-        if !ink.drawings.isEmpty { items.append(MicItem("Erase drawings", .link(.drawings))) }
-        let signedIn = ChatGPTLogin.loggedIn
-        let racing = decisionModel(signedIn: signedIn)
-        let writer = chosen?.name ?? (route(signedIn: signedIn).works ? "GPT-6.1 Terra" : nil)
-        let model = writer.map { name in racing.map { $0.label + " + " + name } ?? name } ?? "Choose…"
-        items.append(.divider)
-        items.append(MicItem("Model", .link(.models), detail: model))
-        items.append(MicItem("Voice", .link(.voice), detail: talkKey ? "Hold Option" : "Hands-free"))
-        let privateMode = temporary != nil || isolated || defaults.bool(forKey: "temporarySession")
-        items.append(MicItem("Sessions", .link(.sessions), detail: privateMode ? "Temporary" : nil))
-        items.append(MicItem("Tools", .link(.tools)))
-        items.append(MicItem("Settings", .link(.settings)))
-        if (agent?.timings ?? lastTiming) != nil { items.append(MicItem("Last request", .link(.timings))) }
-        items.append(.divider)
-        items.append(MicItem("Help & feedback", .link(.help)))
-        if let version = updater.ready {
-            items.append(MicItem("Restart to update", .check(false), detail: "Skynoob \(version) is ready") { $0.updater.install() })
-        } else {
-            items.append(MicItem("Check for Updates…", .check(false), detail: updater.summary, enabled: updater.standing == .ready) { $0.updater.check(manual: true) })
+        if !ink.drawings.isEmpty { items.append(MicItem("Erase drawings", .link(.drawings), icon: "eraser")) }
+        let recent = (agent?.timings ?? lastTiming) != nil
+        if recent || (agent?.busy != true && !ink.hasReply && ink.drawings.isEmpty) {
+            items.append(MicItem("Last request", .link(.timings), icon: "timer", detail: recent ? "View timings" : "No requests yet", enabled: recent))
         }
-        items.append(MicItem("Quit Skynoob") { _ in NSApp.terminate(nil) })
+        if updater.ready != nil { items.append(.divider); items.append(updateAction()) }
         return items
+    }
+
+    private func updateAction() -> MicItem {
+        if let version = updater.ready {
+            return MicItem("Restart to update", icon: "arrow.clockwise", detail: "Skynoob \(version) is ready") { $0.updater.install() }
+        }
+        let detail = switch updater.standing {
+        case .unmoved: "Move Skynoob to Applications"
+        case .locked: "Skynoob’s folder is read-only"
+        default: updater.summary
+        }
+        return MicItem("Check for updates", icon: "arrow.down.circle", detail: detail, enabled: updater.standing == .ready) { $0.updater.check(manual: true) }
     }
 
     private func helpPage() -> [MicItem] {
         var items = [MicItem]()
         items.append(MicItem("How to use Skynoob", icon: "book") { $0.openPage(Doors.guide) })
-        items.append(MicItem("Report a problem", icon: "exclamationmark.bubble") { $0.reportProblem() })
-        items.append(MicItem("Reports are public on GitHub.", .text))
+        items.append(MicItem("Report a problem", icon: "exclamationmark.bubble", detail: "Reports are public on GitHub") { $0.reportProblem() })
         items.append(MicItem("Privacy", icon: "hand.raised") { $0.showPrivacy() })
         return items
     }
 
     private func toolsPage() -> [MicItem] {
         var items = [MicItem]()
-        items.append(MicItem("Session files", .link(.files), icon: "doc.text", detail: memory.temporary ? "Temporary" : nil))
-        items.append(MicItem("Skills", .link(.skills), icon: "book.closed"))
-        items.append(MicItem("MCP servers", .link(.servers), icon: "network"))
+        items.append(MicItem("Session files", .link(.files), icon: "doc.text", detail: memory.temporary ? "Temporary files" : "Files in this session"))
+        items.append(MicItem("Skills", .link(.skills), icon: "book.closed", detail: "Save or import workflows"))
+        items.append(MicItem("MCP servers", .link(.servers), icon: "network", detail: "Connect external tools"))
         return items
     }
 
@@ -124,7 +142,7 @@ extension App {
         items.append(MicItem("Save last workflow", icon: "sparkles", enabled: agent?.busy != true && memory.lastCompletedID != nil) { $0.saveWorkflow() })
         items.append(MicItem("Import skills", .link(.importSkills), icon: "square.and.arrow.down"))
         if tools.temporary { items.append(MicItem("Changes last only for this session.", .text)) }
-        if tools.skills.isEmpty { items.append(MicItem("After a task, say “Save that workflow as a skill.”", .text)) }
+        if tools.skills.isEmpty { items.append(MicItem("Finish a task to save it as a skill.", .text)) }
         for skill in tools.skills {
             items.append(.divider)
             items.append(MicItem(skill.name, .toggle(skill.enabled)) { owner in owner.manage(.skills) { try owner.tools.setSkill(skill.id, enabled: !skill.enabled) } })
@@ -136,9 +154,10 @@ extension App {
     private func serversPage() -> [MicItem] {
         var items = [MicItem]()
         items.append(MicItem("Add server", .link(.addServer), icon: "plus"))
-        if tools.servers.isEmpty { items.append(MicItem("Say “Add this MCP server” followed by its URL or local path.", .text)) }
+        if tools.servers.isEmpty { items.append(MicItem("Use a URL or local program.", .text)) }
         if tools.temporary { items.append(MicItem("Changes last only for this session.", .text)) }
-        items.append(MicItem("Tool arguments go to the server. Results can reach your model.", .text))
+        items.append(MicItem("Servers receive tool arguments.", .text))
+        items.append(MicItem("Results may go to your model.", .text))
         for server in tools.servers {
             items.append(.divider)
             items.append(MicItem(server.name, .toggle(server.enabled)) { owner in owner.manage(.servers) { try owner.tools.setServer(server.id, enabled: !server.enabled) } })
@@ -155,43 +174,26 @@ extension App {
     }
 
     private func modelsPage() -> [MicItem] {
-        var items = [MicItem]()
-        let custom = chosen, signedIn = ChatGPTLogin.loggedIn
-        let picker = decisionModel(signedIn: signedIn)
-        // The models are one choice. Without a login the same model can be had through OpenRouter, as a row of its own that asks before it charges.
-        let route = route(signedIn: signedIn), logIn = loggingIn ? "Finish in your browser" : "Log in with ChatGPT"
-        items.append(MicItem("GPT-6.1 Terra", .check(route == .login), detail: signedIn ? "ChatGPT login" : logIn, stay: signedIn) { owner in
-            if signedIn { owner.useGPT() } else { owner.logInToUse() }
-        })
-        if !signedIn, openRouterKey != nil {
-            items.append(MicItem("GPT-6.1 Terra", .check(route == .openRouter), detail: "Paid through OpenRouter") { owner in
-                if route != .openRouter { owner.useOpenRouter() }
-            })
-        }
-        for choice in ModelStore.load() {
-            items.append(MicItem(choice.name, .check(choice == custom), detail: choice.local ? "On this Mac" : choice.host, stay: true) { $0.useModel(choice.name) })
-        }
-        items.append(.divider)
-        // A picker is on or off beside whichever model is chosen. The one that stays on with nothing chosen cannot be switched off.
-        let kept = custom == nil ? DecisionModel.selected(route == .openRouter ? ModelRoute.paid : "gpt", hasKey: openRouterKey != nil, signedIn: signedIn) : nil
-        var options = DecisionModel.allCases
-        if let picker, !options.contains(picker) { options.append(picker) }
-        for model in options {
-            let detail = "Decision model · Mac controls"
-            items.append(MicItem(model.title, .check(model == picker),
-                                 detail: openRouterKey == nil ? "Requires an OpenRouter key" : detail,
-                                 enabled: openRouterKey != nil && !(model == picker && model == kept), stay: true) { $0.usePicker(model) })
-        }
-        items.append(MicItem("Other decision model…", icon: "plus", enabled: openRouterKey != nil) { $0.otherDecisionModel() })
-        items.append(.divider)
-        items.append(MicItem("Add a model…", icon: "plus") { $0.addModel() })
-        if let custom { items.append(MicItem("Remove " + custom.name) { $0.removeModel() }) }
-        items.append(MicItem(openRouterKey == nil ? "Set OpenRouter key…" : "Change OpenRouter key…") { $0.setKey() })
+        let signedIn = menuSignedIn, keyed = openRouterKey != nil
+        let route = route(signedIn: signedIn)
+        let main = chosen?.name ?? (route == .login ? "GPT-6.1 Terra · Your plan" : route == .openRouter ? "GPT-6.1 Terra · OpenRouter" : "Choose a model")
+        let picker = DecisionModel.configured(pick, picker: self.picker, signedIn: signedIn)
+        let decision = picker.map { modelMenu.title($0) + (keyed ? "" : " · Key missing") } ?? "Off"
+        var items = [MicItem("Main model", .dropdown(.main), icon: "cpu", detail: main),
+                     MicItem("Decision model", .dropdown(.decision), icon: "cursorarrow.click", detail: decision), MicItem.divider]
         if signedIn {
-            items.append(MicItem("Manage ChatGPT usage") { $0.openPage(Doors.chatGPTUsage) })
-            items.append(MicItem("Log out of ChatGPT") { $0.logOut() })
+            items.append(MicItem("Account", .link(.account), icon: "person.crop.circle", detail: route == .login ? "Logged in · Using your plan" : "Logged in · Not in use"))
+        } else {
+            let login = loggingIn ? "Finish in your browser" : "Use your existing plan"
+            items.append(MicItem("Log in", icon: "person.crop.circle", detail: login, enabled: !diagnostics) { $0.logInToUse() })
         }
+        items.append(MicItem(keyed ? "Change OpenRouter key…" : "Add OpenRouter key…", icon: "key", detail: "Billed separately per request") { $0.setKey() })
         return items
+    }
+
+    private func accountPage() -> [MicItem] {
+        [MicItem("Manage usage", icon: "chart.bar") { $0.openPage(Doors.planUsage) },
+         MicItem("Log out", icon: "rectangle.portrait.and.arrow.right") { $0.logOut() }]
     }
 
     private func sessionsPage() -> [MicItem] {
@@ -199,23 +201,27 @@ extension App {
         let session = memory
         items.append(MicItem("New session", icon: "plus") { $0.chooseSession() })
         items.append(MicItem("Queue a request", icon: "text.badge.plus") { $0.typeRequest(.queue) })
+        items.append(.divider)
+        let detail = session.temporary ? "Not saved on this Mac" : "Shared with your selected model"
+        items.append(MicItem("Temporary session", .toggle(session.temporary), icon: "circle.dashed", detail: detail, enabled: !isolated) {
+            $0.chooseSession(temporaryMode: !session.temporary)
+        })
         // Unfinished tasks and saved sessions both grow with use: the first few here, all of them on a page of their own.
         let tasks = session.workItems, work = HaloLayout.first(tasks)
+        if !tasks.isEmpty { items.append(MicItem("Queue", .heading)) }
         if agent?.busy == true { items.append(MicItem("Pause queue", icon: "pause") { $0.agent?.pauseQueue() }) }
         items += taskRows(work.shown, of: tasks)
         if work.more { items.append(MicItem("Unfinished tasks", .link(.tasks), detail: "\(tasks.count)")) }
-        items.append(MicItem("Temporary session", .toggle(session.temporary), enabled: !isolated) { $0.chooseSession(temporaryMode: !session.temporary) })
-        let detail = session.temporary ? "Not saved on this Mac" : "Shared with your selected model"
-        items.append(MicItem(detail, .text))
         do {
-            let saved = try session.sessions(), recent = HaloLayout.first(saved)
-            items += sessionRows(recent.shown)
-            if recent.more { items.append(MicItem("All sessions", .link(.allSessions), detail: "\(saved.count)")) }
+            let saved = try session.sessions(), recent = Array(saved.prefix(3))
+            if saved.count > recent.count {
+                items.append(MicItem("Recent sessions", .link(.allSessions), detail: "View all (\(saved.count))"))
+            } else if !saved.isEmpty { items.append(MicItem("Recent sessions", .heading)) }
+            items += sessionRows(recent)
         } catch { items.append(MicItem("Couldn’t read saved sessions.", .text)) }
         if session.unreadable > 0 { items.append(MicItem("\(session.unreadable) damaged \(session.unreadable == 1 ? "item" : "items") left out of this session.", .text)) }
         if !session.shared.isEmpty {
-            items.append(.divider)
-            items.append(MicItem(session.temporary ? "Temporary preferences" : "Shared preferences", .text))
+            items.append(MicItem(session.temporary ? "Temporary preferences" : "Shared preferences", .heading))
             for fact in session.shared { items.append(MicItem(fact, .text)) }
         }
         return items
@@ -236,6 +242,7 @@ extension App {
 
     private func voicePage() -> [MicItem] {
         var items = [MicItem]()
+        items.append(MicItem("Listening mode", .heading))
         items.append(MicItem("Hands-free", .check(!talkKey), enabled: !tuning.talk, stay: true) { if $0.talkKey { $0.toggleTalkKey() } })
         items.append(MicItem("Hold right Option", .check(talkKey), stay: true) { if !$0.talkKey { $0.toggleTalkKey() } })
         items.append(.divider)
@@ -258,26 +265,39 @@ extension App {
 
     private func settingsPage() -> [MicItem] {
         var items = [MicItem]()
-        items.append(MicItem("Start shortcut", .link(.shortcut), detail: StartShortcut.chosen(defaults).keys))
-        items.append(MicItem("Open at login", .toggle(SMAppService.mainApp.status == .enabled)) { $0.toggleLogin() })
-        items.append(MicItem("Sound effects", .toggle(HaloSound.enabled)) { _ in HaloSound.enabled.toggle() })
-        let updates = updater.standing == .ready
-        items.append(MicItem("Automatic updates", .toggle(updates && updater.automatic), enabled: updates) { $0.updater.automatic.toggle() })
+        items.append(MicItem("Open at login", .toggle(SMAppService.mainApp.status == .enabled), icon: "arrow.up.forward.app") { $0.toggleLogin() })
+        items.append(MicItem("Sound effects", .toggle(HaloSound.enabled), icon: "speaker.wave.2") { _ in HaloSound.enabled.toggle() })
         items.append(.divider)
-        items.append(MicItem("Custom instructions…") { $0.editInstructions() })
-        if chosen == nil, ChatGPTLogin.loggedIn { items.append(MicItem("Fast ChatGPT replies", .toggle(fast)) { $0.toggleFast() }) }
-        items.append(MicItem("Hear what this Mac plays", .toggle(defaults.bool(forKey: "hearMac"))) { $0.toggleSound() })
-        items.append(MicItem("Save task recordings", .toggle(defaults.bool(forKey: "recordTasks"))) { owner in
+        items.append(MicItem("Requests", .link(.requests), icon: "slider.horizontal.3", detail: "Instructions, audio and recordings"))
+        items.append(MicItem("Updates", .link(.updates), icon: "arrow.down.circle", detail: updater.ready == nil ? "Check for updates" : "Restart to update"))
+        if agent == nil {
+            let on = visionEnabled
+            items.append(MicItem(on ? "Disable screen capture" : "Allow Screen Recording…", icon: "display", detail: on ? "Screen capture is on" : "Lets Skynoob see your screen") {
+                $0.toggleScreen()
+            })
+            if showControlSettings && !diagnostics { items.append(MicItem("Device Control Settings…", icon: "gearshape") { $0.openControlSettings() }) }
+        }
+        return items
+    }
+
+    private func requestsPage() -> [MicItem] {
+        var items = [MicItem]()
+        items.append(MicItem("Custom instructions…", icon: "text.alignleft") { $0.editInstructions() })
+        if chosen == nil, menuSignedIn { items.append(MicItem("Fast replies", .toggle(fast), icon: "sparkles") { $0.toggleFast() }) }
+        items.append(MicItem("Hear what this Mac plays", .toggle(defaults.bool(forKey: "hearMac")), icon: "headphones") { $0.toggleSound() })
+        items.append(MicItem("Save task recordings", .toggle(defaults.bool(forKey: "recordTasks")), icon: "record.circle") { owner in
             let on = !owner.defaults.bool(forKey: "recordTasks")
             owner.defaults.set(on, forKey: "recordTasks")
             if on { owner.mic?.notice("Recordings go to Movies/Skynoob.", warning: false) }
         })
-        if agent == nil {
-            items.append(.divider)
-            if showControlSettings && !diagnostics { items.append(MicItem("Device Control Settings…") { $0.openControlSettings() }) }
-            let on = visionEnabled, why = on ? nil : "Lets Skynoob see your screen"
-            items.append(MicItem(on ? "Disable screen capture" : "Allow Screen Recording…", detail: why) { $0.toggleScreen() })
-        }
+        return items
+    }
+
+    private func updatesPage() -> [MicItem] {
+        var items = [MicItem]()
+        let updates = updater.standing == .ready
+        items.append(MicItem("Automatic updates", .toggle(updates && updater.automatic), icon: "arrow.triangle.2.circlepath", enabled: updates) { $0.updater.automatic.toggle() })
+        items.append(updateAction())
         return items
     }
 

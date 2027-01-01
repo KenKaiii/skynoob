@@ -8,6 +8,8 @@ import ServiceManagement
     private var practiceApp: PracticeApp?
     private var setup: Setup?
     var mic: MicPanel?
+    private(set) var menu: MicMenu?
+    let modelMenu = ModelMenu()
     lazy var ink = ScreenInk(avoiding: mic)
     var agent: DirectAgent?
     private var library: DesktopTools?
@@ -59,7 +61,7 @@ import ServiceManagement
     private var offering: Task<Void, Never>?
     private lazy var recorder = TaskRecorder { [weak self] text in self?.mic?.notice(text) }
     private var records: Bool { defaults.bool(forKey: "recordTasks") && !scripted }
-    /// ChatGPT's faster speed, which uses more of the plan.
+    /// The faster reply speed, which uses more of the plan.
     var fast: Bool { defaults.object(forKey: "fastReplies") as? Bool ?? true }
     var talkKey: Bool { tuning.talk || defaults.bool(forKey: "talkKey") }
     private(set) var shareMic = false
@@ -76,12 +78,13 @@ import ServiceManagement
     var visionEnabled: Bool { screenAccess.enabled() }
     var openRouterKey: String?
     private var login: Task<Void, Never>?
+    private var selection = ModelRoute.Selection()
     let defaults = UserDefaults.standard
     lazy var updater = Updater(store: defaults, busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil },
                                        notice: { [weak self] title, detail in self?.mic?.notice(title, detail: detail, warning: false, pending: title.hasSuffix("…")) })
     lazy var guide = DropGuide(busy: { [weak self] in self?.agent?.busy == true || self?.speech != nil }, reopen: { [weak self] in self?.reopen() })
     var diagnostics: Bool { CommandLine.words.contains("--diagnostics") }
-    // `gpt` (the ChatGPT login alone), `openrouter` (the same model, paid for, once agreed to), or `model:` and the name of an added model. Older: a Decisions picker's own name, meaning that picker with GPT.
+    // `gpt` (the plan login alone), `openrouter` (the same model, paid for, once agreed to), or `model:` and the name of an added model. Older: a Decisions picker's own name, meaning that picker with GPT.
     var pick: String { CommandLine.value("--brain") ?? defaults.string(forKey: "brain") ?? "gpt" }
     /// The decision model beside the writer: a preset or an OpenRouter model ID.
     var picker: String? { CommandLine.value("--picker") ?? defaults.string(forKey: "picker") }
@@ -119,11 +122,12 @@ import ServiceManagement
             // A measuring run has nothing to show, and its orb would lie over the one in use.
             if CommandLine.value("--probe") == nil { mic?.orderFrontRegardless() }
             Task.detached(priority: .utility) { await Eyes.wakeReader() }
+            if diagnostics { menu = MicMenu(owner: self) }
             if runCheck() { return }
             // First launch, a permission it cannot work without gone missing, or `--setup [step]` to see it again.
             // Nothing is read from the Keychain until the setup reaches its model step.
             let scripts = ["--say", "--do", "--speak", "--listen"].contains { CommandLine.words.contains($0) }
-            let opening = SetupStep.opening(onboarded: defaults.bool(forKey: "onboarded"), allowed: Setup.allowed,
+            let opening = SetupStep.opening(onboarded: accessOnly, allowed: Setup.allowed,
                                             returning: defaults.bool(forKey: "setupReturning"), saved: defaults.string(forKey: "setupStep"))
             if !scripts, CommandLine.words.contains("--setup") || opening != nil { beginSetup(at: opening); return }
             openRouterKey = OpenRouterKey.load()
@@ -170,10 +174,11 @@ import ServiceManagement
                     self?.agent?.hear(spoken.joined(separator: " "), from: began, to: began + pace * Double(spoken.count), final: true)
                 }
             } else if CommandLine.words.contains("--listen") {
+                menu = MicMenu(owner: self)
                 // Start listening at launch and log each status with a wall-clock millisecond stamp.
                 logging = true
                 start(listening: true)
-            } else { readyForRequests() }
+            } else { menu = MicMenu(owner: self); readyForRequests() }
         }
     }
     private func readyForRequests() {
@@ -187,12 +192,15 @@ import ServiceManagement
 
     // MARK: First-run setup
 
+    private var accessOnly: Bool {
+        SetupStep.accessOnly(bundle: Bundle.main.bundleIdentifier, onboarded: defaults.bool(forKey: "onboarded"))
+    }
     private func beginSetup(at opening: SetupStep?) {
         mic?.orderOut(nil)
         NSApp.setActivationPolicy(.regular)
         NSApp.mainMenu = Setup.menu()
         let again = CommandLine.words.contains("--setup"), asked = CommandLine.value("--setup").flatMap(SetupStep.init)
-        let returning = !again && defaults.bool(forKey: "onboarded")
+        let returning = !again && accessOnly
         if returning { defaults.set(true, forKey: "setupReturning") }
         let setup = Setup(owner: self, start: asked ?? (again ? nil : opening) ?? SetupStep.resuming(defaults.string(forKey: "setupStep")), returning: returning)
         self.setup = setup
@@ -216,18 +224,19 @@ import ServiceManagement
         NSApp.terminate(nil)
     }
     var loggingIn: Bool { login != nil }
-    /// Sends the owner to ChatGPT's own login in the browser. `done` hears what went wrong, or nil. Asking again starts it over.
+    /// Sends the owner to the plan login in the browser. `done` hears what went wrong, or nil. Asking again starts it over.
     func logIn(then done: @escaping @MainActor (String?) -> Void) {
         login?.cancel()
         login = Task { [weak self] in
             var trouble: String?
-            do { try await ChatGPTLogin.logIn { address in Task { @MainActor in NSWorkspace.shared.open(address) } } }
+            do { try await PlanLogin.logIn { address in Task { @MainActor in NSWorkspace.shared.open(address) } } }
             catch is CancellationError { return }
             catch { trouble = error.localizedDescription }
             guard let self, !Task.isCancelled else { return }
             login = nil
             if trouble == nil { ModelRoute.loggedIn(in: defaults); restart() }
             done(trouble)
+            menu?.refreshModels()
         }
     }
     func cancelLogin() { login?.cancel(); login = nil }
@@ -257,6 +266,7 @@ import ServiceManagement
         openRouterKey = OpenRouterKey.load()
         mic?.rest(at: nil)
         mic?.arrive(after: mark)
+        menu = MicMenu(owner: self)
         if !CommandLine.words.contains("--setup") { readyForRequests() }
     }
     func setupClosed() {
@@ -290,8 +300,8 @@ import ServiceManagement
     /// How the session under way reaches its model. Nil when it uses none.
     private var route: ModelRoute?
     func route(signedIn: Bool) -> ModelRoute { .to(pick, added: chosen != nil, signedIn: signedIn, hasKey: openRouterKey != nil) }
-    /// The ChatGPT login this session was started on is gone. It ends then, or its decision model would go on spending OpenRouter credit by itself.
-    private var lapsed: Bool { route == .login && !ChatGPTLogin.loggedIn }
+    /// The plan login this session was started on is gone. It ends then, or its decision model would go on spending OpenRouter credit by itself.
+    private var lapsed: Bool { route == .login && !PlanLogin.loggedIn }
 
     func makeBrain() -> (brain: any Brain, label: String, side: Int)? {
         route = nil
@@ -306,7 +316,7 @@ import ServiceManagement
         let added = chosen.flatMap { choice in ChatBrain(choice, key: ModelStore.key(for: choice), tuning: tuning).map { (choice: choice, brain: $0) } }
         var writing = tuning
         if !fast { writing.tier = "" }
-        let route = ModelRoute.to(pick, added: added != nil, signedIn: ChatGPTLogin.loggedIn, hasKey: openRouterKey != nil)
+        let route = ModelRoute.to(pick, added: added != nil, signedIn: PlanLogin.loggedIn, hasKey: openRouterKey != nil)
         self.route = route
         guard route.works else { return nil }
         if route == .login { ModelRoute.loggedIn(in: defaults) }
@@ -341,7 +351,7 @@ import ServiceManagement
         // A run made with switches off is recorded apart from normal runs.
         let recorded = label + (CommandLine.value("--tune").map { " [\($0)]" } ?? "")
         let hands = Hands(snap: tuning.snap, cursor: tuning.cursor, brisk: tuning.brisk, keys: tuning.keys, proofs: tuning.proof, bunch: tuning.bunch)
-        let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality, webp: tuning.webp && chosen == nil && ChatGPTLogin.loggedIn,
+        let eyes = Eyes(live: tuning.live, side: side, prewarm: tuning.prewarm, quality: tuning.quality, webp: tuning.webp && chosen == nil && PlanLogin.loggedIn,
                         ready: tuning.ready, wide: tuning.wide, brisk: tuning.brisk)
         hands.acted = { eyes.forget(next: $0) }
         let loaded = tuning.loaded
@@ -606,6 +616,7 @@ import ServiceManagement
         case .stopped: stop(); return
         }
         mic?.render(mode, hearing: hearing)
+        menu?.updateActivity()
         if records, agent?.busy == true { recorder.begin() } else { recorder.end() }
         setup?.agent(state)
         switch state {
@@ -636,7 +647,7 @@ import ServiceManagement
     func stop(issue: Issue? = nil, interrupted: Bool = false) {
         pauseVoice(sound: !interrupted)
         offering?.cancel(); yesKey.release()
-        mic?.dismissMenu(); mic?.endTyping()
+        menu?.hide(); mic?.endTyping()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         if let localMonitor { NSEvent.removeMonitor(localMonitor); self.localMonitor = nil }
         for key in talkKeys { NSEvent.removeMonitor(key) }
@@ -757,8 +768,9 @@ import ServiceManagement
             mic?.notice("OpenRouter key saved.", warning: false)
             openRouterKey = text
             restart()
+            menu?.refreshModels()
             // A key with nothing else to use it: ask now, or it would seem to do nothing.
-            if !route(signedIn: ChatGPTLogin.loggedIn).works { useOpenRouter() }
+            if !route(signedIn: PlanLogin.loggedIn).works { useOpenRouter() }
         }
     }
     func editDictation() {
@@ -788,7 +800,7 @@ import ServiceManagement
         let on = !fast
         defaults.set(on, forKey: "fastReplies")
         restart()
-        if on { mic?.notice("Fast replies are on.", detail: "They use your ChatGPT plan 2.5 times as fast.", warning: false) }
+        if on { mic?.notice("Fast replies are on.", detail: "They use 2.5× as much of your plan.", warning: false) }
     }
     func openPage(_ address: String) {
         if let need = Need(pane: address) { guide.open(need) } else if let url = URL(string: address) { NSWorkspace.shared.open(url) }
@@ -808,39 +820,43 @@ import ServiceManagement
     }
     // The Mac's own sound is cancelled automatically; other voices in the room need the system's Voice Isolation, which only the user can switch on.
     @objc func micMode() { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
-    @objc func useGPT() { ModelRoute.choose("gpt", in: defaults); restart() }
+    @objc func useGPT() { selectMain("gpt") }
+    private func selectMain(_ model: String, after test: UUID? = nil) {
+        if pick == model, test == nil { selection.keepCurrent(); return }
+        if selection.choose(model, after: test, in: defaults) { restart() }
+    }
     /// Asked before anything new is charged to OpenRouter. What was agreed to is kept as the choice itself.
     private func agrees(toPayFor name: String, _ more: String = "") -> Bool {
         let detail = "\(name) costs money: every request is charged to your OpenRouter credit." + more
         return HaloDialog("Pay through OpenRouter?", detail: detail, symbol: "creditcard", action: "Use and pay").run()
     }
     @discardableResult func useOpenRouter() -> Bool {
-        guard openRouterKey != nil, agrees(toPayFor: "GPT-6.1 Terra", " It stays on until you log in with ChatGPT or choose another model.") else { return false }
-        ModelRoute.choose(ModelRoute.paid, in: defaults)
-        restart()
+        guard openRouterKey != nil else { return false }
+        if pick == ModelRoute.paid { selection.keepCurrent(); return true }
+        guard agrees(toPayFor: "GPT-6.1 Terra", " This continues until you log in or choose another model.") else { return false }
+        selectMain(ModelRoute.paid)
         return true
     }
     func logInToUse() {
-        mic?.notice("Finish logging in to ChatGPT in your browser.", pending: true)
+        mic?.notice("Complete login in your browser.", pending: true)
         logIn { [weak self] trouble in
             if let trouble { self?.mic?.notice(trouble, fix: .models); return }
-            self?.mic?.notice("Logged in to ChatGPT.", warning: false)
+            self?.mic?.notice("Your plan is connected.", warning: false)
             self?.useGPT()
         }
     }
     func logOut() {
         Task { [weak self] in
-            await ChatGPTLogin.logOut()
+            await PlanLogin.logOut()
             self?.restart()
+            self?.menu?.refreshModels()
         }
     }
-    /// On, or off when it is the one already racing the model.
-    func usePicker(_ model: DecisionModel, agreed: Bool = false) {
-        let now = decisionModel(signedIn: ChatGPTLogin.loggedIn), on = now == model
-        guard agreed || now != nil || agrees(toPayFor: model.title, " That is so with a ChatGPT login too.") else { return }
-        ModelRoute.separate(in: defaults)
-        if on { defaults.removeObject(forKey: "picker") } else { defaults.set(model.rawValue, forKey: "picker") }
-        restart()
+    func usePicker(_ model: DecisionModel?, agreed: Bool = false) {
+        let now = decisionModel(signedIn: menuSignedIn)
+        if let model, !agreed, now == nil, !agrees(toPayFor: model.title, " Your plan doesn’t cover these charges.") { return }
+        ModelRoute.setPicker(model, in: defaults)
+        if now != model { restart() }
     }
     func otherDecisionModel() {
         let detail = "Enter the OpenRouter ID of a Decisions model that accepts screenshots and supports choice and noul questions. It will work alongside your writing model, and every request is charged to your OpenRouter credit."
@@ -849,21 +865,21 @@ import ServiceManagement
             mic?.notice("Use the model ID in provider/model format", fix: .models)
             return
         }
-        if decisionModel(signedIn: ChatGPTLogin.loggedIn) != model { usePicker(model, agreed: true) }
+        if decisionModel(signedIn: PlanLogin.loggedIn) != model { usePicker(model, agreed: true) }
     }
     func useModel(_ name: String) {
-        let paying = chosen?.throughOpenRouter == true || route(signedIn: ChatGPTLogin.loggedIn) == .openRouter
+        let paying = chosen?.throughOpenRouter == true || route(signedIn: menuSignedIn) == .openRouter
         if !paying, ModelStore.load().first(where: { $0.name == name })?.throughOpenRouter == true, !agrees(toPayFor: name) { return }
-        ModelRoute.choose("model:" + name, in: defaults); restart()
+        selectMain("model:" + name)
     }
     @objc func removeModel() {
         guard let choice = chosen else { return }
         ModelStore.save(ModelStore.load().filter { $0.name != choice.name })
-        defaults.set("gpt", forKey: "brain"); restart()
+        selectMain("gpt")
     }
     /// Any model from any service or local server that speaks the common chat format. It is tested before it is kept.
     @objc func addModel() {
-        let detail = "Any service or local server with a chat-completions address works: OpenRouter, Gemini, Anthropic, OpenAI, Ollama, LM Studio and others. The key is saved in your Keychain; leave it empty for a local server or a service whose key is already saved. The model is tested once before it is kept. A paid service charges for that and for every request after it."
+        let detail = "Use a service or local server with a chat-completions address. The key is saved in your Keychain; leave it empty for a local server or a service whose key is already saved. The model is tested once before it is kept. A paid service charges for that and for every request after it."
         let dialog = HaloDialog("Add a model", detail: detail, symbol: "plus", action: "Test and add", width: 400)
         let rows = [("Name", "Shown in the menu", false), ("Address", "https://openrouter.ai/api/v1 or http://localhost:11434/v1", false), ("Model", "The service's name for the model", false), ("Key", "Optional", true)]
         let fields = rows.map { dialog.field($0.0, placeholder: $0.1, secret: $0.2) }
@@ -872,15 +888,26 @@ import ServiceManagement
             values = fields.map { $0.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
             guard !values.prefix(3).contains("") else { throw Issue("Fill in the name, address and model.") }
         }) else { return }
-        let choice = ModelChoice(name: values[0], address: values[1], model: values[2])
+        testAndAdd(ModelChoice(name: values[0], address: values[1], model: values[2]), key: values[3])
+    }
+    func addRanked(_ entry: ModelRankings.Entry) {
+        guard openRouterKey != nil else { setKey(); return }
+        guard !ModelStore.load().contains(where: { $0.name == entry.name }) else {
+            mic?.notice("A saved model already uses that name.", fix: .models); return
+        }
+        guard agrees(toPayFor: entry.id, " Skynoob first tests pointing with a sample image. The test is billed too.") else { return }
+        testAndAdd(entry.choice, key: "", newOnly: true)
+    }
+    private func testAndAdd(_ choice: ModelChoice, key: String, newOnly: Bool = false) {
+        let previous = pick, test = selection.beginTest()
         mic?.notice("Testing \(choice.name)…", pending: true)
         let display = CGDisplayBounds(CGMainDisplayID()), scale = min(1, Double(tuning.side) / max(display.width, display.height, 1))
         Task { [weak self] in
             do {
-                let result = try await ModelStore.add(choice, suppliedKey: values[3], width: Int(display.width * scale), height: Int(display.height * scale))
+                let result = try await ModelStore.add(choice, suppliedKey: key, width: Int(display.width * scale), height: Int(display.height * scale), newOnly: newOnly)
                 guard let self else { return }
-                defaults.set("model:" + choice.name, forKey: "brain")
-                if agent != nil { restart() }
+                if pick == previous { selectMain("model:" + choice.name, after: test) }
+                menu?.refreshModels()
                 mic?.notice("\(choice.name) added · first command \(result.test.firstCommandMs ?? 0) ms", warning: false)
             } catch { self?.mic?.notice("\(choice.name) wasn’t added", detail: error.localizedDescription, fix: .models) }
         }
@@ -900,7 +927,7 @@ import ServiceManagement
         if !diagnostics { screenAccess.enable() }
         if visionEnabled { mic?.notice("Screen capture is on.", warning: false) } else if diagnostics { mic?.notice(.screenOff) } else { openPage(Doors.screen) }
     }
-    func openMenu(_ page: MicPage) { mic?.showMenu(page) }
+    func openMenu(_ page: MicPage) { menu?.show(page) }
 
     func setup(_ page: MicPage, width: CGFloat) -> ToolSetup? {
         guard [.addServer, .importSkills, .token].contains(page) else { return nil }

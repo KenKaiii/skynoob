@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-/// GPT through the user's ChatGPT sign-in: sees the screenshot, returns the next actions.
+/// GPT through the user's plan: sees the screenshot, returns the next actions.
 package struct GPTBrain: Brain {
     package static let model = "gpt-6.1-terra"
 
@@ -9,7 +9,7 @@ package struct GPTBrain: Brain {
     private let tuning: Tuning
     private let profile: ModelContext
     private let light = LightPicture()
-    private var beforeSend: (@Sendable (ChatGPTLogin.Token, Data) throws -> Void)?
+    private var beforeSend: (@Sendable (PlanLogin.Token, Data) throws -> Void)?
     private var instructions: String {
         Briefing.instructions(.pixels, seek: tuning.seek, read: tuning.read, nowait: tuning.nowait, credit: tuning.credit, typing: tuning.typing, once: tuning.once,
                               whole: tuning.whole, during: tuning.during, facts: tuning.facts, ordered: tuning.ordered, stuck: tuning.stuck, batch: tuning.batch)
@@ -17,9 +17,9 @@ package struct GPTBrain: Brain {
     package var contextPlan: ContextPlan? { ContextPlan(profile, instructions: instructions.utf8.count) }
     package init(_ tuning: Tuning = Tuning()) {
         self.tuning = tuning
-        profile = ChatGPTLogin.current.map { ModelContext.profile($0.base, model: tuning.writer) } ?? ModelContext()
+        profile = PlanLogin.current.map { ModelContext.profile($0.base, model: tuning.writer) } ?? ModelContext()
     }
-    init(_ tuning: Tuning, profile: ModelContext, beforeSend: @escaping @Sendable (ChatGPTLogin.Token, Data) throws -> Void) {
+    init(_ tuning: Tuning, profile: ModelContext, beforeSend: @escaping @Sendable (PlanLogin.Token, Data) throws -> Void) {
         self.tuning = tuning; self.profile = profile; self.beforeSend = beforeSend
     }
 
@@ -40,14 +40,14 @@ package struct GPTBrain: Brain {
         var tuning = tuning
         tuning.tier = tier
         let payload = try Self.payload(turn, shot: shot, webp: webp, tuning: tuning, instructions: instructions)
-        let token = try await ChatGPTLogin.token()
+        let token = try await PlanLogin.token()
         Marks.note("GPT prepare", since: began, phase: .gptPrepare)
         // A rejected login gets one renewal before giving up.
         if try await send(payload, token: token, preparing: began, shot: shot, turn: turn, each: each) { return }
         let retry = Marks.now
-        let renewed = try await ChatGPTLogin.token(refreshing: true)
+        let renewed = try await PlanLogin.token(refreshing: true)
         guard try await send(payload, token: renewed, preparing: retry, shot: shot, turn: turn, each: each) else {
-            throw ChatGPTLogin.ended
+            throw PlanLogin.ended
         }
     }
 
@@ -68,14 +68,14 @@ package struct GPTBrain: Brain {
     }
 
     // False when the sign-in was rejected.
-    private func send(_ payload: Data, token: ChatGPTLogin.Token, preparing: Double, shot: Shot, turn: Turn, each: @escaping @Sendable (Step) async -> Void) async throws -> Bool {
+    private func send(_ payload: Data, token: PlanLogin.Token, preparing: Double, shot: Shot, turn: Turn, each: @escaping @Sendable (Step) async -> Void) async throws -> Bool {
         var request = URLRequest(url: token.base.appendingPathComponent("responses"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 45)
         request.httpMethod = "POST"
         request.httpBody = payload
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("Bearer " + token.access, forHTTPHeaderField: "Authorization")
-        request.setValue(ChatGPTLogin.agent, forHTTPHeaderField: "User-Agent")
+        request.setValue(PlanLogin.agent, forHTTPHeaderField: "User-Agent")
         let sent = Marks.now
         let (bytes, response, attempt) = try await Link.shared.open(request, redial: tuning.redial, preparing: preparing) {
             try beforeSend?(token, payload)
@@ -108,7 +108,7 @@ package struct GPTBrain: Brain {
             if [400, 413, 422].contains(code), let overflow = ContextOverflow.parse(detail) { throw overflow }
             if Fault(detail).tier { throw FastTier.Refused() }
             throw Self.refusal(Fault(detail), status: code)
-        default: throw Issue("No connection to ChatGPT", transient: true, advice: "Check your internet.")
+        default: throw Issue("Can’t reach the model", transient: true, advice: "Check your internet.")
         }
         var reader = CommandReader(frame: shot, sent: sent, preview: tuning.cursor ? turn.preview : nil,
                                    liveTyping: tuning.typing && turn.liveTyping, credit: tuning.credit, liveLabels: turn.liveLabels, each: each)
@@ -152,40 +152,40 @@ package struct GPTBrain: Brain {
         attempt?.end(.incomplete)
         throw Self.cutOff(transient: true)
     }
-    static func cutOff(transient: Bool) -> Issue { Issue("ChatGPT’s reply was cut off", transient: transient, advice: "Try again.") }
+    static func cutOff(transient: Bool) -> Issue { Issue("The reply was cut off", transient: transient, advice: "Try again.") }
 
     /// The title of a refusal that names nothing the owner can change: the request itself was turned down.
-    static let turnedDown = "ChatGPT couldn’t do that"
+    static let turnedDown = "The model couldn’t do that"
 
-    /// What ChatGPT's refusal means for the owner and where to put it right. The names are the ones its plan route gives an app that is using a sign-in.
+    /// What the service’s refusal means for the owner and where to put it right. The names are the ones its plan route gives an app that is using a sign-in.
     static func refusal(_ fault: Fault, status: Int?, transient: Bool = false) -> Issue {
-        let usage = Fix.open("Manage usage", Doors.chatGPTUsage)
+        let usage = Fix.open("Manage usage", Doors.planUsage)
         func named(_ part: String) -> Bool { fault.code.contains(part) }
-        let down = Issue("ChatGPT is down right now", transient: true, advice: "Try again in a moment.")
+        let down = Issue("The service is unavailable", transient: true, advice: "Try again in a moment.")
         if named("usage_unavailable") { return down }
         if named("usage_limit") || (status == 429 && !named("rate_limit")) {
-            return Issue("ChatGPT limit reached", advice: "Raise your limit to keep going.", fix: usage)
+            return Issue("Plan limit reached", advice: "Raise your limit to keep going.", fix: usage)
         }
-        if status == 429 { return Issue("ChatGPT is busy", advice: "Wait a moment and try again.") }
-        if named("invalid_user") { return Issue(ChatGPTLogin.expired, fix: .models) }
+        if status == 429 { return Issue("The model is busy", advice: "Wait a moment and try again.") }
+        if named("invalid_user") { return Issue(PlanLogin.expired, fix: .models) }
         if named("not_eligible") || status == 403 {
-            return Issue("ChatGPT plan use is off", advice: "Turn it on for this app.", fix: usage)
+            return Issue("Plan access is off", advice: "Turn it on for this app.", fix: usage)
         }
         if named("model_not_found") || status == 404 {
-            return Issue("\(Self.model) isn’t in your ChatGPT plan", advice: "Pick another model.", fix: .models)
+            return Issue("\(Self.model) isn’t in your plan", advice: "Pick another model.", fix: .models)
         }
-        if named("unsupported_capability") { return Issue("Your ChatGPT plan can’t do that", advice: "Pick another model.", fix: .models) }
+        if named("unsupported_capability") { return Issue("Your plan doesn’t support this", advice: "Pick another model.", fix: .models) }
         if transient || status.map(Link.temporary) == true { return down }
         return Issue(turnedDown, advice: fault.said.isEmpty ? "Try again." : "It said: “\(fault.said)”.")
     }
 
     /// Opens the connection ahead of the first request, so that request does not pay for setting it up.
     package func warm() async {
-        await ChatGPTLogin.renewAhead()
-        guard let token = ChatGPTLogin.current else { return }
+        await PlanLogin.renewAhead()
+        guard let token = PlanLogin.current else { return }
         var request = URLRequest(url: token.base.appendingPathComponent("models"), cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 6)
         request.setValue("Bearer " + token.access, forHTTPHeaderField: "Authorization")
-        request.setValue(ChatGPTLogin.agent, forHTTPHeaderField: "User-Agent")
+        request.setValue(PlanLogin.agent, forHTTPHeaderField: "User-Agent")
         profile.load(await Link.shared.catalog(request), model: tuning.writer)
     }
 }

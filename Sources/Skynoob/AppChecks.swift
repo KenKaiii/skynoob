@@ -34,10 +34,9 @@ extension App {
         let samples = CommandLine.values("--notice")
         if !samples.isEmpty {
             if CommandLine.words.contains("--light") { NSApp.appearance = NSAppearance(named: .aqua) }
-            let known = Issue.samples
             for name in samples {
-                if let issue = known.first(where: { $0.name == name })?.issue { mic?.notice(issue) }
-                else { print("--notice: " + known.map(\.name).joined(separator: ", ")) }
+                if let issue = Issue.sample(named: name) { mic?.notice(issue) }
+                else { print("--notice: " + Issue.samples.map(\.name).joined(separator: ", ")) }
             }
             // Once when they have settled, and again after the longest one should have gone.
             Task {
@@ -117,7 +116,7 @@ extension App {
             case "stopping": print(await Probe.stopping())
             case "cache": print(await Probe.cache())
             case "context":
-                if DecisionModel(rawValue: picker ?? pick) != nil || !ChatGPTLogin.loggedIn { openRouterKey = OpenRouterKey.load() }
+                if DecisionModel(rawValue: picker ?? pick) != nil || !PlanLogin.loggedIn { openRouterKey = OpenRouterKey.load() }
                 if let (brain, _, _) = makeBrain(), let profile = brain.contextPlan?.profile {
                     await brain.warm()
                     func describe(_ profile: ModelContext) -> String { "\(profile.window) tokens · \(profile.advertised ? "advertised" : "estimate")" }

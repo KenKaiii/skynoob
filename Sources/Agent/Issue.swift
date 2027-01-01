@@ -36,7 +36,7 @@ package struct Issue: LocalizedError, Equatable, Sendable {
 
 /// Where the two built-in services send their owners when an account needs attention.
 package enum Doors {
-    package static let chatGPTUsage = "https://chatgpt.com/settings/usage"
+    package static let planUsage = "https://chatgpt.com/settings/usage"
     package static let openRouterCredits = "https://openrouter.ai/settings/credits"
     package static let openRouterKeys = "https://openrouter.ai/settings/keys"
     package static let guide = UpdateFeed.project + "#get-started", privacyPage = UpdateFeed.project + "/blob/main/PRIVACY.md"
@@ -106,6 +106,13 @@ struct Fault: Equatable {
 }
 
 extension Issue {
+    package static func sample(named name: String) -> Issue? {
+        // Keep accepting the old diagnostic flags without advertising them.
+        let old = "chatgpt-"
+        let key = name.hasPrefix(old) ? "account-" + name.dropFirst(old.count) : name
+        return samples.first { $0.name == key }?.issue
+    }
+
     /// Each kind of failure as the owner would see it, made from the reply a service sends for it, so a notice can be looked at without causing the failure.
     package static var samples: [(name: String, issue: Issue)] {
         func chat(_ name: String, _ address: String, _ status: Int, _ body: String) -> Issue? {
@@ -116,11 +123,11 @@ extension Issue {
         let credit = #"{"error":{"code":402,"message":"Insufficient credits. Add more to continue."}}"#
         let wordy = #"{"error":{"type":"invalid_request_error","message":"This model does not support image input, so the picture in this request could not be read by it at all and nothing further was attempted. Choose a model with vision."}}"#
         let made: [(String, Issue?)] = [
-            ("chatgpt-limit", GPTBrain.refusal(Fault(limit), status: 429)),
-            ("chatgpt-plan", GPTBrain.refusal(Fault(plan), status: 403)),
-            ("chatgpt-login", Issue(ChatGPTLogin.expired, fix: .models)),
-            ("chatgpt-model", GPTBrain.refusal(Fault(), status: 404)),
-            ("chatgpt-down", GPTBrain.refusal(Fault(), status: 503)),
+            ("account-limit", GPTBrain.refusal(Fault(limit), status: 429)),
+            ("account-plan", GPTBrain.refusal(Fault(plan), status: 403)),
+            ("account-login", Issue(PlanLogin.expired, fix: .models)),
+            ("account-model", GPTBrain.refusal(Fault(), status: 404)),
+            ("account-down", GPTBrain.refusal(Fault(), status: 503)),
             ("openrouter-credits", DecisionBrain.issue(.credits, model: "Jev")),
             ("openrouter-key", DecisionBrain.issue(.key, model: "Jev")),
             ("openrouter-busy", DecisionBrain.issue(.busy, model: "Jev")),

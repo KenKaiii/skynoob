@@ -3,8 +3,7 @@ import CryptoKit
 import ImageIO
 import Synchronization
 
-/// A model the owner brought: any service or local server that speaks the common chat format (OpenRouter, Gemini, Anthropic, OpenAI,
-/// Ollama, LM Studio, llama.cpp and others all do). Nothing here is specific to one of them.
+/// A service or local server that speaks the common chat format.
 package struct ModelChoice: Codable, Sendable, Equatable {
     package var name: String
     /// The service's base address, such as https://openrouter.ai/api/v1 or http://localhost:11434/v1.
@@ -86,7 +85,7 @@ package enum ModelStore {
         guard !key.isEmpty, let account = account(for: choice) else { return false }
         return account == "openrouter" ? OpenRouterKey.save(key) : Keychain.save(key, account: account)
     }
-    @MainActor package static func add(_ choice: ModelChoice, suppliedKey: String = "", width: Int, height: Int,
+    @MainActor package static func add(_ choice: ModelChoice, suppliedKey: String = "", width: Int, height: Int, newOnly: Bool = false,
                                        storeKey: (String, ModelChoice) -> Bool = saveKey) async throws -> (test: Calibration.Outcome, reuse: String) {
         var choice = choice
         let supplied = suppliedKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -97,8 +96,10 @@ package enum ModelStore {
         let reuse = await Calibration.reuses(choice, key: candidate, width: width, height: height)
         choice.marks = reuse.works ? true : nil
         try Task.checkCancellation()
+        let existing = load()
+        if newOnly && existing.contains(where: { $0.name == choice.name }) { throw Issue("A saved model already uses that name.") }
         if !supplied.isEmpty, !storeKey(supplied, choice) { throw Issue("That key could not be saved.") }
-        guard save(load().filter { $0.name != choice.name } + [choice]) else { throw Issue("The model list could not be saved.") }
+        guard save(existing.filter { $0.name != choice.name } + [choice]) else { throw Issue("The model list could not be saved.") }
         return (test, reuse.note)
     }
 }
